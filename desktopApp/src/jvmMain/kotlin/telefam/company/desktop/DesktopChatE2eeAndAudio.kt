@@ -1052,7 +1052,7 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
 
   fun sendCallMedia(callId: String, mediaKind: String, dataB64: String, width: Int = 0, height: Int = 0) {
     if (callId.isBlank() || dataB64.isBlank()) return
-    val json = "{\"event\":\"call_media\",\"call_id\":\"${DesktopJson.escape(callId)}\",\"signal_kind\":\"${DesktopJson.escape(mediaKind)}\",\"data_b64\":\"${DesktopJson.escape(dataB64)}\",\"width\":$width,\"height\":$height}"
+    val json = "{\"event\":\"call_media\",\"call_id\":\"${DesktopJson.escape(callId)}\",\"signal_kind\":\"${DesktopJson.escape(mediaKind)}\",\"media_b64\":\"${DesktopJson.escape(dataB64)}\",\"video_width\":$width,\"video_height\":$height}"
     socket?.sendText(json, true)
   }
 
@@ -1082,12 +1082,12 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
       starBalanceReceived = DesktopJson.long(m, "star_balance_received", 0L),
       callId = DesktopJson.str(m, "call_id"),
       callType = DesktopJson.str(m, "call_type"),
-      callState = DesktopJson.str(m, "state"),
+      callState = DesktopJson.str(m, "call_state").ifBlank { DesktopJson.str(m, "state") },
       signalKind = DesktopJson.str(m, "signal_kind"),
       signalPayload = DesktopJson.str(m, "signal_payload"),
-      mediaB64 = DesktopJson.str(m, "data_b64"),
-      videoWidth = DesktopJson.long(m, "width", 0L).toInt(),
-      videoHeight = DesktopJson.long(m, "height", 0L).toInt(),
+      mediaB64 = DesktopJson.str(m, "media_b64").ifBlank { DesktopJson.str(m, "data_b64") },
+      videoWidth = DesktopJson.long(m, "video_width", DesktopJson.long(m, "width", 0L)).toInt(),
+      videoHeight = DesktopJson.long(m, "video_height", DesktopJson.long(m, "height", 0L)).toInt(),
       timestampMs = DesktopJson.long(m, "timestamp_ms", System.currentTimeMillis()),
     )
   }.getOrNull()

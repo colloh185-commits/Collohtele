@@ -7,14 +7,18 @@ struct TelefamIosSearchView: View {
     @ObservedObject var store: TelefamIosFeedStore
     @ObservedObject var contactsStore: TelefamContactsStore
     @ObservedObject var settingsStore: TelefamIosSettingsStore
+    @ObservedObject var commentsStore: TelefamIosCommentsStore
+    @ObservedObject var chatStore: TelefamIosChatStore
+    @ObservedObject var starsStore: TelefamIosStarsStore
 
+    var modeGroup: TelefamIosFeedModeGroup = .all
     var onEditOwnerPost: (TelefamIosFeedItem) -> Void
     var onTapHashtag: (String, TelefamIosPostMode) -> Void
     var onTapAudio: (TelefamIosSongTrack, TelefamIosPostMode) -> Void
-    var onCommentComingSoon: () -> Void
     var onOpenAuthorProfile: (String) -> Void = { _ in }
 
     @State private var viewerIndex: Int? = nil
+    @State private var photoGalleryPayload: TelefamIosPhotoGalleryPayload? = nil
 
     private var visibleResults: [TelefamIosFeedItem] {
         let mutedIds = Set(settingsStore.mutedAccounts.map(\.userId))
@@ -25,6 +29,8 @@ struct TelefamIosSearchView: View {
                 .filter { !$0.isEmpty }
         )
         return store.searchResults.filter { item in
+            if modeGroup == .home && item.mode == "video" { return false }
+            if modeGroup == .reels && item.mode != "video" { return false }
             if !item.isOwner && (mutedIds.contains(item.authorUserId) || blockedIds.contains(item.authorUserId)) {
                 return false
             }
@@ -56,7 +62,7 @@ struct TelefamIosSearchView: View {
                     onLiveClick: {},
                     onSearchClick: { viewerIndex = nil },
                     onBackClick: { viewerIndex = nil },
-                    onCommentClick: onCommentComingSoon,
+                    onCommentClick: { item in commentsStore.open(post: item) },
                     onEditOwnerPost: { item in
                         viewerIndex = nil
                         dismiss()
@@ -81,9 +87,26 @@ struct TelefamIosSearchView: View {
             } else {
                 searchGridScreen
             }
+
+            if commentsStore.activePost != nil {
+                TelefamIosCommentsOverlayView(
+                    commentsStore: commentsStore,
+                    chatStore: chatStore,
+                    starsStore: starsStore,
+                    handleStarsModalInline: true,
+                    onOpenProfile: { uid in
+                        viewerIndex = nil
+                        dismiss()
+                        onOpenAuthorProfile(uid)
+                    }
+                )
+            }
         }
-        .task {
-            await store.searchFeeds()
+        .fullScreenCover(item: $photoGalleryPayload) { payload in
+            TelefamIosPhotoGalleryView(payload: payload, store: store)
+        }
+        .task(id: modeGroup) {
+            await store.searchFeeds(modeGroup: modeGroup)
         }
     }
 
@@ -91,6 +114,7 @@ struct TelefamIosSearchView: View {
         GeometryReader { geo in
             let cols = geo.size.width >= 960 ? 4 : (geo.size.width >= 600 ? 3 : 2)
             let gridItems = Array(repeating: GridItem(.flexible(), spacing: 10), count: cols)
+            let isHomeSearch = modeGroup == .home
 
             VStack(spacing: 0) {
                 VStack(spacing: 10) {
@@ -105,15 +129,18 @@ struct TelefamIosSearchView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
                                 .foregroundColor(TelefamPalette.textMuted(colorScheme))
-                            TextField("Search videos, hashtags, audio...", text: $store.searchQuery)
+                            TextField(
+                                isHomeSearch ? "Search posts, hashtags, people..." : "Search reels, hashtags, audio...",
+                                text: $store.searchQuery
+                            )
                                 .font(.system(size: 14.5))
                                 .foregroundColor(TelefamPalette.textPrimary(colorScheme))
                                 .onChange(of: store.searchQuery) { newVal in
-                                    Task { await store.searchFeeds(query: newVal) }
+                                    Task { await store.searchFeeds(query: newVal, modeGroup: modeGroup) }
                                 }
                             if !store.searchQuery.isEmpty {
                                 Button {
-                                    Task { await store.searchFeeds(query: "") }
+                                    Task { await store.searchFeeds(query: "", modeGroup: modeGroup) }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundColor(TelefamPalette.textMuted(colorScheme))
@@ -129,12 +156,12 @@ struct TelefamIosSearchView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             shortcutChip(label: "All", selected: store.activeShortcut.isEmpty) {
-                                Task { await store.searchFeeds(shortcut: "") }
+                                Task { await store.searchFeeds(shortcut: "", modeGroup: modeGroup) }
                             }
                             ForEach(store.searchShortcuts) { sc in
                                 shortcutChip(label: "\(sc.label) (\(formatTelefamCompactCount(sc.count)))", selected: store.activeShortcut == sc.key) {
                                     let next = store.activeShortcut == sc.key ? "" : sc.key
-                                    Task { await store.searchFeeds(shortcut: next) }
+                                    Task { await store.searchFeeds(shortcut: next, modeGroup: modeGroup) }
                                 }
                             }
                         }
@@ -152,7 +179,7 @@ struct TelefamIosSearchView: View {
                     Spacer()
                 } else if visibleResults.isEmpty {
                     Spacer()
-                    Text("No videos found")
+                    Text(isHomeSearch ? "No posts found" : "No reels found")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundColor(TelefamPalette.textMuted(colorScheme))
                     Spacer()
@@ -167,7 +194,13 @@ struct TelefamIosSearchView: View {
                                     autoplayEnabled: prefs.autoplayVideos,
                                     videoQuality: prefs.videoQuality,
                                     dataSaver: prefs.dataSaver,
-                                    onTap: { viewerIndex = idx },
+                                    onTap: {
+                                        if item.mode == "photos" && !item.photoUrls.isEmpty && isHomeSearch {
+                                            photoGalleryPayload = TelefamIosPhotoGalleryPayload(urls: item.photoUrls, initialIndex: 0)
+                                        } else {
+                                            viewerIndex = idx
+                                        }
+                                    },
                                     onOpenAuthorProfile: {
                                         if !item.authorUserId.isEmpty {
                                             dismiss()

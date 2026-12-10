@@ -24,6 +24,8 @@ class StarsFeatureController(
 ) {
   private val chatRepo = repository.chatRepository
   private val celebratedKeys = mutableSetOf<String>()
+  @Volatile
+  private var onCommentStarVerifiedCallback: ((telefam.company.data.network.FeedCommentDto) -> Unit)? = null
 
   init {
     // Load initial Stars balance & history when authenticated
@@ -185,6 +187,41 @@ class StarsFeatureController(
       avatarUrl = conversation.peerAvatarUrl,
       isOnline = conversation.showOnlineIndicator && conversation.isOnline,
       conversationId = conversation.conversationId,
+    )
+    updateStars {
+      it.copy(
+        routeStack = listOf(StarScreenRoute.SEND_STARS),
+        recipientTarget = target,
+        countryIso = country,
+        errorBanner = null,
+        statusMessage = null,
+      )
+    }
+    refreshSummary()
+  }
+
+  fun openSendStarsForComment(
+    postId: String,
+    recipientUserId: String,
+    recipientFullName: String,
+    recipientUsername: String,
+    recipientAvatarUrl: String,
+    parentCommentId: String = "",
+    commentText: String = "",
+    onVerified: ((telefam.company.data.network.FeedCommentDto) -> Unit)? = null,
+  ) {
+    onCommentStarVerifiedCallback = onVerified
+    val country = resolveCountryIso()
+    val target = StarGiftRecipientTarget(
+      userId = recipientUserId,
+      fullName = recipientFullName.ifBlank { recipientUsername.ifBlank { "Telefam" } },
+      username = recipientUsername,
+      avatarUrl = recipientAvatarUrl,
+      isOnline = false,
+      conversationId = "",
+      postId = postId,
+      parentCommentId = parentCommentId,
+      commentText = commentText,
     )
     updateStars {
       it.copy(
@@ -396,12 +433,23 @@ class StarsFeatureController(
         recipientUserId = target.userId,
         conversationId = target.conversationId,
         starAmount = starAmount,
+        postId = target.postId,
+        parentCommentId = target.parentCommentId,
+        commentText = target.commentText,
       ).onSuccess { resp ->
         if (resp.insufficientBalance || !resp.success) {
           updateStars { it.copy(isSubmittingSend = false, wallet = resp.wallet) }
           openBuyStars(starAmount)
         } else {
-          val msgId = resp.message?.messageId.orEmpty().ifBlank { "sent_${UUID.randomUUID()}" }
+          val verifiedComment = resp.comment
+          if (verifiedComment != null && verifiedComment.commentId.isNotBlank()) {
+            scope.launch {
+              repository.commentsRepository.ingestVerifiedStarComment(verifiedComment)
+              onCommentStarVerifiedCallback?.invoke(verifiedComment)
+            }
+          }
+          val msgId = verifiedComment?.commentId?.ifBlank { null }
+            ?: resp.message?.messageId.orEmpty().ifBlank { "sent_${UUID.randomUUID()}" }
           updateStars {
             it.copy(
               isSubmittingSend = false,

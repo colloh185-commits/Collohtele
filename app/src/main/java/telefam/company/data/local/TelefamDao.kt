@@ -453,5 +453,70 @@ interface TelefamDao {
 
   @Query("UPDATE pending_chat_ops SET conversationId = :newConvId WHERE conversationId = :oldConvId")
   suspend fun migrateChatOpsConversation(oldConvId: String, newConvId: String)
+
+  // Offline-first Feed Comments & Nested Replies
+  @Query(
+    """
+    SELECT * FROM feed_comments
+    WHERE postId = :postId
+    ORDER BY isPinned DESC, likesCount DESC, createdAtMs DESC
+    """,
+  )
+  fun observeCommentsForPost(postId: String): Flow<List<FeedCommentEntity>>
+
+  @Query(
+    """
+    SELECT * FROM feed_comments
+    WHERE postId = :postId
+    ORDER BY isPinned DESC, likesCount DESC, createdAtMs DESC
+    """,
+  )
+  suspend fun getCommentsForPost(postId: String): List<FeedCommentEntity>
+
+  @Query("SELECT * FROM feed_comments WHERE commentId = :commentId LIMIT 1")
+  suspend fun getFeedComment(commentId: String): FeedCommentEntity?
+
+  @Query("SELECT COUNT(*) FROM feed_comments WHERE postId = :postId")
+  suspend fun countCommentsForPost(postId: String): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertFeedComment(comment: FeedCommentEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertFeedComments(comments: List<FeedCommentEntity>)
+
+  @Query("DELETE FROM feed_comments WHERE commentId = :commentId OR parentCommentId = :commentId")
+  suspend fun deleteFeedCommentTree(commentId: String)
+
+  @Query("DELETE FROM feed_comments WHERE postId = :postId AND syncState = 'synced'")
+  suspend fun clearSyncedCommentsForPost(postId: String)
+
+  @Query("UPDATE feed_comments SET translatedText = :translatedText, translatedLang = :translatedLang WHERE commentId = :commentId")
+  suspend fun updateCommentTranslation(commentId: String, translatedText: String, translatedLang: String)
+
+  @Query("UPDATE feed_comments SET authorIsFollowing = :isFollowing WHERE authorUserId = :authorUserId")
+  suspend fun updateCommentAuthorFollowing(authorUserId: String, isFollowing: Boolean)
+
+  @Query("UPDATE cached_feed_posts SET commentsCount = MAX(0, commentsCount + :delta) WHERE postId = :postId")
+  suspend fun adjustCachedFeedPostCommentCount(postId: String, delta: Long)
+
+  @Query("UPDATE cached_feed_posts SET commentsCount = :total WHERE postId = :postId")
+  suspend fun setCachedFeedPostCommentCount(postId: String, total: Long)
+
+  // Offline Comment Sync Outbox
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun enqueueCommentOp(op: PendingCommentOpEntity)
+
+  @Query("SELECT * FROM pending_comment_ops WHERE nextRetryAtMs <= :nowMs ORDER BY createdAtMs ASC LIMIT :limit")
+  suspend fun getReadyCommentOps(nowMs: Long, limit: Int): List<PendingCommentOpEntity>
+
+  @Query("DELETE FROM pending_comment_ops WHERE opId = :opId")
+  suspend fun deleteCommentOp(opId: String)
+
+  @Query("UPDATE pending_comment_ops SET retryCount = :retryCount, nextRetryAtMs = :nextRetryAtMs WHERE opId = :opId")
+  suspend fun scheduleCommentOpRetry(opId: String, retryCount: Int, nextRetryAtMs: Long)
+
+  @Query("SELECT COUNT(*) FROM pending_comment_ops")
+  suspend fun countPendingCommentOps(): Int
 }
 

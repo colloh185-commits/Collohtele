@@ -21,10 +21,16 @@ import telefam.company.data.network.ChatPrivacyResponseDto
 import telefam.company.data.network.ChatPrivacySettingsDto
 import telefam.company.data.network.ChatReceiptRequestDto
 import telefam.company.data.network.ChatTypingRequestDto
+import telefam.company.data.network.CommentMediaUploadResponseDto
+import telefam.company.data.network.CommentMutationResponseDto
+import telefam.company.data.network.CommentRepliesResponseDto
+import telefam.company.data.network.CommentTranslateResponseDto
+import telefam.company.data.network.CommentsPageResponseDto
 import telefam.company.data.network.ContactActionDto
 import telefam.company.data.network.ContactSyncBatchRequestDto
 import telefam.company.data.network.ContactsPageResponseDto
 import telefam.company.data.network.ContentPreferencesDto
+import telefam.company.data.network.CreateCommentRequestDto
 import telefam.company.data.network.CreatePostRequestDto
 import telefam.company.data.network.CreatePostResponseDto
 import telefam.company.data.network.CreateStarCheckoutRequestDto
@@ -34,6 +40,7 @@ import telefam.company.data.network.DeviceContextTelemetryResponseDto
 import telefam.company.data.network.E2eeKeyBundleResponseDto
 import telefam.company.data.network.E2eeKeyBundleUploadDto
 import telefam.company.data.network.EditChatMessageRequestDto
+import telefam.company.data.network.EditCommentRequestDto
 import telefam.company.data.network.FaqListResponseDto
 import telefam.company.data.network.FeedInteractionBatchRequestDto
 import telefam.company.data.network.FeedInteractionRequestDto
@@ -67,6 +74,7 @@ import telefam.company.data.network.ProfileUpdateRequestDto
 import telefam.company.data.network.ProfileUpdateResponseDto
 import telefam.company.data.network.RecordSecurityFlagRequestDto
 import telefam.company.data.network.RefreshTokenDto
+import telefam.company.data.network.ReportCommentRequestDto
 import telefam.company.data.network.RequestOtpDto
 import telefam.company.data.network.RequestOtpResponseDto
 import telefam.company.data.network.RespondLoginRequestDto
@@ -88,6 +96,8 @@ import telefam.company.data.network.SyncPreferencesDto
 import telefam.company.data.network.SyncSettingsResponseDto
 import telefam.company.data.network.SystemStatusResponseDto
 import telefam.company.data.network.TelefamApiService
+import telefam.company.data.network.ToggleCommentBoolDto
+import telefam.company.data.network.TranslateCommentRequestDto
 import telefam.company.data.network.UpdateChatThemeRequestDto
 import telefam.company.data.network.UpdatePostRequestDto
 import telefam.company.data.network.UserBlockResponseDto
@@ -688,4 +698,75 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     bearer: String,
     deviceFingerprint: String,
   ): Response<ChatCallResponseDto> = Response.success(ChatCallResponseDto(success = true))
+
+  override suspend fun uploadCommentPhoto(
+    bearer: String,
+    deviceFingerprint: String,
+    asSticker: Boolean,
+    imageBody: RequestBody,
+  ): Response<CommentMediaUploadResponseDto> = Response.success(CommentMediaUploadResponseDto(success = true))
+
+  override suspend fun listPostComments(
+    bearer: String,
+    deviceFingerprint: String,
+    postId: String,
+    page: Int,
+    pageSize: Int,
+  ): Response<CommentsPageResponseDto> = Response.success(CommentsPageResponseDto(success = true, postId = postId))
+
+  override suspend fun createPostComment(
+    bearer: String,
+    deviceFingerprint: String,
+    postId: String,
+    body: CreateCommentRequestDto,
+  ): Response<CommentMutationResponseDto> = Response.success(CommentMutationResponseDto(success = true, postId = postId))
+
+  override suspend fun listCommentReplies(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    page: Int,
+    pageSize: Int,
+  ): Response<CommentRepliesResponseDto> = Response.success(CommentRepliesResponseDto(success = true, parentCommentId = commentId))
+
+  override suspend fun editPostComment(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    body: EditCommentRequestDto,
+  ): Response<CommentMutationResponseDto> = Response.success(CommentMutationResponseDto(success = true))
+
+  override suspend fun deletePostComment(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+  ): Response<CommentMutationResponseDto> = Response.success(CommentMutationResponseDto(success = true))
+
+  override suspend fun toggleCommentLike(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    body: ToggleCommentBoolDto,
+  ): Response<CommentMutationResponseDto> = Response.success(CommentMutationResponseDto(success = true))
+
+  override suspend fun toggleCommentPin(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    body: ToggleCommentBoolDto,
+  ): Response<CommentMutationResponseDto> = Response.success(CommentMutationResponseDto(success = true))
+
+  override suspend fun reportPostComment(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    body: ReportCommentRequestDto,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
+
+  override suspend fun translatePostComment(
+    bearer: String,
+    deviceFingerprint: String,
+    commentId: String,
+    body: TranslateCommentRequestDto,
+  ): Response<CommentTranslateResponseDto> = Response.success(CommentTranslateResponseDto(success = true, commentId = commentId))
 }

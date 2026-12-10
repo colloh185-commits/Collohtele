@@ -34,6 +34,7 @@ struct TelefamIosPostTheme: Identifiable {
     let isLightInk: Bool
 
     static let all: [TelefamIosPostTheme] = [
+        .init(id: "plain", label: "Plain", isScene: false, startHex: 0xFFFFFF, endHex: 0xF3F4F6, accentHex: 0x1A1C1E, isLightInk: false),
         .init(id: "crimson", label: "Crimson", isScene: false, startHex: 0xB8080D, endHex: 0xE31B23, accentHex: 0xFFFFFF, isLightInk: true),
         .init(id: "coral", label: "Coral", isScene: false, startHex: 0xFF6A45, endHex: 0xFFB057, accentHex: 0xFFFFFF, isLightInk: true),
         .init(id: "ocean", label: "Ocean", isScene: false, startHex: 0x0077CC, endHex: 0x1BB8F5, accentHex: 0xFFFFFF, isLightInk: true),
@@ -694,35 +695,45 @@ struct TelefamIosPostView: View {
 
     @ViewBuilder
     private var primaryStage: some View {
-        let theme = TelefamIosPostTheme.all.first { $0.id == store.selectedThemeId } ?? TelefamIosPostTheme.all[0]
+        let theme = TelefamIosPostTheme.all.first { $0.id == store.selectedThemeId } ?? TelefamIosPostTheme.all[1]
+        let isPlain = theme.id == "plain"
+        let maxChars = isPlain ? 2200 : 280
         switch store.mode {
         case .text:
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
-                    LinearGradient(
-                        colors: [Color(hex: theme.startHex), Color(hex: theme.endHex)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    if theme.isScene {
-                        themeSceneArt(theme)
+                    if isPlain {
+                        TelefamPalette.surface(colorScheme)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22)
+                                    .stroke(TelefamPalette.border(colorScheme), lineWidth: 1)
+                            )
+                    } else {
+                        LinearGradient(
+                            colors: [Color(hex: theme.startHex), Color(hex: theme.endHex)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        if theme.isScene {
+                            themeSceneArt(theme)
+                        }
                     }
                 }
-                .frame(height: 310)
+                .frame(minHeight: 260, maxHeight: 340)
                 .clipShape(RoundedRectangle(cornerRadius: 22))
                 .overlay {
                     TextField("What's on your mind?", text: $store.textContent, axis: .vertical)
-                        .font(store.selectedFont.swiftFont)
-                        .foregroundColor(theme.isLightInk ? .white : Color(hex: 0x1C1F26))
-                        .multilineTextAlignment(.center)
-                        .padding(24)
+                        .font(isPlain ? .system(size: 17) : store.selectedFont.swiftFont)
+                        .foregroundColor(isPlain ? TelefamPalette.textPrimary(colorScheme) : (theme.isLightInk ? .white : Color(hex: 0x1C1F26)))
+                        .multilineTextAlignment(isPlain ? .leading : .center)
+                        .padding(22)
                         .onChange(of: store.textContent) { val in
-                            if val.count > 280 { store.textContent = String(val.prefix(280)) }
+                            if val.count > maxChars { store.textContent = String(val.prefix(maxChars)) }
                         }
                 }
-                Text("\(store.textContent.count)/280")
+                Text("\(store.textContent.count)/\(maxChars)")
                     .font(.system(size: 12))
-                    .foregroundColor((theme.isLightInk ? Color.white : Color.black).opacity(0.78))
+                    .foregroundColor(isPlain ? TelefamPalette.textMuted(colorScheme) : (theme.isLightInk ? Color.white : Color.black).opacity(0.78))
                     .padding(14)
             }
         case .photos:
@@ -836,17 +847,40 @@ struct TelefamIosPostView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(TelefamIosPostTheme.all) { t in
-                            Circle()
-                                .fill(LinearGradient(colors: [Color(hex: t.startHex), Color(hex: t.endHex)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(width: 38, height: 38)
-                                .overlay {
-                                    if t.id == store.selectedThemeId {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundColor(t.isLightInk ? .white : .black)
-                                    }
+                            Group {
+                                if t.id == "plain" {
+                                    Circle()
+                                        .fill(TelefamPalette.surface(colorScheme))
+                                        .overlay(
+                                            Circle().stroke(
+                                                t.id == store.selectedThemeId ? TelefamPalette.crimson : TelefamPalette.border(colorScheme),
+                                                lineWidth: t.id == store.selectedThemeId ? 2.5 : 1.2
+                                            )
+                                        )
+                                        .overlay(
+                                            Text("Aa")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                                        )
+                                } else {
+                                    Circle()
+                                        .fill(LinearGradient(colors: [Color(hex: t.startHex), Color(hex: t.endHex)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                        .overlay {
+                                            if t.id == store.selectedThemeId {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 13, weight: .bold))
+                                                    .foregroundColor(t.isLightInk ? .white : .black)
+                                            }
+                                        }
                                 }
-                                .onTapGesture { store.selectedThemeId = t.id }
+                            }
+                            .frame(width: 38, height: 38)
+                            .onTapGesture {
+                                store.selectedThemeId = t.id
+                                if t.id != "plain" && store.textContent.count > 280 {
+                                    store.textContent = String(store.textContent.prefix(280))
+                                }
+                            }
                         }
                     }
                 }

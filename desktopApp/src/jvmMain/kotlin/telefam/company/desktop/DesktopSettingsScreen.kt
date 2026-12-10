@@ -126,6 +126,7 @@ fun DesktopSettingsAndPrivacyScreen(
   onLoggedOut: (allDevices: Boolean) -> Unit,
   onClose: () -> Unit,
   onToast: (String) -> Unit,
+  onPrivacyChanged: () -> Unit = {},
 ) {
   val scope = rememberCoroutineScope()
   val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF3F5F8)
@@ -346,6 +347,7 @@ fun DesktopSettingsAndPrivacyScreen(
                       scope.launch {
                         val synced = withContext(Dispatchers.IO) { apiClient.updatePrivacySettings(next) }
                         onSettingsUpdated(synced)
+                        onPrivacyChanged()
                       }
                     },
                     onUpdateNotifications = { next ->
@@ -489,6 +491,7 @@ fun DesktopSettingsAndPrivacyScreen(
                     scope.launch {
                       val synced = withContext(Dispatchers.IO) { apiClient.updatePrivacySettings(next) }
                       onSettingsUpdated(synced)
+                      onPrivacyChanged()
                     }
                   },
                   onUpdateNotifications = { next ->

@@ -43,11 +43,12 @@ type UserProfileView struct {
 }
 
 type HostHooks struct {
-	ResolveUser func(userID string) (UserProfileView, bool)
-	IsBlocked   func(a, b string) bool
-	ChatService func() *chat.Service
-	AuditRecord func(userID, event, deviceFP, ipFP string, meta map[string]string)
-	PublicBase  string
+	ResolveUser       func(userID string) (UserProfileView, bool)
+	IsBlocked         func(a, b string) bool
+	ChatService       func() *chat.Service
+	CreateStarComment func(senderID, recipientID, postID, parentCommentID, commentText, txID string, starAmount int64, idempKey string) (commentID string, commentDTO any, err error)
+	AuditRecord       func(userID, event, deviceFP, ipFP string, meta map[string]string)
+	PublicBase        string
 }
 
 type storedIntent struct {
@@ -746,6 +747,7 @@ func (s *Service) SendStars(callerID, deviceFP, ipFP string, req SendStarGiftReq
 		RecipientID:    recipientID,
 		RecipientName:  recipientProf.FullName,
 		ConversationID: convID,
+		PostID:         strings.TrimSpace(req.PostID),
 		StarAmount:     req.StarAmount,
 		Status:         "pending",
 		CreatedAtMs:    now,
@@ -755,7 +757,33 @@ func (s *Service) SendStars(callerID, deviceFP, ipFP string, req SendStarGiftReq
 
 	var msgDTO any
 	var convDTO any
-	if s.hooks.ChatService != nil {
+	var commentDTO any
+	postID := strings.TrimSpace(req.PostID)
+	if postID != "" {
+		if s.hooks.CreateStarComment == nil {
+			s.rollbackFailedStarSend(callerID, recipientID, req.StarAmount, txRec)
+			return SendStarGiftResponse{}, ErrForbidden
+		}
+		createdCommentID, createdComment, cmtErr := s.hooks.CreateStarComment(
+			callerID,
+			recipientID,
+			postID,
+			strings.TrimSpace(req.ParentCommentID),
+			req.CommentText,
+			txID,
+			req.StarAmount,
+			idemp,
+		)
+		if cmtErr != nil {
+			s.rollbackFailedStarSend(callerID, recipientID, req.StarAmount, txRec)
+			return SendStarGiftResponse{}, cmtErr
+		}
+		commentDTO = createdComment
+		s.mu.Lock()
+		txRec.CommentID = createdCommentID
+		txRec.Status = "completed"
+		s.mu.Unlock()
+	} else if s.hooks.ChatService != nil {
 		if chatSvc := s.hooks.ChatService(); chatSvc != nil {
 			createdMsg, createdConv, chatErr := chatSvc.CreateVerifiedStarGiftMessage(
 				callerID,
@@ -768,22 +796,7 @@ func (s *Service) SendStars(callerID, deviceFP, ipFP string, req SendStarGiftReq
 				idemp,
 			)
 			if chatErr != nil {
-				// Atomic rollback if chat delivery failed (e.g. peer blocked simultaneously)
-				s.mu.Lock()
-				sw := s.walletLocked(callerID)
-				rw := s.walletLocked(recipientID)
-				sw.AvailableBalance += req.StarAmount
-				sw.TotalSent -= req.StarAmount
-				rw.AvailableBalance -= req.StarAmount
-				if rw.AvailableBalance < 0 {
-					rw.AvailableBalance = 0
-				}
-				rw.TotalReceived -= req.StarAmount
-				if rw.TotalReceived < 0 {
-					rw.TotalReceived = 0
-				}
-				txRec.Status = "reverted"
-				s.mu.Unlock()
+				s.rollbackFailedStarSend(callerID, recipientID, req.StarAmount, txRec)
 				return SendStarGiftResponse{}, chatErr
 			}
 			msgDTO = createdMsg
@@ -804,6 +817,7 @@ func (s *Service) SendStars(callerID, deviceFP, ipFP string, req SendStarGiftReq
 		Transaction:      txRec,
 		Message:          msgDTO,
 		Conversation:     convDTO,
+		Comment:          commentDTO,
 		ServerEpochMs:    now,
 	}
 	s.mu.Lock()
@@ -825,6 +839,29 @@ func (s *Service) SendStars(callerID, deviceFP, ipFP string, req SendStarGiftReq
 		})
 	}
 	return resp, nil
+}
+
+func (s *Service) rollbackFailedStarSend(callerID, recipientID string, amount int64, txRec *StarTransactionDTO) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sw := s.walletLocked(callerID)
+	rw := s.walletLocked(recipientID)
+	sw.AvailableBalance += amount
+	sw.TotalSent -= amount
+	if sw.TotalSent < 0 {
+		sw.TotalSent = 0
+	}
+	rw.AvailableBalance -= amount
+	if rw.AvailableBalance < 0 {
+		rw.AvailableBalance = 0
+	}
+	rw.TotalReceived -= amount
+	if rw.TotalReceived < 0 {
+		rw.TotalReceived = 0
+	}
+	if txRec != nil {
+		txRec.Status = "reverted"
+	}
 }
 
 func (s *Service) pushStarBalanceWS(userID string, w StarWalletDTO, giftReceived int64, senderID string) {

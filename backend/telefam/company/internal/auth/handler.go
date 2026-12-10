@@ -196,6 +196,7 @@ type Handler struct {
 	contacts            *contacts.Service
 	posts               *posts.Service
 	feeds               *feeds.Engine
+	comments            *feeds.CommentEngine
 	chat                *chat.Service
 	stars               *stars.Service
 	mu                  sync.Mutex
@@ -242,6 +243,7 @@ func NewHandler(
 		contacts:            contactsSvc,
 		posts:               posts.NewService(),
 		feeds:               feeds.NewEngine(),
+		comments:            feeds.NewCommentEngine(),
 		profiles:            make(map[string]storedProfile),
 		usernames:           make(map[string]string),
 		mediaMeta:           make(map[string]*media.ProcessedMedia),
@@ -287,6 +289,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/media/avatar/{id}", h.handleAvatarDownload)
 	mux.HandleFunc("POST /v1/media/background", h.handleProfileBackgroundUpload)
 	mux.HandleFunc("POST /v1/media/photo", h.handlePostPhotoUpload)
+	mux.HandleFunc("POST /v1/media/comment-photo", h.handleCommentPhotoUpload)
 	mux.HandleFunc("POST /v1/media/video", h.handlePostVideoUpload)
 	mux.HandleFunc("GET /v1/media/asset/{id}", h.handleAvatarDownload)
 	mux.HandleFunc("GET /v1/songs/search", h.handleSearchSongs)
@@ -299,6 +302,15 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/feeds/interact", h.handleFeedInteract)
 	mux.HandleFunc("POST /v1/feeds/interact/batch", h.handleFeedInteractBatch)
 	mux.HandleFunc("GET /v1/feeds/{id}/download", h.handleFeedDownload)
+	mux.HandleFunc("GET /v1/feeds/{id}/comments", h.handleListPostComments)
+	mux.HandleFunc("POST /v1/feeds/{id}/comments", h.handleCreatePostComment)
+	mux.HandleFunc("GET /v1/feeds/comments/{commentId}/replies", h.handleListCommentReplies)
+	mux.HandleFunc("PATCH /v1/feeds/comments/{commentId}", h.handleEditPostComment)
+	mux.HandleFunc("DELETE /v1/feeds/comments/{commentId}", h.handleDeletePostComment)
+	mux.HandleFunc("POST /v1/feeds/comments/{commentId}/like", h.handleToggleCommentLike)
+	mux.HandleFunc("POST /v1/feeds/comments/{commentId}/pin", h.handleToggleCommentPin)
+	mux.HandleFunc("POST /v1/feeds/comments/{commentId}/report", h.handleReportPostComment)
+	mux.HandleFunc("POST /v1/feeds/comments/{commentId}/translate", h.handleTranslatePostComment)
 	mux.HandleFunc("GET /v1/profile/check-username", h.handleCheckUsername)
 	mux.HandleFunc("POST /v1/profile/setup", h.handleProfileSetup)
 	mux.HandleFunc("PATCH /v1/profile", h.handleUpdateProfile)

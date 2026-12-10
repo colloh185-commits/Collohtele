@@ -134,7 +134,11 @@ class ChatCallManager(
       val res = chatRepo.startCall(peerUserId, conversationId, typeClean)
       res.onSuccess { dto ->
         val current = _callState.value
-        if (current == null || current.callId == tempId || current.callId == dto.callId) {
+        if (current?.callId == tempId && current.state == "ended") {
+          chatRepo.endCall(dto.callId, "cancelled")
+          return@onSuccess
+        }
+        if (current == null || (current.callId == tempId && current.state != "ended") || current.callId == dto.callId) {
           applyServerCallDto(dto)
           if (dto.state == "ringing") {
             startRingtoneLoop(isOutgoing = true)

@@ -301,6 +301,20 @@ fun main() = application {
   val chatController = remember { DesktopChatController(apiClient) { settingsBundle.notifications.inAppSounds } }
   val starsController = remember { DesktopStarsController(apiClient, chatController) { settingsBundle.notifications.inAppSounds } }
   val starsState by starsController.state.collectAsState()
+  val commentsController = remember {
+    DesktopCommentsController(apiClient, starsController) { pid, total ->
+      for (i in feedPosts.indices) {
+        if (feedPosts[i].postId == pid) feedPosts[i] = feedPosts[i].copy(commentsCount = total)
+      }
+      feedSearchResults = feedSearchResults.map {
+        if (it.postId == pid) it.copy(commentsCount = total) else it
+      }
+      profileViewerState = profileViewerState?.let { pv ->
+        pv.copy(items = pv.items.map { if (it.postId == pid) it.copy(commentsCount = total) else it })
+      }
+    }
+  }
+  val commentsState by commentsController.state.collectAsState()
 
   val openUserProfile: (String) -> Unit = { uid ->
     val clean = uid.trim()
@@ -326,6 +340,7 @@ fun main() = application {
     if (session.isAuthenticated) {
       chatController.attachSession(session.userId)
       starsController.attachSession(session.userId)
+      commentsController.attachSession(session.userId)
       val fetched = withContext(Dispatchers.IO) { apiClient.getSettings() }
       settingsBundle = fetched
       withContext(Dispatchers.IO) {
@@ -348,6 +363,7 @@ fun main() = application {
     } else {
       chatController.detachSession()
       starsController.detachSession()
+      commentsController.detachSession()
       incomingLoginRequest = null
       loginApprovedState = null
     }
@@ -498,6 +514,18 @@ fun main() = application {
       if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
         when {
           starsState.currentRoute != null -> starsController.navigateBack()
+          commentsState.fullScreenMediaUrl != null -> {
+            commentsController.closeFullScreenMedia()
+            true
+          }
+          commentsState.showStickerSheet -> {
+            commentsController.closeStickerSheet()
+            true
+          }
+          commentsState.activePost != null -> {
+            commentsController.close()
+            true
+          }
           chatPrivacyStack.isNotEmpty() -> {
             chatPrivacyStack.removeAt(chatPrivacyStack.lastIndex)
             true
@@ -838,13 +866,13 @@ fun main() = application {
                       initialIndex = 0,
                       activeTab = activeFeedTab,
                       isStandaloneViewer = false,
-                      isHostActive = !showFeedSearch && profileBackStack.isEmpty() && profileViewerState == null && postLaunchTarget == null && !showSettingsScreen && chatPrivacyStack.isEmpty(),
+                      isHostActive = !showFeedSearch && profileBackStack.isEmpty() && profileViewerState == null && postLaunchTarget == null && !showSettingsScreen && chatPrivacyStack.isEmpty() && commentsState.activePost == null,
                       contentPreferences = settingsBundle.contentPreferences,
                       onSelectTab = { activeFeedTab = it },
                       onLiveClick = { toastMessage = "LIVE — Coming soon" },
                       onSearchClick = { showFeedSearch = true },
                       onBackClick = {},
-                      onCommentClick = { toastMessage = "Comments — Coming soon" },
+                      onCommentClick = { post -> commentsController.openForPost(post) },
                       onToggleAuthorFollow = { authorId, currentlyFollowing ->
                         val wantFollow = !currentlyFollowing
                         for (i in feedPosts.indices) {
@@ -1046,7 +1074,7 @@ fun main() = application {
               onQueryChanged = { feedSearchQuery = it },
               onShortcutSelected = { sc -> feedActiveShortcut = if (feedActiveShortcut == sc) "" else sc },
               onClose = { showFeedSearch = false },
-              onCommentClick = { toastMessage = "Comments — Coming soon" },
+              onCommentClick = { post -> commentsController.openForPost(post) },
               onToggleAuthorFollow = { authorId, currentlyFollowing ->
                 val wantFollow = !currentlyFollowing
                 feedSearchResults = feedSearchResults.map {
@@ -1221,7 +1249,7 @@ fun main() = application {
               onLiveClick = {},
               onSearchClick = { profileViewerState = null; showFeedSearch = true },
               onBackClick = { profileViewerState = null },
-              onCommentClick = { toastMessage = "Comments — Coming soon" },
+              onCommentClick = { post -> commentsController.openForPost(post) },
               onToggleAuthorFollow = { authorId, currentlyFollowing ->
                 val wantFollow = !currentlyFollowing
                 profileViewerState = viewerState.copy(
@@ -1382,6 +1410,7 @@ fun main() = application {
               },
               onClose = { showSettingsScreen = false },
               onToast = { toastMessage = it },
+              onPrivacyChanged = { chatController.forceRefreshAfterPrivacyChange() },
             )
           }
 
@@ -1402,6 +1431,7 @@ fun main() = application {
                 scope.launch {
                   val synced = withContext(Dispatchers.IO) { apiClient.updateChatPrivacySettings(nextChat) }
                   settingsBundle = synced
+                  chatController.forceRefreshAfterPrivacyChange()
                 }
               },
               onOpenChatsTheme = { chatPrivacyStack.add(DesktopChatPrivacyRoute.CHATS_THEME) },
@@ -1427,6 +1457,20 @@ fun main() = application {
                   settingsBundle = synced
                 }
                 toastMessage = "Message bubble colour updated"
+              },
+            )
+          }
+
+          if (commentsState.activePost != null) {
+            DesktopCommentsOverlaySheet(
+              state = commentsState,
+              controller = commentsController,
+              chatController = chatController,
+              apiClient = apiClient,
+              isDark = isDark,
+              onOpenProfile = { uid ->
+                commentsController.close()
+                openUserProfile(uid)
               },
             )
           }
@@ -1457,6 +1501,21 @@ fun main() = application {
           celebration = starsState.activeCelebration,
           onDismiss = { starsController.dismissCelebration() },
         )
+
+        val activeCallSession by chatController.activeCall.collectAsState()
+        val liveCall = activeCallSession
+        if (liveCall != null) {
+          DesktopCallOverlayScreen(
+            session = liveCall,
+            apiClient = apiClient,
+            onAccept = { chatController.acceptIncomingCall() },
+            onReject = { chatController.rejectIncomingCall() },
+            onEnd = { chatController.endActiveCall() },
+            onToggleMute = { chatController.toggleCallMute() },
+            onToggleSpeaker = { chatController.toggleCallSpeaker() },
+            onToggleVideo = { chatController.toggleCallVideo() },
+          )
+        }
 
         val pendingReq = incomingLoginRequest
         if (pendingReq != null && loginApprovedState == null) {
@@ -3320,7 +3379,7 @@ private fun DesktopReusableFeedStage(
   onLiveClick: () -> Unit,
   onSearchClick: () -> Unit,
   onBackClick: () -> Unit,
-  onCommentClick: () -> Unit,
+  onCommentClick: (DesktopFeedPost) -> Unit,
   onToggleAuthorFollow: (String, Boolean) -> Unit,
   onToggleLike: (String) -> Unit,
   onToggleFavourite: (String) -> Unit,
@@ -3805,7 +3864,7 @@ private fun DesktopReusableFeedStage(
           icon = DesktopIconKind.COMMENT,
           tint = Color.White,
           label = SharedFeedMath.formatCompactCount(current.commentsCount),
-          onClick = onCommentClick,
+          onClick = { onCommentClick(current) },
         )
         DesktopFeedSvgRailAction(
           icon = DesktopIconKind.SHARE_ARROW,
@@ -3930,7 +3989,7 @@ private fun DesktopFeedSearchOverlay(
   onQueryChanged: (String) -> Unit,
   onShortcutSelected: (String) -> Unit,
   onClose: () -> Unit,
-  onCommentClick: () -> Unit,
+  onCommentClick: (DesktopFeedPost) -> Unit,
   onToggleAuthorFollow: (String, Boolean) -> Unit,
   onToggleLike: (String) -> Unit,
   onToggleFavourite: (String) -> Unit,

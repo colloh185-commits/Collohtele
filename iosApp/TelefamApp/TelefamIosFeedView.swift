@@ -14,6 +14,79 @@ enum TelefamIosFeedTab: String, Codable {
     }
 }
 
+enum TelefamIosFeedModeGroup: String, Codable {
+    case all = ""
+    case home = "home"
+    case reels = "reels"
+}
+
+struct TelefamIosPhotoDimension: Codable, Hashable {
+    let url: String
+    let width: Int
+    let height: Int
+}
+
+struct TelefamIosNotificationItem: Identifiable, Codable, Equatable {
+    let notificationId: String
+    let actorUserId: String
+    let actorUsername: String
+    let actorFullName: String
+    let actorAvatarUrl: String
+    let actorVerified: Bool
+    let kind: String
+    let title: String
+    let body: String
+    let postId: String
+    let commentId: String
+    let conversationId: String
+    var isRead: Bool
+    let createdAtMs: Int64
+
+    var id: String { notificationId }
+
+    enum CodingKeys: String, CodingKey {
+        case notificationId = "notification_id"
+        case actorUserId = "actor_user_id"
+        case actorUsername = "actor_username"
+        case actorFullName = "actor_full_name"
+        case actorAvatarUrl = "actor_avatar_url"
+        case actorVerified = "actor_verified"
+        case kind, title, body
+        case postId = "post_id"
+        case commentId = "comment_id"
+        case conversationId = "conversation_id"
+        case isRead = "is_read"
+        case createdAtMs = "created_at_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notificationId = try c.decodeIfPresent(String.self, forKey: .notificationId) ?? ""
+        actorUserId = try c.decodeIfPresent(String.self, forKey: .actorUserId) ?? ""
+        actorUsername = try c.decodeIfPresent(String.self, forKey: .actorUsername) ?? ""
+        actorFullName = try c.decodeIfPresent(String.self, forKey: .actorFullName) ?? ""
+        actorAvatarUrl = try c.decodeIfPresent(String.self, forKey: .actorAvatarUrl) ?? ""
+        actorVerified = try c.decodeIfPresent(Bool.self, forKey: .actorVerified) ?? false
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "system"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        postId = try c.decodeIfPresent(String.self, forKey: .postId) ?? ""
+        commentId = try c.decodeIfPresent(String.self, forKey: .commentId) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        isRead = try c.decodeIfPresent(Bool.self, forKey: .isRead) ?? false
+        createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
+    }
+}
+
+struct TelefamIosPostTranslationState: Equatable {
+    var translatedText: String = ""
+    var sourceLang: String = ""
+    var targetLang: String = ""
+    var showOriginal: Bool = false
+    var isTranslating: Bool = false
+    var errorMessage: String? = nil
+}
+
 struct TelefamIosVideoRendition: Codable, Hashable {
     let qualityLabel: String
     let width: Int
@@ -68,6 +141,8 @@ struct TelefamIosFeedItem: Identifiable, Codable {
     let recommendationLabel: String
     let createdAtMs: Int64
     var privacy: String
+    var isVerifiedAuthor: Bool
+    var photoSizes: [TelefamIosPhotoDimension]
 
     var id: String { postId }
 
@@ -105,6 +180,8 @@ struct TelefamIosFeedItem: Identifiable, Codable {
         case recommendationLabel = "recommendation_label"
         case createdAtMs = "created_at_ms"
         case privacy
+        case isVerifiedAuthor = "is_verified_author"
+        case photoSizes = "photo_sizes"
     }
 
     init(
@@ -143,7 +220,9 @@ struct TelefamIosFeedItem: Identifiable, Codable {
         repostedByUsername: String = "",
         recommendationLabel: String = "",
         createdAtMs: Int64 = 0,
-        privacy: String = "public"
+        privacy: String = "public",
+        isVerifiedAuthor: Bool = false,
+        photoSizes: [TelefamIosPhotoDimension] = []
     ) {
         self.postId = postId
         self.authorUserId = authorUserId
@@ -181,6 +260,8 @@ struct TelefamIosFeedItem: Identifiable, Codable {
         self.recommendationLabel = recommendationLabel
         self.createdAtMs = createdAtMs
         self.privacy = privacy
+        self.isVerifiedAuthor = isVerifiedAuthor
+        self.photoSizes = photoSizes
     }
 
     init(from decoder: Decoder) throws {
@@ -221,6 +302,8 @@ struct TelefamIosFeedItem: Identifiable, Codable {
         recommendationLabel = try c.decodeIfPresent(String.self, forKey: .recommendationLabel) ?? ""
         createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
         privacy = try c.decodeIfPresent(String.self, forKey: .privacy) ?? "public"
+        isVerifiedAuthor = try c.decodeIfPresent(Bool.self, forKey: .isVerifiedAuthor) ?? false
+        photoSizes = try c.decodeIfPresent([TelefamIosPhotoDimension].self, forKey: .photoSizes) ?? []
     }
 }
 
@@ -262,15 +345,40 @@ final class TelefamIosFeedStore: ObservableObject {
 
     @Published var searchQuery: String = ""
     @Published var activeShortcut: String = ""
+    @Published var activeModeGroup: TelefamIosFeedModeGroup = .all
     @Published var searchShortcuts: [TelefamIosSearchShortcut] = []
     @Published var searchResults: [TelefamIosFeedItem] = []
     @Published var isSearching: Bool = false
     @Published var downloadedShareURL: URL? = nil
 
+    // Home Feed (Photos & Text posts; Reels uses followingItems/forYouItems strictly for videos)
+    @Published var activeHomeTab: TelefamIosFeedTab = .forYou
+    @Published var homeFollowingItems: [TelefamIosFeedItem] = []
+    @Published var homeForYouItems: [TelefamIosFeedItem] = []
+    @Published var isLoadingHome: Bool = false
+    @Published var isLoadingMoreHome: Bool = false
+    @Published var hasMoreHomeFollowing: Bool = false
+    @Published var hasMoreHomeForYou: Bool = false
+    @Published var homeNetworkUnreachable: Bool = false
+    @Published var homeExpandedPostIds: Set<String> = []
+    @Published var homeTranslationsByPostId: [String: TelefamIosPostTranslationState] = [:]
+
+    // Notifications
+    @Published var notifications: [TelefamIosNotificationItem] = []
+    @Published var unreadNotificationsCount: Int = 0
+    @Published var isLoadingNotifications: Bool = false
+    @Published var isLoadingMoreNotifications: Bool = false
+    @Published var notificationsHasMore: Bool = false
+    @Published var notificationsError: String? = nil
+
     private var followingPage: Int = 1
     private var forYouPage: Int = 1
+    private var homeFollowingPage: Int = 1
+    private var homeForYouPage: Int = 1
+    private var notificationsPage: Int = 1
     private var pendingQueue: [TelefamIosPendingFeedOp] = []
     private var preloadedAssets: [String: AVURLAsset] = [:]
+    private var preloadedImageURLs: Set<String> = []
     private let pathMonitor = NWPathMonitor()
     private static var configuredURLCache = false
 
@@ -280,6 +388,7 @@ final class TelefamIosFeedStore: ObservableObject {
     var bearerToken: String { tokenProvider() }
 
     private static let cacheKeyPrefix = "telefam_ios_feeds_cache_v1_"
+    private static let homeCacheKeyPrefix = "telefam_ios_home_cache_v1_"
     private static let queueKey = "telefam_ios_feeds_pending_ops_v1"
 
     init(baseURL: URL, tokenProvider: @escaping () -> String, deviceFingerprint: String) {
@@ -310,6 +419,14 @@ final class TelefamIosFeedStore: ObservableObject {
         activeTab == .following ? hasMoreFollowing : hasMoreForYou
     }
 
+    var activeHomeItems: [TelefamIosFeedItem] {
+        activeHomeTab == .following ? homeFollowingItems : homeForYouItems
+    }
+
+    var hasMoreHomeActive: Bool {
+        activeHomeTab == .following ? hasMoreHomeFollowing : hasMoreHomeForYou
+    }
+
     private func startNetworkObserver() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
@@ -328,11 +445,19 @@ final class TelefamIosFeedStore: ObservableObject {
         let decoder = JSONDecoder()
         if let d1 = UserDefaults.standard.data(forKey: Self.cacheKeyPrefix + "following"),
            let list1 = try? decoder.decode([TelefamIosFeedItem].self, from: d1) {
-            followingItems = list1
+            followingItems = list1.filter { $0.mode == "video" }
         }
         if let d2 = UserDefaults.standard.data(forKey: Self.cacheKeyPrefix + "for_you"),
            let list2 = try? decoder.decode([TelefamIosFeedItem].self, from: d2) {
-            forYouItems = list2
+            forYouItems = list2.filter { $0.mode == "video" }
+        }
+        if let h1 = UserDefaults.standard.data(forKey: Self.homeCacheKeyPrefix + "following"),
+           let hList1 = try? decoder.decode([TelefamIosFeedItem].self, from: h1) {
+            homeFollowingItems = hList1.filter { $0.mode != "video" }
+        }
+        if let h2 = UserDefaults.standard.data(forKey: Self.homeCacheKeyPrefix + "for_you"),
+           let hList2 = try? decoder.decode([TelefamIosFeedItem].self, from: h2) {
+            homeForYouItems = hList2.filter { $0.mode != "video" }
         }
         if let dq = UserDefaults.standard.data(forKey: Self.queueKey),
            let q = try? decoder.decode([TelefamIosPendingFeedOp].self, from: dq) {
@@ -347,6 +472,12 @@ final class TelefamIosFeedStore: ObservableObject {
         }
         if let d2 = try? encoder.encode(Array(forYouItems.prefix(60))) {
             UserDefaults.standard.set(d2, forKey: Self.cacheKeyPrefix + "for_you")
+        }
+        if let h1 = try? encoder.encode(Array(homeFollowingItems.prefix(60))) {
+            UserDefaults.standard.set(h1, forKey: Self.homeCacheKeyPrefix + "following")
+        }
+        if let h2 = try? encoder.encode(Array(homeForYouItems.prefix(60))) {
+            UserDefaults.standard.set(h2, forKey: Self.homeCacheKeyPrefix + "for_you")
         }
         if let dq = try? encoder.encode(pendingQueue) {
             UserDefaults.standard.set(dq, forKey: Self.queueKey)
@@ -377,6 +508,12 @@ final class TelefamIosFeedStore: ObservableObject {
         }
         for idx in followingItems.indices where followingItems[idx].authorUserId == userId {
             followingItems[idx].isFollowingAuthor = isFollowing
+        }
+        for idx in homeForYouItems.indices where homeForYouItems[idx].authorUserId == userId {
+            homeForYouItems[idx].isFollowingAuthor = isFollowing
+        }
+        for idx in homeFollowingItems.indices where homeFollowingItems[idx].authorUserId == userId {
+            homeFollowingItems[idx].isFollowingAuthor = isFollowing
         }
         for idx in searchResults.indices where searchResults[idx].authorUserId == userId {
             searchResults[idx].isFollowingAuthor = isFollowing
@@ -455,6 +592,7 @@ final class TelefamIosFeedStore: ObservableObject {
         var comps = URLComponents(url: baseURL.appendingPathComponent("v1/feeds"), resolvingAgainstBaseURL: false)
         comps?.queryItems = [
             URLQueryItem(name: "tab", value: tab.rawValue),
+            URLQueryItem(name: "mode_group", value: TelefamIosFeedModeGroup.reels.rawValue),
             URLQueryItem(name: "page", value: "\(page)"),
             URLQueryItem(name: "page_size", value: "15")
         ]
@@ -477,32 +615,308 @@ final class TelefamIosFeedStore: ObservableObject {
         if let (data, resp) = try? await URLSession.shared.data(for: req),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let parsed = try? JSONDecoder().decode(PageResp.self, from: data), parsed.success {
+            let reelsOnly = parsed.items.filter { $0.mode == "video" }
             if tab == .following {
                 followingPage = parsed.page
                 hasMoreFollowing = parsed.hasMore
-                followingItems = append ? mergeUnique(followingItems + parsed.items) : parsed.items
+                followingItems = append ? mergeUnique(followingItems + reelsOnly) : reelsOnly
             } else {
                 forYouPage = parsed.page
                 hasMoreForYou = parsed.hasMore
-                forYouItems = append ? mergeUnique(forYouItems + parsed.items) : parsed.items
+                forYouItems = append ? mergeUnique(forYouItems + reelsOnly) : reelsOnly
             }
             persistCaches()
         }
     }
 
-    func searchFeeds(query: String? = nil, shortcut: String? = nil) async {
+    func refreshHome(tab: TelefamIosFeedTab? = nil) async {
+        let target = tab ?? activeHomeTab
+        await loadHomePage(tab: target, page: 1, append: false)
+    }
+
+    func loadMoreHome(tab: TelefamIosFeedTab? = nil) async {
+        guard !isLoadingMoreHome else { return }
+        let target = tab ?? activeHomeTab
+        let next = (target == .following ? homeFollowingPage : homeForYouPage) + 1
+        await loadHomePage(tab: target, page: next, append: true)
+    }
+
+    private func loadHomePage(tab: TelefamIosFeedTab, page: Int, append: Bool) async {
+        if append {
+            isLoadingMoreHome = true
+        } else {
+            isLoadingHome = true
+            homeNetworkUnreachable = false
+        }
+        defer {
+            isLoadingHome = false
+            isLoadingMoreHome = false
+        }
+
+        var comps = URLComponents(url: baseURL.appendingPathComponent("v1/feeds"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [
+            URLQueryItem(name: "tab", value: tab.rawValue),
+            URLQueryItem(name: "mode_group", value: TelefamIosFeedModeGroup.home.rawValue),
+            URLQueryItem(name: "page", value: "\(page)"),
+            URLQueryItem(name: "page_size", value: "15")
+        ]
+        guard let url = comps?.url else { return }
+        var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15)
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+
+        struct PageResp: Codable {
+            let success: Bool
+            let items: [TelefamIosFeedItem]
+            let page: Int
+            let hasMore: Bool
+            enum CodingKeys: String, CodingKey {
+                case success, items, page
+                case hasMore = "has_more"
+            }
+        }
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let parsed = try? JSONDecoder().decode(PageResp.self, from: data), parsed.success {
+                let homeOnly = parsed.items.filter { $0.mode != "video" }
+                if tab == .following {
+                    homeFollowingPage = parsed.page
+                    hasMoreHomeFollowing = parsed.hasMore
+                    homeFollowingItems = append ? mergeUnique(homeFollowingItems + homeOnly) : homeOnly
+                } else {
+                    homeForYouPage = parsed.page
+                    hasMoreHomeForYou = parsed.hasMore
+                    homeForYouItems = append ? mergeUnique(homeForYouItems + homeOnly) : homeOnly
+                }
+                homeNetworkUnreachable = false
+                persistCaches()
+                preloadHomeImages(after: 0, in: activeHomeItems)
+            } else if !append && activeHomeItems.isEmpty {
+                homeNetworkUnreachable = true
+            }
+        } catch {
+            if !append && activeHomeItems.isEmpty {
+                homeNetworkUnreachable = true
+            }
+        }
+    }
+
+    func preloadHomeImages(after index: Int, in list: [TelefamIosFeedItem]) {
+        let upcoming = list.dropFirst(max(0, index)).prefix(5)
+        for item in upcoming {
+            let rawUrls = item.photoUrls + (item.authorAvatarUrl.isEmpty ? [] : [item.authorAvatarUrl])
+            for raw in rawUrls {
+                let resolved = authorizedURLString(raw)
+                guard !resolved.isEmpty, preloadedImageURLs.insert(resolved).inserted,
+                      let url = URL(string: resolved) else { continue }
+                if preloadedImageURLs.count > 120 { preloadedImageURLs.removeAll() }
+                var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
+                if !bearerToken.isEmpty {
+                    req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+                }
+                if !deviceFingerprint.isEmpty {
+                    req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+                }
+                URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+            }
+        }
+    }
+
+    func toggleHomeReadMore(postId: String) {
+        if homeExpandedPostIds.contains(postId) {
+            homeExpandedPostIds.remove(postId)
+        } else {
+            homeExpandedPostIds.insert(postId)
+        }
+    }
+
+    func translatePost(postId: String, targetLang: String) async {
+        if let existing = homeTranslationsByPostId[postId], !existing.translatedText.isEmpty, !existing.isTranslating {
+            var updated = existing
+            updated.showOriginal.toggle()
+            updated.errorMessage = nil
+            homeTranslationsByPostId[postId] = updated
+            return
+        }
+        homeTranslationsByPostId[postId] = TelefamIosPostTranslationState(isTranslating: true)
+
+        var req = URLRequest(url: baseURL.appendingPathComponent("v1/posts/\(postId)/translate"), cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["target_lang": targetLang])
+
+        struct TranslateResp: Codable {
+            let success: Bool
+            let translatedText: String
+            let sourceLang: String
+            let targetLang: String
+            let error: String?
+            enum CodingKeys: String, CodingKey {
+                case success, error
+                case translatedText = "translated_text"
+                case sourceLang = "source_lang"
+                case targetLang = "target_lang"
+            }
+        }
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let parsed = try? JSONDecoder().decode(TranslateResp.self, from: data),
+               parsed.success, !parsed.translatedText.isEmpty {
+                homeTranslationsByPostId[postId] = TelefamIosPostTranslationState(
+                    translatedText: parsed.translatedText,
+                    sourceLang: parsed.sourceLang,
+                    targetLang: parsed.targetLang,
+                    showOriginal: false,
+                    isTranslating: false,
+                    errorMessage: nil
+                )
+            } else {
+                homeTranslationsByPostId[postId] = TelefamIosPostTranslationState(
+                    isTranslating: false,
+                    errorMessage: "Unable to translate"
+                )
+            }
+        } catch {
+            homeTranslationsByPostId[postId] = TelefamIosPostTranslationState(
+                isTranslating: false,
+                errorMessage: "Unable to reach server"
+            )
+        }
+    }
+
+    func fetchNotifications(page: Int = 1, append: Bool = false) async {
+        if append {
+            guard !isLoadingMoreNotifications else { return }
+            isLoadingMoreNotifications = true
+        } else {
+            isLoadingNotifications = true
+            notificationsError = nil
+        }
+        defer {
+            isLoadingNotifications = false
+            isLoadingMoreNotifications = false
+        }
+
+        var comps = URLComponents(url: baseURL.appendingPathComponent("v1/notifications"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [
+            URLQueryItem(name: "page", value: "\(page)"),
+            URLQueryItem(name: "page_size", value: "25")
+        ]
+        guard let url = comps?.url else { return }
+        var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15)
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+
+        struct NotificationsResp: Codable {
+            let success: Bool
+            let items: [TelefamIosNotificationItem]
+            let page: Int
+            let hasMore: Bool
+            let unreadCount: Int
+            enum CodingKeys: String, CodingKey {
+                case success, items, page
+                case hasMore = "has_more"
+                case unreadCount = "unread_count"
+            }
+        }
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let parsed = try? JSONDecoder().decode(NotificationsResp.self, from: data), parsed.success {
+                notificationsPage = parsed.page
+                notificationsHasMore = parsed.hasMore
+                unreadNotificationsCount = parsed.unreadCount
+                if append {
+                    var seen = Set(notifications.map(\.notificationId))
+                    let extra = parsed.items.filter { seen.insert($0.notificationId).inserted }
+                    notifications.append(contentsOf: extra)
+                } else {
+                    notifications = parsed.items
+                }
+                notificationsError = nil
+            } else if !append {
+                notificationsError = "Unable to load notifications"
+            }
+        } catch {
+            if !append {
+                notificationsError = "Unable to reach server"
+            }
+        }
+    }
+
+    func loadMoreNotifications() async {
+        guard notificationsHasMore, !isLoadingMoreNotifications else { return }
+        await fetchNotifications(page: notificationsPage + 1, append: true)
+    }
+
+    func markNotificationsRead(ids: [String] = [], markAll: Bool = false) async {
+        if markAll {
+            for idx in notifications.indices { notifications[idx].isRead = true }
+            unreadNotificationsCount = 0
+        } else if !ids.isEmpty {
+            let set = Set(ids)
+            var decremented = 0
+            for idx in notifications.indices where set.contains(notifications[idx].notificationId) && !notifications[idx].isRead {
+                notifications[idx].isRead = true
+                decremented += 1
+            }
+            unreadNotificationsCount = max(0, unreadNotificationsCount - decremented)
+        }
+
+        var req = URLRequest(url: baseURL.appendingPathComponent("v1/notifications/read"), cachePolicy: .useProtocolCachePolicy, timeoutInterval: 12)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "notification_ids": ids,
+            "mark_all": markAll
+        ])
+
+        struct ReadResp: Codable {
+            let success: Bool
+            let unreadCount: Int
+            enum CodingKeys: String, CodingKey {
+                case success
+                case unreadCount = "unread_count"
+            }
+        }
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           let parsed = try? JSONDecoder().decode(ReadResp.self, from: data), parsed.success {
+            unreadNotificationsCount = parsed.unreadCount
+        }
+    }
+
+    func searchFeeds(
+        query: String? = nil,
+        shortcut: String? = nil,
+        modeGroup: TelefamIosFeedModeGroup? = nil
+    ) async {
         if let query { searchQuery = query }
         if let shortcut { activeShortcut = shortcut }
+        if let modeGroup { activeModeGroup = modeGroup }
         isSearching = true
         defer { isSearching = false }
 
         var comps = URLComponents(url: baseURL.appendingPathComponent("v1/feeds/search"), resolvingAgainstBaseURL: false)
-        comps?.queryItems = [
+        var qItems = [
             URLQueryItem(name: "q", value: searchQuery),
             URLQueryItem(name: "shortcut", value: activeShortcut),
             URLQueryItem(name: "page", value: "1"),
             URLQueryItem(name: "page_size", value: "24")
         ]
+        if !activeModeGroup.rawValue.isEmpty {
+            qItems.append(URLQueryItem(name: "mode_group", value: activeModeGroup.rawValue))
+        }
+        comps?.queryItems = qItems
         guard let url = comps?.url else { return }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
@@ -532,7 +946,7 @@ final class TelefamIosFeedStore: ObservableObject {
     }
 
     func doubleTapLike(postId: String) {
-        if let existing = (forYouItems + followingItems + searchResults).first(where: { $0.postId == postId }), existing.isLiked {
+        if let existing = (forYouItems + followingItems + homeForYouItems + homeFollowingItems + searchResults).first(where: { $0.postId == postId }), existing.isLiked {
             return
         }
         toggleLike(postId: postId)
@@ -567,6 +981,8 @@ final class TelefamIosFeedStore: ObservableObject {
     func notInterested(postId: String) {
         followingItems.removeAll { $0.postId == postId }
         forYouItems.removeAll { $0.postId == postId }
+        homeFollowingItems.removeAll { $0.postId == postId }
+        homeForYouItems.removeAll { $0.postId == postId }
         searchResults.removeAll { $0.postId == postId }
         persistCaches()
         Task { await sendInteraction(postId: postId, action: "not_interested") }
@@ -580,6 +996,8 @@ final class TelefamIosFeedStore: ObservableObject {
     func blockAuthor(postId: String, authorUserId: String) {
         followingItems.removeAll { $0.authorUserId == authorUserId }
         forYouItems.removeAll { $0.authorUserId == authorUserId }
+        homeFollowingItems.removeAll { $0.authorUserId == authorUserId }
+        homeForYouItems.removeAll { $0.authorUserId == authorUserId }
         searchResults.removeAll { $0.authorUserId == authorUserId }
         persistCaches()
         Task { await sendInteraction(postId: postId, action: "block") }
@@ -588,6 +1006,8 @@ final class TelefamIosFeedStore: ObservableObject {
     func deleteOwnerPost(postId: String) async {
         followingItems.removeAll { $0.postId == postId }
         forYouItems.removeAll { $0.postId == postId }
+        homeFollowingItems.removeAll { $0.postId == postId }
+        homeForYouItems.removeAll { $0.postId == postId }
         searchResults.removeAll { $0.postId == postId }
         persistCaches()
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/posts/\(postId)"))
@@ -606,6 +1026,8 @@ final class TelefamIosFeedStore: ObservableObject {
         if valid == "private" {
             followingItems.removeAll { $0.postId == postId }
             forYouItems.removeAll { $0.postId == postId }
+            homeFollowingItems.removeAll { $0.postId == postId }
+            homeForYouItems.removeAll { $0.postId == postId }
             searchResults.removeAll { $0.postId == postId }
             persistCaches()
         }
@@ -719,6 +1141,12 @@ final class TelefamIosFeedStore: ObservableObject {
         if let idx = followingItems.firstIndex(where: { $0.postId == postId }) {
             mutate(&followingItems[idx])
         }
+        if let idx = homeForYouItems.firstIndex(where: { $0.postId == postId }) {
+            mutate(&homeForYouItems[idx])
+        }
+        if let idx = homeFollowingItems.firstIndex(where: { $0.postId == postId }) {
+            mutate(&homeFollowingItems[idx])
+        }
         if let idx = searchResults.firstIndex(where: { $0.postId == postId }) {
             mutate(&searchResults[idx])
         }
@@ -733,6 +1161,26 @@ final class TelefamIosFeedStore: ObservableObject {
         }
         return out
     }
+}
+
+func computeTelefamAdaptiveAspectRatio(width: Int, height: Int) -> CGFloat {
+    guard width > 0, height > 0 else { return 1.35 }
+    let ratio = CGFloat(width) / CGFloat(height)
+    return min(2.15, max(0.65, ratio))
+}
+
+func formatTelefamRelativeTime(_ timestampMs: Int64) -> String {
+    guard timestampMs > 0 else { return "Now" }
+    let diffMs = max(0, Int64(Date().timeIntervalSince1970 * 1000) - timestampMs)
+    let minutes = diffMs / 60_000
+    if minutes < 1 { return "Now" }
+    if minutes < 60 { return "\(minutes)m ago" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours)h ago" }
+    let days = hours / 24
+    if days < 7 { return "\(days)d ago" }
+    let weeks = days / 7
+    return "\(weeks)w ago"
 }
 
 func formatTelefamCompactCount(_ count: Int64) -> String {
@@ -949,7 +1397,7 @@ struct TelefamIosFeedView: View {
     var onLiveClick: () -> Void
     var onSearchClick: () -> Void
     var onBackClick: () -> Void
-    var onCommentClick: () -> Void
+    var onCommentClick: (TelefamIosFeedItem) -> Void
     var onEditOwnerPost: (TelefamIosFeedItem) -> Void
     var onTapHashtag: (String, TelefamIosPostMode) -> Void
     var onTapAudio: (TelefamIosSongTrack, TelefamIosPostMode) -> Void
@@ -1008,10 +1456,10 @@ struct TelefamIosFeedView: View {
                     if store.isLoading || store.isWeakNetwork {
                         TelefamIosTricolorSpinner(size: 46)
                     } else {
-                        Text("No videos yet")
+                        Text(isStandaloneViewer ? "No posts yet" : "No reels yet")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundColor(.white)
-                        Text("Follow people or publish a video to start streaming.")
+                        Text(isStandaloneViewer ? "This post could not be loaded." : "Follow people or publish a video to start streaming.")
                             .font(.system(size: 13))
                             .foregroundColor(Color.white.opacity(0.75))
                             .multilineTextAlignment(.center)
@@ -1210,8 +1658,21 @@ struct TelefamIosFeedView: View {
                         .tabViewStyle(.page(indexDisplayMode: item.photoUrls.count > 1 ? .automatic : .never))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if item.themeId == "plain" || item.themeId.isEmpty {
+                    ZStack {
+                        Color(red: 0.05, green: 0.06, blue: 0.08).ignoresSafeArea()
+                        ScrollView {
+                            Text(item.textContent)
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 28)
+                                .padding(.vertical, 96)
+                        }
+                    }
                 } else {
-                    let theme = TelefamIosPostTheme.all.first { $0.id == item.themeId } ?? TelefamIosPostTheme.all[0]
+                    let theme = TelefamIosPostTheme.all.first { $0.id == item.themeId } ?? TelefamIosPostTheme.all[1]
                     let font = TelefamIosPostFont(rawValue: item.fontId) ?? .classic
                     ZStack {
                         LinearGradient(
@@ -1443,7 +1904,9 @@ struct TelefamIosFeedView: View {
                 FeedHeartSvgIcon(filled: item.isLiked)
             }
 
-            actionItem(count: formatTelefamCompactCount(item.commentsCount), action: onCommentClick) {
+            actionItem(count: formatTelefamCompactCount(item.commentsCount)) {
+                onCommentClick(item)
+            } icon: {
                 FeedCommentSvgIcon()
             }
 

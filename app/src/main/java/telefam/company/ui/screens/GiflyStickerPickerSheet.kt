@@ -93,6 +93,7 @@ fun GiflyStickerPickerPanel(
   onSendPreviewItem: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  sendActionLabel: String? = null,
 ) {
   val panelBg = if (isDark) Color(0xFF14171D) else Color(0xFFF6F7FA)
   val pillBg = if (isDark) Color(0xFF20252E) else TelefamPureWhite
@@ -363,7 +364,10 @@ fun GiflyStickerPickerPanel(
                 ) {
                   Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(modifier = Modifier.width(8.dp))
-                  Text(text = stringResource(R.string.cd_send_message), fontWeight = FontWeight.SemiBold)
+                  Text(
+                    text = sendActionLabel ?: stringResource(R.string.cd_send_message),
+                    fontWeight = FontWeight.SemiBold,
+                  )
                 }
               }
             }

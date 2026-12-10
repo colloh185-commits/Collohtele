@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	sanitizer "telefam.company/backend/internal/errors"
+	"telefam.company/backend/internal/feeds"
 	"telefam.company/backend/internal/security"
 	"telefam.company/backend/internal/stars"
 )
@@ -57,6 +58,20 @@ func (h *Handler) ensureStarsService() *stars.Service {
 				return h.feeds.IsBlocked(a, b) || h.feeds.IsBlocked(b, a)
 			},
 			ChatService: h.ensureChatService,
+			CreateStarComment: func(senderID, recipientID, postID, parentCommentID, commentText, txID string, starAmount int64, idempKey string) (string, any, error) {
+				ctx, ok := h.buildCommentContext(senderID, postID)
+				if !ok || ctx.Post == nil {
+					return "", nil, feeds.ErrCommentNotFound
+				}
+				_ = recipientID
+				dto, err := h.ensureCommentsEngine().CreateVerifiedStarComment(
+					senderID, ctx, parentCommentID, commentText, txID, starAmount, idempKey,
+				)
+				if err != nil {
+					return "", nil, err
+				}
+				return dto.CommentID, dto, nil
+			},
 			AuditRecord: func(userID, event, deviceFP, ipFP string, meta map[string]string) {
 				h.audit.Record(userID, event, deviceFP, ipFP, meta)
 			},
@@ -208,9 +223,9 @@ func writeStarsErr(w http.ResponseWriter, err error) {
 		sanitizer.WriteSanitizedError(w, http.StatusServiceUnavailable, "stars_gateway_unconfigured", err, "Payment gateway credentials are not configured on the server.")
 	case errors.Is(err, stars.ErrGatewayRejected):
 		sanitizer.WriteSanitizedError(w, http.StatusBadGateway, "stars_gateway_rejected", err, "Payment provider rejected the transaction request.")
-	case errors.Is(err, stars.ErrForbidden):
+	case errors.Is(err, stars.ErrForbidden), errors.Is(err, feeds.ErrCommentForbidden), errors.Is(err, feeds.ErrCommentPrivacyRestricted):
 		sanitizer.WriteSanitizedError(w, http.StatusForbidden, "stars_forbidden", err, "Action not permitted.")
-	case errors.Is(err, stars.ErrNotFound):
+	case errors.Is(err, stars.ErrNotFound), errors.Is(err, feeds.ErrCommentNotFound):
 		sanitizer.WriteSanitizedError(w, http.StatusNotFound, "stars_not_found", err, "Payment or recipient not found.")
 	default:
 		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "stars_bad_request", err, "Invalid star payment or transfer request.")

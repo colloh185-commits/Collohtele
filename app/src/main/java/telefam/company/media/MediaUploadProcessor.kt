@@ -53,6 +53,18 @@ data class ProcessedPostPhoto(
   val contentId: String,
 )
 
+data class ProcessedCommentMedia(
+  val localId: String,
+  val localFilePath: String,
+  val mimeType: String,
+  val asSticker: Boolean,
+  val width: Int,
+  val height: Int,
+  val byteSize: Int,
+  val sha256Fingerprint: String,
+  val dHashFingerprint: String,
+)
+
 data class ExtractedVideoFrame(
   val index: Int,
   val timestampMs: Long,
@@ -334,6 +346,180 @@ object MediaUploadProcessor {
       dHashFingerprint = dHash,
       contentId = contentId,
     )
+  }
+
+  /**
+   * Decodes a comment photo safely, resizes cleanly (<=1080 JPEG photo or <=512 transparent PNG sticker
+   * with solid edge-background removal), strips metadata, and saves locally for upload/preview.
+   */
+  fun compressCommentPhotoOrSticker(
+    context: Context,
+    uri: Uri,
+    asSticker: Boolean,
+  ): ProcessedCommentMedia? {
+    val rawBytes = readBoundedBytes(context, uri, MAX_POST_PHOTO_INPUT_BYTES) ?: return null
+    if (!isSupportedImageMagicBytes(rawBytes)) return null
+
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+    if (boundsOpts.outWidth < 16 || boundsOpts.outHeight < 16) return null
+
+    val maxEdge = if (asSticker) 512 else 1080
+    var sampleSize = 1
+    while ((boundsOpts.outWidth / sampleSize) > maxEdge * 2 ||
+      (boundsOpts.outHeight / sampleSize) > maxEdge * 2
+    ) {
+      sampleSize *= 2
+    }
+    val decoded = BitmapFactory.decodeByteArray(
+      rawBytes,
+      0,
+      rawBytes.size,
+      BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+      },
+    ) ?: return null
+
+    val w = decoded.width.coerceAtLeast(16)
+    val h = decoded.height.coerceAtLeast(16)
+    val maxDim = max(w, h)
+    val targetW: Int
+    val targetH: Int
+    if (maxDim > maxEdge) {
+      val ratio = maxEdge.toFloat() / maxDim.toFloat()
+      targetW = (w * ratio).roundToInt().coerceAtLeast(16)
+      targetH = (h * ratio).roundToInt().coerceAtLeast(16)
+    } else {
+      targetW = w
+      targetH = h
+    }
+
+    val cleanBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+    cleanBitmap.setHasAlpha(asSticker)
+    val canvas = Canvas(cleanBitmap)
+    if (!asSticker) {
+      canvas.drawColor(Color.WHITE)
+    }
+    canvas.drawBitmap(
+      decoded,
+      Rect(0, 0, decoded.width, decoded.height),
+      Rect(0, 0, targetW, targetH),
+      null,
+    )
+    decoded.recycle()
+
+    if (asSticker) {
+      stripSolidBorderBackground(cleanBitmap)
+    }
+
+    val encoded: ByteArray
+    val mimeType: String
+    val ext: String
+    if (asSticker) {
+      val out = ByteArrayOutputStream()
+      cleanBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+      encoded = out.toByteArray()
+      mimeType = "image/png"
+      ext = "png"
+    } else {
+      var jpg = ByteArray(0)
+      for (q in intArrayOf(82, 74, 66)) {
+        val out = ByteArrayOutputStream()
+        cleanBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+        jpg = out.toByteArray()
+        if (jpg.size <= 320 * 1024) break
+      }
+      encoded = jpg
+      mimeType = "image/jpeg"
+      ext = "jpg"
+    }
+
+    val sha = sha256Hex(encoded)
+    val dHash = computeDHashHex(cleanBitmap)
+    cleanBitmap.recycle()
+
+    val uuid = UUID.randomUUID().toString()
+    val commentsDir = File(context.filesDir, "comments/media").apply { mkdirs() }
+    val outFile = File(commentsDir, "$uuid.$ext")
+    outFile.writeBytes(encoded)
+
+    return ProcessedCommentMedia(
+      localId = uuid,
+      localFilePath = outFile.absolutePath,
+      mimeType = mimeType,
+      asSticker = asSticker,
+      width = targetW,
+      height = targetH,
+      byteSize = encoded.size,
+      sha256Fingerprint = sha,
+      dHashFingerprint = dHash,
+    )
+  }
+
+  private fun stripSolidBorderBackground(bitmap: Bitmap) {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 2 || h <= 2) return
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+    // Preserve if source already carries alpha transparency
+    for (p in pixels) {
+      if (Color.alpha(p) < 245) return
+    }
+    val corners = intArrayOf(pixels[0], pixels[w - 1], pixels[(h - 1) * w], pixels[w * h - 1])
+    var sumR = 0
+    var sumG = 0
+    var sumB = 0
+    for (c in corners) {
+      sumR += Color.red(c)
+      sumG += Color.green(c)
+      sumB += Color.blue(c)
+    }
+    val bgR = sumR / 4
+    val bgG = sumG / 4
+    val bgB = sumB / 4
+    for (c in corners) {
+      val dr = Color.red(c) - bgR
+      val dg = Color.green(c) - bgG
+      val db = Color.blue(c) - bgB
+      if (dr * dr + dg * dg + db * db > 36 * 36) return
+    }
+    val visited = BooleanArray(w * h)
+    val queue = IntArray(w * h)
+    var qHead = 0
+    var qTail = 0
+    fun tryEnqueue(x: Int, y: Int) {
+      val idx = y * w + x
+      if (visited[idx]) return
+      val px = pixels[idx]
+      val dr = Color.red(px) - bgR
+      val dg = Color.green(px) - bgG
+      val db = Color.blue(px) - bgB
+      if (dr * dr + dg * dg + db * db <= 42 * 42) {
+        visited[idx] = true
+        queue[qTail++] = idx
+      }
+    }
+    for (x in 0 until w) {
+      tryEnqueue(x, 0)
+      tryEnqueue(x, h - 1)
+    }
+    for (y in 0 until h) {
+      tryEnqueue(0, y)
+      tryEnqueue(w - 1, y)
+    }
+    while (qHead < qTail) {
+      val idx = queue[qHead++]
+      pixels[idx] = pixels[idx] and 0x00FFFFFF
+      val x = idx % w
+      val y = idx / w
+      if (x > 0) tryEnqueue(x - 1, y)
+      if (x + 1 < w) tryEnqueue(x + 1, y)
+      if (y > 0) tryEnqueue(x, y - 1)
+      if (y + 1 < h) tryEnqueue(x, y + 1)
+    }
+    bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
   }
 
   /**

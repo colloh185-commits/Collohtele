@@ -1238,6 +1238,8 @@ data class StarTransactionDto(
   @Json(name = "recipient_name") val recipientName: String = "",
   @Json(name = "conversation_id") val conversationId: String = "",
   @Json(name = "message_id") val messageId: String = "",
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "comment_id") val commentId: String = "",
   @Json(name = "star_amount") val starAmount: Long = 0L,
   val currency: String = "",
   @Json(name = "amount_minor") val amountMinor: Long = 0L,
@@ -1324,10 +1326,157 @@ data class VerifyStarPaymentResponseDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class CommentAuthorDto(
+  @Json(name = "user_id") val userId: String = "",
+  val username: String = "",
+  @Json(name = "full_name") val fullName: String = "",
+  @Json(name = "avatar_url") val avatarUrl: String = "",
+  @Json(name = "is_verified") val isVerified: Boolean = false,
+  @Json(name = "is_following") val isFollowing: Boolean = false,
+  @Json(name = "follows_you") val followsYou: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class FeedCommentDto(
+  @Json(name = "comment_id") val commentId: String = "",
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "parent_comment_id") val parentCommentId: String = "",
+  @Json(name = "root_comment_id") val rootCommentId: String = "",
+  val depth: Int = 0,
+  @Json(name = "client_op_id") val clientOpId: String = "",
+  val author: CommentAuthorDto = CommentAuthorDto(),
+  val text: String = "",
+  @Json(name = "media_type") val mediaType: String = "",
+  @Json(name = "media_id") val mediaId: String = "",
+  @Json(name = "media_url") val mediaUrl: String = "",
+  @Json(name = "preview_url") val previewUrl: String = "",
+  @Json(name = "transparent_bg") val transparentBg: Boolean = false,
+  @Json(name = "star_amount") val starAmount: Long = 0L,
+  @Json(name = "star_tx_id") val starTxId: String = "",
+  @Json(name = "star_verified") val starVerified: Boolean = false,
+  @Json(name = "is_pinned") val isPinned: Boolean = false,
+  @Json(name = "pinned_by_user_id") val pinnedByUserId: String = "",
+  @Json(name = "likes_count") val likesCount: Long = 0L,
+  @Json(name = "replies_count") val repliesCount: Long = 0L,
+  @Json(name = "is_liked") val isLiked: Boolean = false,
+  @Json(name = "is_owner") val isOwner: Boolean = false,
+  @Json(name = "is_post_owner") val isPostOwner: Boolean = false,
+  @Json(name = "can_edit") val canEdit: Boolean = false,
+  @Json(name = "can_delete") val canDelete: Boolean = false,
+  @Json(name = "can_pin") val canPin: Boolean = false,
+  @Json(name = "is_edited") val isEdited: Boolean = false,
+  @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
+  @Json(name = "updated_at_ms") val updatedAtMs: Long = 0L,
+  @Json(name = "preview_replies") val previewReplies: List<FeedCommentDto> = emptyList(),
+  @Json(name = "has_more_replies") val hasMoreReplies: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class CommentsPageResponseDto(
+  val success: Boolean = false,
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "total_comments") val totalComments: Long = 0L,
+  @Json(name = "can_comment") val canComment: Boolean = true,
+  @Json(name = "who_can_comment") val whoCanComment: String = "everyone",
+  val items: List<FeedCommentDto> = emptyList(),
+  val page: Int = 1,
+  @Json(name = "page_size") val pageSize: Int = 20,
+  @Json(name = "has_more") val hasMore: Boolean = false,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CommentRepliesResponseDto(
+  val success: Boolean = false,
+  @Json(name = "parent_comment_id") val parentCommentId: String = "",
+  @Json(name = "post_id") val postId: String = "",
+  val items: List<FeedCommentDto> = emptyList(),
+  val page: Int = 1,
+  @Json(name = "page_size") val pageSize: Int = 20,
+  @Json(name = "has_more") val hasMore: Boolean = false,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CommentMutationResponseDto(
+  val success: Boolean = false,
+  val replayed: Boolean = false,
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "total_comments") val totalComments: Long = 0L,
+  val comment: FeedCommentDto? = null,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CommentTranslateResponseDto(
+  val success: Boolean = false,
+  @Json(name = "comment_id") val commentId: String = "",
+  @Json(name = "target_lang") val targetLang: String = "",
+  @Json(name = "detected_lang") val detectedLang: String = "",
+  @Json(name = "original_text") val originalText: String = "",
+  @Json(name = "translated_text") val translatedText: String = "",
+  val cached: Boolean = false,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CommentMediaUploadResponseDto(
+  val success: Boolean = false,
+  @Json(name = "media_id") val mediaId: String = "",
+  @Json(name = "media_type") val mediaType: String = "photo",
+  @Json(name = "media_url") val mediaUrl: String = "",
+  @Json(name = "transparent_bg") val transparentBg: Boolean = false,
+  @Json(name = "sha256_fingerprint") val sha256Fingerprint: String = "",
+  @Json(name = "dhash_fingerprint") val dHashFingerprint: String = "",
+  @Json(name = "content_id") val contentId: String = "",
+  @Json(name = "mime_type") val mimeType: String = "",
+  @Json(name = "byte_size") val byteSize: Int = 0,
+  val width: Int = 0,
+  val height: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateCommentRequestDto(
+  @Json(name = "client_op_id") val clientOpId: String = "",
+  @Json(name = "parent_comment_id") val parentCommentId: String = "",
+  val text: String = "",
+  @Json(name = "media_type") val mediaType: String = "",
+  @Json(name = "media_id") val mediaId: String = "",
+  @Json(name = "media_url") val mediaUrl: String = "",
+  @Json(name = "preview_url") val previewUrl: String = "",
+  @Json(name = "transparent_bg") val transparentBg: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class EditCommentRequestDto(
+  val text: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class ToggleCommentBoolDto(
+  val like: Boolean? = null,
+  val pinned: Boolean? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ReportCommentRequestDto(
+  val reason: String,
+  val details: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class TranslateCommentRequestDto(
+  @Json(name = "target_lang") val targetLang: String,
+)
+
+@JsonClass(generateAdapter = true)
 data class SendStarGiftRequestDto(
   @Json(name = "idempotency_key") val idempotencyKey: String,
   @Json(name = "recipient_user_id") val recipientUserId: String,
   @Json(name = "conversation_id") val conversationId: String = "",
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "parent_comment_id") val parentCommentId: String = "",
+  @Json(name = "comment_text") val commentText: String = "",
   @Json(name = "star_amount") val starAmount: Long,
   @Json(name = "ciphertext_b64") val ciphertextB64: String = "",
   @Json(name = "sender_ciphertext_b64") val senderCiphertextB64: String = "",
@@ -1344,6 +1493,7 @@ data class SendStarGiftResponseDto(
   val transaction: StarTransactionDto? = null,
   val message: ChatMessageDto? = null,
   val conversation: ChatConversationDto? = null,
+  val comment: FeedCommentDto? = null,
   @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
 )
 
@@ -2023,6 +2173,87 @@ interface TelefamApiService {
     @Header("Idempotency-Key") idempotencyKey: String,
     @Body body: SendStarGiftRequestDto,
   ): Response<SendStarGiftResponseDto>
+
+  @POST("v1/media/comment-photo")
+  suspend fun uploadCommentPhoto(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("as_sticker") asSticker: Boolean = false,
+    @Body imageBody: RequestBody,
+  ): Response<CommentMediaUploadResponseDto>
+
+  @GET("v1/feeds/{id}/comments")
+  suspend fun listPostComments(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") postId: String,
+    @Query("page") page: Int = 1,
+    @Query("page_size") pageSize: Int = 20,
+  ): Response<CommentsPageResponseDto>
+
+  @POST("v1/feeds/{id}/comments")
+  suspend fun createPostComment(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") postId: String,
+    @Body body: CreateCommentRequestDto,
+  ): Response<CommentMutationResponseDto>
+
+  @GET("v1/feeds/comments/{commentId}/replies")
+  suspend fun listCommentReplies(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Query("page") page: Int = 1,
+    @Query("page_size") pageSize: Int = 20,
+  ): Response<CommentRepliesResponseDto>
+
+  @PATCH("v1/feeds/comments/{commentId}")
+  suspend fun editPostComment(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Body body: EditCommentRequestDto,
+  ): Response<CommentMutationResponseDto>
+
+  @DELETE("v1/feeds/comments/{commentId}")
+  suspend fun deletePostComment(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+  ): Response<CommentMutationResponseDto>
+
+  @POST("v1/feeds/comments/{commentId}/like")
+  suspend fun toggleCommentLike(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Body body: ToggleCommentBoolDto = ToggleCommentBoolDto(),
+  ): Response<CommentMutationResponseDto>
+
+  @POST("v1/feeds/comments/{commentId}/pin")
+  suspend fun toggleCommentPin(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Body body: ToggleCommentBoolDto = ToggleCommentBoolDto(),
+  ): Response<CommentMutationResponseDto>
+
+  @POST("v1/feeds/comments/{commentId}/report")
+  suspend fun reportPostComment(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Body body: ReportCommentRequestDto,
+  ): Response<GenericSuccessDto>
+
+  @POST("v1/feeds/comments/{commentId}/translate")
+  suspend fun translatePostComment(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("commentId") commentId: String,
+    @Body body: TranslateCommentRequestDto,
+  ): Response<CommentTranslateResponseDto>
 
   @GET
   suspend fun downloadMedia(@Url url: String): Response<ResponseBody>

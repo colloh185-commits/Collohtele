@@ -925,6 +925,7 @@ final class TelefamIosSettingsStore: ObservableObject {
     private let userIdProvider: () -> String
     private let tokenProvider: () -> String
     let deviceFingerprint: String
+    var onPrivacyChanged: (() -> Void)? = nil
 
     init(
         baseURL: URL,
@@ -1182,6 +1183,7 @@ final class TelefamIosSettingsStore: ObservableObject {
             bundle.chatPrivacy = cp
             writeProtected(bundle, to: "bundle")
         }
+        onPrivacyChanged?()
         return true
     }
 
@@ -1244,6 +1246,7 @@ final class TelefamIosSettingsStore: ObservableObject {
             bundle.privacy = p
             writeProtected(bundle, to: "bundle")
         }
+        onPrivacyChanged?()
         return true
     }
 

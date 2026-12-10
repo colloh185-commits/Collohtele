@@ -759,6 +759,7 @@ fun DesktopGiflyPickerPanel(
   controller: DesktopChatController,
   apiClient: DesktopApiClient,
   accentColor: Color,
+  sendActionLabel: String = "Send",
   onSendItem: (DesktopGiflyMediaItem, DesktopGiflyTab) -> Unit,
   onClose: () -> Unit,
 ) {
@@ -858,7 +859,7 @@ fun DesktopGiflyPickerPanel(
                 onClick = { onSendItem(sel, activeTab) },
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
               ) {
-                Text("Send", color = Color.White)
+                Text(sendActionLabel, color = Color.White)
               }
             }
           }

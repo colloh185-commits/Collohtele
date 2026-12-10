@@ -13,7 +13,7 @@ import (
 	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -28,15 +28,19 @@ const (
 	MaxProfileBgBytes     = 10 << 20  // 10 MiB profile hero background
 	MaxPostPhotoBytes     = 15 << 20  // 15 MiB per post photo
 	MaxPostVideoBytes     = 200 << 20 // 200 MiB per video (209,715,200 bytes)
-	MaxPostThumbnailBytes = 5 << 20   // 5 MiB thumbnail
-	TargetAvatarPx        = 512
-	MaxProfileBgEdgePx    = 1600
-	MaxPostPhotoEdgePx    = 1440
-	MaxThumbEdgePx        = 720
-	MaxCompressedSize     = 180 * 1024
-	MaxProfileBgCompBytes = 520 * 1024
-	MaxPostPhotoCompBytes = 420 * 1024
-	MaxThumbCompBytes     = 140 * 1024
+	MaxPostThumbnailBytes   = 5 << 20   // 5 MiB thumbnail
+	MaxCommentPhotoBytes    = 10 << 20  // 10 MiB comment photo/sticker
+	TargetAvatarPx          = 512
+	MaxProfileBgEdgePx      = 1600
+	MaxPostPhotoEdgePx      = 1440
+	MaxCommentPhotoEdgePx   = 1080
+	MaxCommentStickerEdgePx = 512
+	MaxThumbEdgePx          = 720
+	MaxCompressedSize       = 180 * 1024
+	MaxProfileBgCompBytes   = 520 * 1024
+	MaxPostPhotoCompBytes   = 420 * 1024
+	MaxCommentPhotoCompBytes = 320 * 1024
+	MaxThumbCompBytes       = 140 * 1024
 )
 
 var (
@@ -232,6 +236,192 @@ func SanitizePostThumbnail(r io.Reader) (*ProcessedMedia, error) {
 		ContentID:         "thm_" + shaHex[:24],
 		EncodedBytes:      encoded,
 	}, nil
+}
+
+// SanitizeCompressAndProcessCommentMedia strips metadata, validates magic bytes, and processes a comment image.
+// When asSticker is true, it resizes to sticker dimensions (<=512px) and removes solid outer backgrounds to emit a transparent PNG.
+func SanitizeCompressAndProcessCommentMedia(r io.Reader, asSticker bool) (*ProcessedMedia, error) {
+	raw, err := readBounded(r, MaxCommentPhotoBytes)
+	if err != nil {
+		return nil, err
+	}
+	srcImg, err := decodeSafeImage(raw)
+	if err != nil {
+		return nil, err
+	}
+	mediaID, err := newUUIDv4()
+	if err != nil {
+		return nil, err
+	}
+
+	if asSticker {
+		scaled := resizePreservingAspectAlpha(srcImg, MaxCommentStickerEdgePx)
+		transparent := removeSolidEdgeBackground(scaled)
+		var buf bytes.Buffer
+		encoder := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := encoder.Encode(&buf, transparent); err != nil {
+			return nil, err
+		}
+		encoded := buf.Bytes()
+		sum := sha256.Sum256(encoded)
+		shaHex := hex.EncodeToString(sum[:])
+		dhashHex := computeDHashHex(transparent)
+		return &ProcessedMedia{
+			MediaID:           mediaID,
+			StorageObjectKey:  fmt.Sprintf("comments/stickers/%s.png", mediaID),
+			MimeType:          "image/png",
+			Sha256Fingerprint: shaHex,
+			DHashFingerprint:  dhashHex,
+			Width:             transparent.Bounds().Dx(),
+			Height:            transparent.Bounds().Dy(),
+			ContentID:         "cmt_stk_" + shaHex[:16],
+			EncodedBytes:      encoded,
+		}, nil
+	}
+
+	scaled := resizePreservingAspect(srcImg, MaxCommentPhotoEdgePx)
+	encoded, err := encodeBoundedJPEG(scaled, []int{82, 74, 66}, MaxCommentPhotoCompBytes)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(encoded)
+	shaHex := hex.EncodeToString(sum[:])
+	dhashHex := computeDHashHex(scaled)
+	return &ProcessedMedia{
+		MediaID:           mediaID,
+		StorageObjectKey:  fmt.Sprintf("comments/photos/%s.jpg", mediaID),
+		MimeType:          "image/jpeg",
+		Sha256Fingerprint: shaHex,
+		DHashFingerprint:  dhashHex,
+		Width:             scaled.Bounds().Dx(),
+		Height:            scaled.Bounds().Dy(),
+		ContentID:         "cmt_img_" + shaHex[:16],
+		EncodedBytes:      encoded,
+	}, nil
+}
+
+func resizePreservingAspectAlpha(src image.Image, maxEdge int) *image.NRGBA {
+	b := src.Bounds()
+	w := b.Dx()
+	h := b.Dy()
+	targetW := w
+	targetH := h
+	if w > maxEdge || h > maxEdge {
+		if w >= h {
+			targetW = maxEdge
+			targetH = (h * maxEdge) / w
+		} else {
+			targetH = maxEdge
+			targetW = (w * maxEdge) / h
+		}
+	}
+	if targetW < 16 {
+		targetW = 16
+	}
+	if targetH < 16 {
+		targetH = 16
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, targetW, targetH))
+	for dy := 0; dy < targetH; dy++ {
+		sy := b.Min.Y + (dy*h)/targetH
+		for dx := 0; dx < targetW; dx++ {
+			sx := b.Min.X + (dx*w)/targetW
+			c := color.NRGBAModel.Convert(src.At(sx, sy)).(color.NRGBA)
+			dst.SetNRGBA(dx, dy, c)
+		}
+	}
+	return dst
+}
+
+// removeSolidEdgeBackground preserves existing alpha channels if present, or otherwise runs a
+// border flood-fill matching the outer border backdrop color to produce clean transparent stickers.
+func removeSolidEdgeBackground(img *image.NRGBA) *image.NRGBA {
+	b := img.Bounds()
+	w := b.Dx()
+	h := b.Dy()
+	if w <= 2 || h <= 2 {
+		return img
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if img.NRGBAAt(x, y).A < 245 {
+				return img
+			}
+		}
+	}
+
+	corners := [4]color.NRGBA{
+		img.NRGBAAt(0, 0),
+		img.NRGBAAt(w-1, 0),
+		img.NRGBAAt(0, h-1),
+		img.NRGBAAt(w-1, h-1),
+	}
+	var sumR, sumG, sumB int
+	for _, c := range corners {
+		sumR += int(c.R)
+		sumG += int(c.G)
+		sumB += int(c.B)
+	}
+	bg := color.NRGBA{R: uint8(sumR / 4), G: uint8(sumG / 4), B: uint8(sumB / 4), A: 255}
+	for _, c := range corners {
+		if colorDistSq(c, bg) > 36*36 {
+			// Corners disagree strongly -> natural photo; skip aggressive cutout
+			return img
+		}
+	}
+
+	visited := make([]bool, w*h)
+	queue := make([]int, 0, w*2+h*2)
+	push := func(x, y int) {
+		idx := y*w + x
+		if visited[idx] {
+			return
+		}
+		px := img.NRGBAAt(x, y)
+		dSq := colorDistSq(px, bg)
+		if dSq <= 42*42 {
+			visited[idx] = true
+			queue = append(queue, idx)
+		}
+	}
+
+	for x := 0; x < w; x++ {
+		push(x, 0)
+		push(x, h-1)
+	}
+	for y := 0; y < h; y++ {
+		push(0, y)
+		push(w-1, y)
+	}
+
+	for head := 0; head < len(queue); head++ {
+		idx := queue[head]
+		x := idx % w
+		y := idx / w
+		px := img.NRGBAAt(x, y)
+		px.A = 0
+		img.SetNRGBA(x, y, px)
+		if x > 0 {
+			push(x-1, y)
+		}
+		if x+1 < w {
+			push(x+1, y)
+		}
+		if y > 0 {
+			push(x, y-1)
+		}
+		if y+1 < h {
+			push(x, y+1)
+		}
+	}
+	return img
+}
+
+func colorDistSq(a, b color.NRGBA) int {
+	dr := int(a.R) - int(b.R)
+	dg := int(a.G) - int(b.G)
+	db := int(a.B) - int(b.B)
+	return dr*dr + dg*dg + db*db
 }
 
 // AnalyzeVideoAndFingerprintFrames validates up to 200 MB video upload by container magic bytes,

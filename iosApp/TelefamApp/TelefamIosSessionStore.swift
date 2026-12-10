@@ -1378,6 +1378,7 @@ struct TelefamIosRemoteImage: View {
     let deviceFingerprint: String
     let fallbackInitials: String
     var contentMode: ContentMode = .fill
+    var onImageLoaded: ((CGSize) -> Void)? = nil
 
     @State private var loadedImage: UIImage? = nil
 
@@ -1415,6 +1416,7 @@ struct TelefamIosRemoteImage: View {
            (200...299).contains(http.statusCode),
            let ui = UIImage(data: data) {
             loadedImage = ui
+            onImageLoaded?(ui.size)
         }
     }
 }

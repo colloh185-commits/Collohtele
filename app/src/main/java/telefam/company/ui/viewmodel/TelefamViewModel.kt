@@ -438,6 +438,7 @@ data class TelefamUiState(
   val chatPrivacyBackStack: List<ChatPrivacyRoute> = emptyList(),
   val chatState: TelefamChatUiState = TelefamChatUiState(),
   val starsState: TelefamStarsUiState = TelefamStarsUiState(),
+  val commentsState: telefam.company.comments.FeedCommentsUiState = telefam.company.comments.FeedCommentsUiState(),
 ) {
   val activeUserProfile: UserProfileScreenState?
     get() = profileBackStack.lastOrNull()
@@ -482,6 +483,12 @@ class TelefamViewModel(
 
   val chatController = ChatFeatureController(viewModelScope, repository, _uiState)
   val starsController = StarsFeatureController(viewModelScope, repository, _uiState)
+  val commentsController = telefam.company.comments.FeedCommentsController(
+    viewModelScope,
+    repository,
+    starsController,
+    _uiState,
+  )
 
   init {
     viewModelScope.launch {

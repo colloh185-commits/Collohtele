@@ -418,10 +418,23 @@ struct TelefamContactsTopHeaderView: View {
     @ObservedObject var store: TelefamContactsStore
     @Binding var themeMode: TelefamThemeMode
     var onOpenPrivacy: (() -> Void)? = nil
+    var onBackToHome: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 8) {
+                if let onBackToHome {
+                    Button(action: onBackToHome) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.white.opacity(0.18))
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Back to Home")
+                }
+
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 16, weight: .medium))

@@ -191,7 +191,10 @@ struct IosStarGiftRecipientTarget: Equatable {
     var username: String
     var avatarUrl: String
     var isOnline: Bool
-    var conversationId: String
+    var conversationId: String = ""
+    var postId: String = ""
+    var parentCommentId: String = ""
+    var commentText: String = ""
 }
 
 struct IosStarCelebrationState: Equatable {
@@ -238,6 +241,7 @@ final class TelefamIosStarsStore: ObservableObject {
     private var autoVerifyTask: Task<Void, Never>? = nil
     private var callbackObserver: NSObjectProtocol? = nil
     private var foregroundObserver: NSObjectProtocol? = nil
+    private var onStarCommentCreatedCallback: (([String: Any]) -> Void)? = nil
 
     init(
         baseURL: URL,
@@ -305,6 +309,19 @@ final class TelefamIosStarsStore: ObservableObject {
     }
 
     func openSendStars(target: IosStarGiftRecipientTarget) {
+        onStarCommentCreatedCallback = nil
+        recipientTarget = target
+        errorBanner = nil
+        statusMessage = nil
+        routeStack = [.sendStars]
+        refreshSummary(silent: true)
+    }
+
+    func openSendStarsForComment(
+        target: IosStarGiftRecipientTarget,
+        onCommentCreated: @escaping ([String: Any]) -> Void
+    ) {
+        onStarCommentCreatedCallback = onCommentCreated
         recipientTarget = target
         errorBanner = nil
         statusMessage = nil
@@ -405,12 +422,15 @@ final class TelefamIosStarsStore: ObservableObject {
         statusMessage = nil
 
         Task {
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "idempotency_key": idempKey,
                 "recipient_user_id": target.userId,
-                "conversation_id": target.conversationId,
                 "star_amount": starsAmount
             ]
+            if !target.conversationId.isEmpty { payload["conversation_id"] = target.conversationId }
+            if !target.postId.isEmpty { payload["post_id"] = target.postId }
+            if !target.parentCommentId.isEmpty { payload["parent_comment_id"] = target.parentCommentId }
+            if !target.commentText.isEmpty { payload["comment_text"] = target.commentText }
             guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
                 isSubmittingSend = false
                 return
@@ -436,6 +456,9 @@ final class TelefamIosStarsStore: ObservableObject {
                 if !cid.isEmpty {
                     await chatStore.syncMessages(convId: cid)
                     await chatStore.refreshConversations(archived: false)
+                }
+                if let cmtDict = obj["comment"] as? [String: Any], !target.postId.isEmpty {
+                    onStarCommentCreatedCallback?(cmtDict)
                 }
                 let txDict = obj["transaction"] as? [String: Any]
                 let txId = txDict?["tx_id"] as? String ?? idempKey

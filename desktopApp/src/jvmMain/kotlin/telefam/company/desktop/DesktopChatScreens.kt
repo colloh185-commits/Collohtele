@@ -2,6 +2,7 @@ package telefam.company.desktop
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,15 +54,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import org.jetbrains.skia.Image as SkiaImage
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -629,8 +633,7 @@ private fun DesktopOneOnOneChatPane(
           Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
               onClick = {
-                if (conv.capabilities.canCall) onToast("Audio call — Coming soon")
-                else onToast("Calls restricted by user privacy settings")
+                controller.startCall(conv, isVideo = false) { onToast(it) }
               },
               shape = CircleShape,
               color = Color.Transparent,
@@ -642,8 +645,7 @@ private fun DesktopOneOnOneChatPane(
             }
             Surface(
               onClick = {
-                if (conv.capabilities.canCall) onToast("Video call — Coming soon")
-                else onToast("Calls restricted by user privacy settings")
+                controller.startCall(conv, isVideo = true) { onToast(it) }
               },
               shape = CircleShape,
               color = Color.Transparent,
@@ -1109,3 +1111,218 @@ private fun DesktopOneOnOneChatPane(
     }
   }
 }
+
+@Composable
+fun DesktopCallOverlayScreen(
+  session: DesktopChatCallSession,
+  apiClient: DesktopApiClient,
+  onAccept: () -> Unit,
+  onReject: () -> Unit,
+  onEnd: () -> Unit,
+  onToggleMute: () -> Unit,
+  onToggleSpeaker: () -> Unit,
+  onToggleVideo: () -> Unit,
+) {
+  val remoteBitmap = remember(session.remoteVideoSeq, session.remoteVideoBytes) {
+    val bytes = session.remoteVideoBytes ?: return@remember null
+    runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+  }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color(0xFF0A0D14))
+      .padding(28.dp),
+  ) {
+    if (session.callType == "video" && remoteBitmap != null && session.state == "connected") {
+      Image(
+        bitmap = remoteBitmap,
+        contentDescription = session.peerName,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+          .fillMaxSize()
+          .clip(RoundedCornerShape(24.dp))
+          .background(Color.Black),
+      )
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .clip(RoundedCornerShape(24.dp))
+          .background(Color.Black.copy(alpha = 0.25f)),
+      )
+    }
+
+    Column(
+      modifier = Modifier.fillMaxSize(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(top = 28.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = Color.White.copy(alpha = 0.12f),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            DesktopChatVectorIcon(
+              kind = if (session.callType == "video") DesktopChatSvg.VIDEO_CAM else DesktopChatSvg.PHONE_CALL,
+              tint = Color.White,
+              size = 14.dp,
+            )
+            Text(
+              text = if (session.callType == "video") "Video call" else "Audio call",
+              color = Color.White,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium,
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(22.dp))
+        if (remoteBitmap == null || session.state != "connected") {
+          DesktopChatAvatar(
+            avatarUrl = session.peerAvatarUrl,
+            fallbackName = session.peerName,
+            apiClient = apiClient,
+            size = 104.dp,
+          )
+          Spacer(modifier = Modifier.height(16.dp))
+        }
+        Text(
+          text = session.peerName,
+          color = Color.White,
+          fontSize = 24.sp,
+          fontWeight = FontWeight.Bold,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = session.statusLabel,
+          color = if (session.state == "connected") Color(0xFF4ADE80) else Color.White.copy(alpha = 0.78f),
+          fontSize = 14.sp,
+          fontWeight = FontWeight.Medium,
+        )
+      }
+
+      if (!session.isOutgoing && session.state == "ringing") {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(42.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.padding(bottom = 32.dp),
+        ) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+              onClick = onReject,
+              shape = CircleShape,
+              color = Color(0xFFDC2626),
+              modifier = Modifier.size(64.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                DesktopChatVectorIcon(DesktopChatSvg.CLOSE, Color.White, 26.dp)
+              }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Decline", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+          }
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+              onClick = onAccept,
+              shape = CircleShape,
+              color = Color(0xFF16A34A),
+              modifier = Modifier.size(64.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                DesktopChatVectorIcon(
+                  kind = if (session.callType == "video") DesktopChatSvg.VIDEO_CAM else DesktopChatSvg.PHONE_CALL,
+                  tint = Color.White,
+                  size = 26.dp,
+                )
+              }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Accept", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+          }
+        }
+      } else {
+        Surface(
+          shape = RoundedCornerShape(32.dp),
+          color = Color.White.copy(alpha = 0.10f),
+          modifier = Modifier.padding(bottom = 28.dp),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            DesktopCallControlBtn(
+              icon = DesktopChatSvg.MIC,
+              label = if (session.isMuted) "Unmute" else "Mute",
+              active = session.isMuted,
+              onClick = onToggleMute,
+            )
+            DesktopCallControlBtn(
+              icon = if (session.isSpeakerOn) DesktopChatSvg.UNMUTE else DesktopChatSvg.MUTE,
+              label = "Speaker",
+              active = session.isSpeakerOn,
+              onClick = onToggleSpeaker,
+            )
+            if (session.callType == "video") {
+              DesktopCallControlBtn(
+                icon = DesktopChatSvg.VIDEO_CAM,
+                label = "Camera",
+                active = session.isVideoEnabled,
+                onClick = onToggleVideo,
+              )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Surface(
+                onClick = onEnd,
+                shape = CircleShape,
+                color = Color(0xFFDC2626),
+                modifier = Modifier.size(54.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  DesktopChatVectorIcon(DesktopChatSvg.CLOSE, Color.White, 22.dp)
+                }
+              }
+              Spacer(modifier = Modifier.height(4.dp))
+              Text("End", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DesktopCallControlBtn(
+  icon: DesktopChatSvg,
+  label: String,
+  active: Boolean,
+  onClick: () -> Unit,
+) {
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(
+      onClick = onClick,
+      shape = CircleShape,
+      color = if (active) Color.White else Color.White.copy(alpha = 0.16f),
+      modifier = Modifier.size(54.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        DesktopChatVectorIcon(
+          kind = icon,
+          tint = if (active) Color(0xFF111827) else Color.White,
+          size = 22.dp,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(label, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+  }
+}
+

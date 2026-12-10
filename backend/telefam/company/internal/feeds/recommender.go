@@ -305,6 +305,21 @@ func (e *Engine) RecordInteraction(
 	return e.snapshotInteractionLocked(viewerUserID, postID, action, nowMs)
 }
 
+func (e *Engine) AdjustCommentCount(postID string, delta int64) int64 {
+	cleanID := security.SanitizeText(postID, 80, false)
+	if cleanID == "" {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	next := e.commentsCount[cleanID] + delta
+	if next < 0 {
+		next = 0
+	}
+	e.commentsCount[cleanID] = next
+	return next
+}
+
 func (e *Engine) BlockUser(callerID, targetID string) {
 	if callerID == "" || targetID == "" || callerID == targetID {
 		return

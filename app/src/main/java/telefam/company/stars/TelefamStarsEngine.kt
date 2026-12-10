@@ -113,6 +113,9 @@ data class StarGiftRecipientTarget(
   val avatarUrl: String,
   val isOnline: Boolean,
   val conversationId: String,
+  val postId: String = "",
+  val parentCommentId: String = "",
+  val commentText: String = "",
 )
 
 data class StarCelebrationState(

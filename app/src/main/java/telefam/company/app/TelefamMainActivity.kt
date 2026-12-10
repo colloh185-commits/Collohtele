@@ -46,7 +46,9 @@ import telefam.company.ui.screens.IncomingLoginRequestFullScreenOverlay
 import telefam.company.ui.screens.LoginApprovedFullScreenOverlay
 import telefam.company.ui.screens.ReusableVideoFeedScreen
 import telefam.company.ui.screens.TelefamAuthScreen
+import telefam.company.ui.screens.TelefamCallOverlayScreen
 import telefam.company.ui.screens.TelefamChatPrivacyHostScreen
+import telefam.company.ui.screens.TelefamCommentsOverlaySheet
 import telefam.company.ui.screens.TelefamHomeScreen
 import telefam.company.ui.screens.TelefamOneOnOneChatScreen
 import telefam.company.ui.screens.TelefamPostScreen
@@ -330,6 +332,7 @@ class TelefamMainActivity : ComponentActivity() {
                   onToggleFeedAuthorFollow = viewModel::onToggleFeedAuthorFollow,
                   onToggleFeedLike = viewModel::onToggleFeedLike,
                   onDoubleTapFeedLike = viewModel::onDoubleTapFeedLike,
+                  onCommentClick = viewModel.commentsController::openForPost,
                   onToggleFeedFavourite = viewModel::onToggleFeedFavourite,
                   onShareFeedPost = viewModel::onShareFeedPost,
                   onToggleFeedRepost = viewModel::onToggleFeedRepost,
@@ -532,7 +535,7 @@ class TelefamMainActivity : ComponentActivity() {
               onToggleFollowAuthor = viewModel::onToggleFeedAuthorFollow,
               onToggleLike = viewModel::onToggleFeedLike,
               onDoubleTapLike = viewModel::onDoubleTapFeedLike,
-              onCommentClick = { viewModel.triggerComingSoon("Comments", "feed_comments_tapped") },
+              onCommentClick = viewModel.commentsController::openForPost,
               onToggleFavourite = viewModel::onToggleFeedFavourite,
               onShareRecorded = viewModel::onShareFeedPost,
               onToggleRepost = viewModel::onToggleFeedRepost,
@@ -646,7 +649,7 @@ class TelefamMainActivity : ComponentActivity() {
                 onToggleFollowAuthor = viewModel::onToggleFeedAuthorFollow,
                 onToggleLike = viewModel::onToggleFeedLike,
                 onDoubleTapLike = viewModel::onDoubleTapFeedLike,
-                onCommentClick = { viewModel.triggerComingSoon("Comments", "feed_comments_tapped") },
+                onCommentClick = viewModel.commentsController::openForPost,
                 onToggleFavourite = viewModel::onToggleFeedFavourite,
                 onShareRecorded = viewModel::onShareFeedPost,
                 onToggleRepost = viewModel::onToggleFeedRepost,
@@ -775,6 +778,14 @@ class TelefamMainActivity : ComponentActivity() {
               onComingSoonItemClick = { title, tag ->
                 viewModel.triggerComingSoon(title, tag)
               },
+            )
+          }
+
+          if (route == AppRootRoute.HOME) {
+            TelefamCommentsOverlaySheet(
+              state = uiState.commentsState,
+              controller = viewModel.commentsController,
+              onOpenAuthorProfile = { uid -> viewModel.openUserProfile(uid) },
             )
           }
 

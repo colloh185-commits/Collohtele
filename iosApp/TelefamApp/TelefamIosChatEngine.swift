@@ -1,5 +1,6 @@
 import AVFoundation
 import Compression
+import CoreImage
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -546,6 +547,23 @@ struct TelefamIosChatUndoBanner: Equatable {
     var snapshot: [TelefamIosChatConversation]
 }
 
+struct TelefamIosCallSession: Equatable {
+    var callId: String
+    var conversationId: String
+    var peerUserId: String
+    var peerName: String
+    var peerAvatarUrl: String = ""
+    var callType: String = "audio"
+    var state: String = "ringing"
+    var isOutgoing: Bool = true
+    var isMuted: Bool = false
+    var isSpeakerOn: Bool = false
+    var isVideoEnabled: Bool = false
+    var durationSec: Int64 = 0
+    var remoteVideoData: Data? = nil
+    var statusLabel: String = "Ringing..."
+}
+
 // MARK: - Audio Recorder, Playback & Sound Engine
 
 final class TelefamIosChatAudioEngine: NSObject, AVAudioPlayerDelegate {
@@ -684,7 +702,272 @@ final class TelefamIosChatAudioEngine: NSObject, AVAudioPlayerDelegate {
     }
 }
 
-// MARK: - Chat Store (E2EE + Offline Vault + WebSocket + Screenshot Flagging + View-Once Auto-Burn)
+final class TelefamIosCallMediaEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private var ringPlayer: AVAudioPlayer?
+    private var audioEngine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var playbackFormat: AVAudioFormat?
+    private var captureSession: AVCaptureSession?
+    private let videoQueue = DispatchQueue(label: "telefam.ios.call.video", qos: .userInitiated)
+    private let ciContext = CIContext()
+    private var lastVideoEmitMs: Int64 = 0
+
+    private var isMutedFlag: Bool = false
+    private var isSpeakerFlag: Bool = false
+    private var isVideoFlag: Bool = false
+    private var onMicFrame: ((String) -> Void)?
+    private var onVideoFrame: ((String, Int, Int) -> Void)?
+
+    func startRingingTone(outgoing: Bool) {
+        stopRingingTone()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let wav = Self.buildCallRingWav(outgoing: outgoing)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+                try? session.setActive(true)
+                guard let p = try? AVAudioPlayer(data: wav) else { return }
+                p.numberOfLoops = -1
+                p.volume = 0.65
+                self.ringPlayer = p
+                p.play()
+            }
+        }
+    }
+
+    func stopRingingTone() {
+        ringPlayer?.stop()
+        ringPlayer = nil
+    }
+
+    func startCallSession(
+        isVideo: Bool,
+        isSpeaker: Bool,
+        onMicFrame: @escaping (String) -> Void,
+        onVideoFrame: @escaping (String, Int, Int) -> Void
+    ) {
+        stopRingingTone()
+        stopMediaPipelines()
+        self.onMicFrame = onMicFrame
+        self.onVideoFrame = onVideoFrame
+        self.isSpeakerFlag = isSpeaker
+        self.isVideoFlag = isVideo
+
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.overrideOutputAudioPort(isSpeaker ? .speaker : .none)
+        try? session.setActive(true)
+
+        if session.recordPermission == .undetermined {
+            session.requestRecordPermission { [weak self] granted in
+                if granted {
+                    DispatchQueue.main.async {
+                        self?.startDuplexAudioEngine()
+                    }
+                }
+            }
+        } else if session.recordPermission == .granted {
+            startDuplexAudioEngine()
+        }
+
+        if isVideo {
+            startVideoCaptureIfAuthorized()
+        }
+    }
+
+    private func startDuplexAudioEngine() {
+        guard audioEngine == nil else { return }
+        let engine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        let targetFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+        playbackFormat = targetFmt
+
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: targetFmt)
+
+        let input = engine.inputNode
+        let hwFmt = input.outputFormat(forBus: 0)
+        if hwFmt.sampleRate > 0 && hwFmt.channelCount > 0,
+           let converter = AVAudioConverter(from: hwFmt, to: targetFmt) {
+            input.installTap(onBus: 0, bufferSize: 1600, format: hwFmt) { [weak self] buffer, _ in
+                guard let self, !self.isMutedFlag else { return }
+                let ratio = targetFmt.sampleRate / hwFmt.sampleRate
+                let outFrames = max(160, AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16)
+                guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFmt, frameCapacity: outFrames) else { return }
+                var err: NSError?
+                var didSupply = false
+                converter.convert(to: outBuf, error: &err) { _, status in
+                    if didSupply {
+                        status.pointee = .noDataNow
+                        return nil
+                    }
+                    didSupply = true
+                    status.pointee = .haveData
+                    return buffer
+                }
+                if err == nil, outBuf.frameLength > 0, let int16Ptr = outBuf.int16ChannelData?[0] {
+                    let byteCount = Int(outBuf.frameLength) * 2
+                    let data = Data(bytes: int16Ptr, count: byteCount)
+                    self.onMicFrame?(data.base64EncodedString())
+                }
+            }
+        }
+
+        engine.prepare()
+        if (try? engine.start()) != nil {
+            node.play()
+            audioEngine = engine
+            playerNode = node
+        }
+    }
+
+    func playRemoteAudioFrame(_ b64: String) {
+        guard let raw = Data(base64Encoded: b64), !raw.isEmpty,
+              let engine = audioEngine, engine.isRunning,
+              let node = playerNode,
+              let fmt = playbackFormat else { return }
+        let sampleCount = raw.count / 2
+        guard sampleCount > 0,
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(sampleCount)) else { return }
+        buf.frameLength = AVAudioFrameCount(sampleCount)
+        raw.withUnsafeBytes { ptr in
+            if let src = ptr.baseAddress, let dst = buf.int16ChannelData?[0] {
+                memcpy(dst, src, sampleCount * 2)
+            }
+        }
+        node.scheduleBuffer(buf, completionHandler: nil)
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMutedFlag = muted
+    }
+
+    func setSpeakerEnabled(_ enabled: Bool) {
+        isSpeakerFlag = enabled
+        let session = AVAudioSession.sharedInstance()
+        try? session.overrideOutputAudioPort(enabled ? .speaker : .none)
+    }
+
+    func setVideoEnabled(_ enabled: Bool) {
+        isVideoFlag = enabled
+        if enabled {
+            startVideoCaptureIfAuthorized()
+        } else {
+            captureSession?.stopRunning()
+            captureSession = nil
+        }
+    }
+
+    private func startVideoCaptureIfAuthorized() {
+        let auth = AVCaptureDevice.authorizationStatus(for: .video)
+        if auth == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                if granted {
+                    DispatchQueue.main.async { self?.launchCameraCapture() }
+                }
+            }
+        } else if auth == .authorized {
+            launchCameraCapture()
+        }
+    }
+
+    private func launchCameraCapture() {
+        guard captureSession == nil, isVideoFlag else { return }
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            let session = AVCaptureSession()
+            session.sessionPreset = .low
+            let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+                ?? AVCaptureDevice.default(for: .video)
+            guard let cam = dev, let input = try? AVCaptureDeviceInput(device: cam), session.canAddInput(input) else {
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureVideoDataOutput()
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            output.alwaysDiscardsLateVideoFrames = true
+            output.setSampleBufferDelegate(self, queue: self.videoQueue)
+            guard session.canAddOutput(output) else { return }
+            session.addOutput(output)
+            session.startRunning()
+            DispatchQueue.main.async { self.captureSession = session }
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard isVideoFlag else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if nowMs - lastVideoEmitMs < 130 { return }
+        lastVideoEmitMs = nowMs
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let ci = CIImage(cvPixelBuffer: pb)
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
+        let img = UIImage(cgImage: cg)
+        guard let jpeg = img.jpegData(compressionQuality: 0.42), !jpeg.isEmpty else { return }
+        onVideoFrame?(jpeg.base64EncodedString(), Int(ci.extent.width), Int(ci.extent.height))
+    }
+
+    private func stopMediaPipelines() {
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        playerNode?.stop()
+        audioEngine?.stop()
+        playerNode = nil
+        audioEngine = nil
+        captureSession?.stopRunning()
+        captureSession = nil
+        onMicFrame = nil
+        onVideoFrame = nil
+    }
+
+    func stopAll() {
+        stopRingingTone()
+        stopMediaPipelines()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private static func buildCallRingWav(outgoing: Bool) -> Data {
+        let sampleRate = 16000
+        let totalSamples = sampleRate * 2 // 2s cadence
+        var pcm = Data(capacity: totalSamples * 2)
+        for i in 0..<totalSamples {
+            let t = Double(i) / Double(sampleRate)
+            let active = outgoing ? (t < 0.75) : (t < 0.55 || (t > 0.75 && t < 1.30))
+            let amp = active ? 0.18 : 0.0
+            let f1 = outgoing ? 440.0 : 523.25
+            let f2 = outgoing ? 480.0 : 659.25
+            let s = (sin(2.0 * .pi * f1 * t) + sin(2.0 * .pi * f2 * t)) * 0.5 * amp
+            var sample = Int16((s * 32767.0).rounded()).littleEndian
+            withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
+        }
+        var hdr = Data()
+        hdr.append("RIFF".data(using: .ascii)!)
+        var chunkSize = UInt32(36 + pcm.count).littleEndian
+        withUnsafeBytes(of: &chunkSize) { hdr.append(contentsOf: $0) }
+        hdr.append("WAVEfmt ".data(using: .ascii)!)
+        var sub1 = UInt32(16).littleEndian
+        var fmt = UInt16(1).littleEndian
+        var ch = UInt16(1).littleEndian
+        var sr = UInt32(sampleRate).littleEndian
+        var br = UInt32(sampleRate * 2).littleEndian
+        var ba = UInt16(2).littleEndian
+        var bps = UInt16(16).littleEndian
+        withUnsafeBytes(of: &sub1) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &fmt) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &ch) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &sr) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &br) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &ba) { hdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &bps) { hdr.append(contentsOf: $0) }
+        hdr.append("data".data(using: .ascii)!)
+        var dSize = UInt32(pcm.count).littleEndian
+        withUnsafeBytes(of: &dSize) { hdr.append(contentsOf: $0) }
+        hdr.append(pcm)
+        return hdr
+    }
+}
+
+// MARK: - Chat Store (E2EE + Offline Vault + WebSocket + Screenshot Flagging + View-Once Auto-Burn + Live Calls)
 
 @MainActor
 final class TelefamIosChatStore: ObservableObject {
@@ -704,6 +987,7 @@ final class TelefamIosChatStore: ObservableObject {
     @Published var activeViewOnceMsg: TelefamIosChatMessage? = nil
     @Published var viewOnceRemainingSec: Int = 0
     @Published var toastMessage: String? = nil
+    @Published var activeCall: TelefamIosCallSession? = nil
 
     private let baseURL: URL
     private let userIdProvider: () -> String
@@ -723,6 +1007,7 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     let audio = TelefamIosChatAudioEngine()
+    private let callMedia = TelefamIosCallMediaEngine()
     var onStarWsEvent: (([String: Any]) -> Void)? = nil
     private var e2ee: TelefamIosE2eeManager?
     private var attachedUserId: String = ""
@@ -732,10 +1017,14 @@ final class TelefamIosChatStore: ObservableObject {
     private var allFlags: [String: TelefamIosChatSecurityFlag] = [:]
     private var pendingOps: [String: TelefamIosPendingChatOp] = [:]
     private var peerKeys: [String: String] = [:]
+    private var keysUploadedThisSession: Bool = false
+    private var isWsConnected: Bool = false
 
     private var wsTask: URLSessionWebSocketTask?
     private var maintenanceTask: Task<Void, Never>?
     private var burnTask: Task<Void, Never>?
+    private var callPollTask: Task<Void, Never>?
+    private var callTimerTask: Task<Void, Never>?
     private var screenshotObserver: NSObjectProtocol?
 
     private struct CacheSnapshot: Codable {
@@ -774,6 +1063,9 @@ final class TelefamIosChatStore: ObservableObject {
         wsTask?.cancel(with: .goingAway, reason: nil)
         maintenanceTask?.cancel()
         burnTask?.cancel()
+        callPollTask?.cancel()
+        callTimerTask?.cancel()
+        callMedia.stopAll()
     }
 
     func attachIfNeeded() {
@@ -781,6 +1073,7 @@ final class TelefamIosChatStore: ObservableObject {
         guard !uid.isEmpty else { return }
         guard uid != attachedUserId || e2ee == nil else { return }
         attachedUserId = uid
+        keysUploadedThisSession = false
         e2ee = TelefamIosE2eeManager(ownerUserId: uid)
         if let snap = TelefamIosChatVault.readEncrypted(CacheSnapshot.self, file: "chat_cache_\(uid).bin", uid: uid) {
             allConvs = Dictionary(uniqueKeysWithValues: snap.convs.map { ($0.conversationId, $0) })
@@ -792,10 +1085,21 @@ final class TelefamIosChatStore: ObservableObject {
         connectWebSocket()
         startMaintenanceLoop()
         Task {
-            await ensureKeysUploaded()
+            await ensureKeysUploaded(force: true)
             await refreshConversations(archived: false)
             await refreshConversations(archived: true)
             await flushOutbox()
+            await syncActiveCallFromServer()
+        }
+    }
+
+    func forceRefreshAfterPrivacyChange() {
+        Task {
+            await refreshConversations(archived: false)
+            await refreshConversations(archived: true)
+            if let cid = activeConversationId {
+                await syncMessages(convId: cid)
+            }
         }
     }
 
@@ -966,42 +1270,59 @@ final class TelefamIosChatStore: ObservableObject {
             resolvedMediaId = uploaded.mediaId
             resolvedMediaUrl = uploaded.mediaUrl
         }
-        guard let peerKey = await fetchPeerKey(peerUserId: msg.recipientUserId),
+
+        var targetConvId = msg.conversationId
+        if targetConvId.hasPrefix("local_direct_") {
+            targetConvId = await migrateLocalConversationId(oldConvId: targetConvId, peerUserId: msg.recipientUserId)
+        }
+
+        guard let peerKey = await fetchPeerKey(peerUserId: msg.recipientUserId, forceRefresh: false),
               let env = engine.compressAndEncrypt(peerPubB64: peerKey, plaintext: msg.plainText) else {
             return false
         }
-        var targetConvId = msg.conversationId
-        if targetConvId.hasPrefix("local_direct_") {
-            let encoded = msg.recipientUserId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? msg.recipientUserId
-            let openReq = authorizedRequest(path: "v1/chat/conversations/direct/\(encoded)", method: "POST")
-            if let (d, h) = await perform(openReq), (200...299).contains(h.statusCode),
-               let obj = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["conversation"] as? [String: Any] {
-                let parsed = parseConversation(obj)
-                if !parsed.conversationId.isEmpty {
-                    targetConvId = parsed.conversationId
-                    allConvs.removeValue(forKey: msg.conversationId)
-                    allConvs[targetConvId] = parsed
-                }
+
+        func sendPost(convId: String, cipherB64: String, selfCipherB64: String) async -> (Data, HTTPURLResponse)? {
+            let body: [String: Any] = [
+                "client_op_id": msg.clientOpId,
+                "message_type": msg.messageType,
+                "compression_codec": "zlib",
+                "encryption_scheme": "telefam_ecdh_v1",
+                "ciphertext_b64": cipherB64,
+                "sender_ciphertext_b64": selfCipherB64,
+                "signal_msg_type": 3,
+                "media_url": resolvedMediaUrl,
+                "media_id": resolvedMediaId,
+                "voice_duration_ms": msg.voiceDurationMs,
+                "view_once_ttl_sec": msg.viewOnceTtlSec,
+                "forwarded_from_user_id": msg.forwardedFromUserId
+            ]
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            let cidEnc = convId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? convId
+            let req = authorizedRequest(path: "v1/chat/conversations/\(cidEnc)/messages", method: "POST", body: bodyData)
+            return await perform(req)
+        }
+
+        var res = await sendPost(convId: targetConvId, cipherB64: env.cipherB64, selfCipherB64: env.selfCipherB64)
+        if let (_, http) = res, (http.statusCode == 400 || http.statusCode == 404) {
+            await ensureKeysUploaded(force: true)
+            if http.statusCode == 404 {
+                targetConvId = await migrateLocalConversationId(oldConvId: targetConvId, peerUserId: msg.recipientUserId)
+            }
+            if let freshKey = await fetchPeerKey(peerUserId: msg.recipientUserId, forceRefresh: true),
+               let freshEnv = engine.compressAndEncrypt(peerPubB64: freshKey, plaintext: msg.plainText) {
+                res = await sendPost(convId: targetConvId, cipherB64: freshEnv.cipherB64, selfCipherB64: freshEnv.selfCipherB64)
             }
         }
-        let body: [String: Any] = [
-            "client_op_id": msg.clientOpId,
-            "message_type": msg.messageType,
-            "compression_codec": "zlib",
-            "encryption_scheme": "telefam_ecdh_v1",
-            "ciphertext_b64": env.cipherB64,
-            "sender_ciphertext_b64": env.selfCipherB64,
-            "signal_msg_type": 3,
-            "media_url": resolvedMediaUrl,
-            "media_id": resolvedMediaId,
-            "voice_duration_ms": msg.voiceDurationMs,
-            "view_once_ttl_sec": msg.viewOnceTtlSec,
-            "forwarded_from_user_id": msg.forwardedFromUserId
-        ]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return false }
-        let cidEnc = targetConvId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? targetConvId
-        let req = authorizedRequest(path: "v1/chat/conversations/\(cidEnc)/messages", method: "POST", body: bodyData)
-        guard let (data, http) = await perform(req), (200...299).contains(http.statusCode),
+        if let (_, http) = res, http.statusCode == 403 {
+            if var c = allConvs[targetConvId] {
+                c.permissions.isBlocked = true
+                allConvs[targetConvId] = c
+                saveCache()
+                publishLists()
+            }
+            return true
+        }
+        guard let (data, http) = res, (200...299).contains(http.statusCode),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let mObj = root["message"] as? [String: Any] else {
             return false
@@ -1024,6 +1345,32 @@ final class TelefamIosChatStore: ObservableObject {
             publishActiveMessages(targetConvId)
         }
         return true
+    }
+
+    private func migrateLocalConversationId(oldConvId: String, peerUserId: String) async -> String {
+        let encoded = peerUserId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? peerUserId
+        let openReq = authorizedRequest(path: "v1/chat/conversations/direct/\(encoded)", method: "POST")
+        guard let (d, h) = await perform(openReq), (200...299).contains(h.statusCode),
+              let obj = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["conversation"] as? [String: Any] else {
+            return oldConvId
+        }
+        let parsed = parseConversation(obj)
+        let newConvId = parsed.conversationId
+        guard !newConvId.isEmpty, newConvId != oldConvId else { return oldConvId }
+        allConvs.removeValue(forKey: oldConvId)
+        allConvs[newConvId] = parsed
+        for (mid, var m) in allMsgs where m.conversationId == oldConvId {
+            m.conversationId = newConvId
+            allMsgs[mid] = m
+        }
+        for (oid, var op) in pendingOps where op.conversationId == oldConvId {
+            op.conversationId = newConvId
+            pendingOps[oid] = op
+        }
+        if activeConversationId == oldConvId { activeConversationId = newConvId }
+        saveCache()
+        publishLists()
+        return newConvId
     }
 
     func editMessage(_ msg: TelefamIosChatMessage, newText: String) {
@@ -1152,7 +1499,20 @@ final class TelefamIosChatStore: ObservableObject {
             case "mute": c.isMuted = true
             case "unmute": c.isMuted = false
             case "mark_read": c.unreadCount = 0
-            case "mark_unread": if c.unreadCount == 0 { c.unreadCount = 1 }
+            case "mark_unread":
+                if c.unreadCount == 0 { c.unreadCount = 1 }
+                if c.lastSenderId != attachedUserId && c.lastDeliveryStatus == "seen" {
+                    c.lastDeliveryStatus = "delivered"
+                }
+                let sortedPeer = allMsgs.values
+                    .filter { $0.conversationId == cid && $0.senderUserId != attachedUserId }
+                    .sorted { $0.createdAtMs > $1.createdAtMs }
+                for var pm in sortedPeer {
+                    if pm.deliveryStatus != "seen" { break }
+                    pm.deliveryStatus = "delivered"
+                    allMsgs[pm.messageId] = pm
+                }
+                if activeConversationId == cid { publishActiveMessages(cid) }
             case "block": c.permissions.isBlocked = true
             default: break
             }
@@ -1353,9 +1713,26 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     func sendTypingWs(convId: String, mode: String) {
-        guard let json = try? JSONSerialization.data(withJSONObject: ["event": "typing", "conversation_id": convId, "typing_mode": mode]),
-              let str = String(data: json, encoding: .utf8) else { return }
-        wsTask?.send(.string(str)) { _ in }
+        guard !convId.hasPrefix("local_direct_") else { return }
+        if let conv = allConvs[convId] {
+            if conv.permissions.isBlocked || !conv.permissions.showTypingIndicator { return }
+        }
+        if isWsConnected,
+           let json = try? JSONSerialization.data(withJSONObject: ["event": "typing", "conversation_id": convId, "typing_mode": mode]),
+           let str = String(data: json, encoding: .utf8) {
+            wsTask?.send(.string(str)) { [weak self] err in
+                if err != nil {
+                    Task { @MainActor in self?.isWsConnected = false }
+                }
+            }
+            return
+        }
+        Task {
+            guard let body = try? JSONSerialization.data(withJSONObject: ["typing_mode": mode]) else { return }
+            let cidEnc = convId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? convId
+            let req = authorizedRequest(path: "v1/chat/conversations/\(cidEnc)/typing", method: "POST", body: body)
+            _ = await perform(req)
+        }
     }
 
     func showToast(_ msg: String) {
@@ -1366,6 +1743,7 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     private func connectWebSocket() {
+        isWsConnected = false
         wsTask?.cancel(with: .goingAway, reason: nil)
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return }
         comps.scheme = (baseURL.scheme == "https") ? "wss" : "ws"
@@ -1378,6 +1756,9 @@ final class TelefamIosChatStore: ObservableObject {
         let task = URLSession.shared.webSocketTask(with: req)
         wsTask = task
         task.resume()
+        task.sendPing { [weak self] err in
+            Task { @MainActor in self?.isWsConnected = (err == nil) }
+        }
         receiveNextWsFrame(task)
     }
 
@@ -1386,15 +1767,28 @@ final class TelefamIosChatStore: ObservableObject {
             guard let self else { return }
             switch res {
             case .success(let msg):
+                Task { @MainActor in self.isWsConnected = true }
                 if case .string(let text) = msg, let data = text.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     Task { @MainActor in await self.handleWsDict(obj) }
                 }
                 self.receiveNextWsFrame(task)
             case .failure:
+                Task { @MainActor in self.isWsConnected = false }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
                     self?.connectWebSocket()
                 }
+            }
+        }
+    }
+
+    private func wsSendCallDict(_ dict: [String: Any]) {
+        guard isWsConnected,
+              let json = try? JSONSerialization.data(withJSONObject: dict),
+              let str = String(data: json, encoding: .utf8) else { return }
+        wsTask?.send(.string(str)) { [weak self] err in
+            if err != nil {
+                Task { @MainActor in self?.isWsConnected = false }
             }
         }
     }
@@ -1425,11 +1819,16 @@ final class TelefamIosChatStore: ObservableObject {
                 allConvs[k] = c
             }
             publishLists()
-        case "new_message", "message_new", "message_edited", "conversation_updated":
+        case "new_message", "message_new", "message_edited":
             let starAmt = (obj["star_gift_amount"] as? NSNumber)?.int64Value ?? 0
             if starAmt > 0 { onStarWsEvent?(obj) }
             if !cid.isEmpty { await syncMessages(convId: cid) }
             await refreshConversations(archived: false)
+        case "conversation_updated":
+            await refreshConversations(archived: false)
+            if !cid.isEmpty && activeConversationId == cid {
+                await syncMessages(convId: cid)
+            }
         case "star_balance_updated":
             onStarWsEvent?(obj)
         case "star_gift_received":
@@ -1456,7 +1855,311 @@ final class TelefamIosChatStore: ObservableObject {
                 publishLists()
                 if activeConversationId == m.conversationId { publishActiveMessages(m.conversationId) }
             }
+        case "call_incoming", "call_invite":
+            let callDict = obj["call"] as? [String: Any]
+            let callId = (obj["call_id"] as? String) ?? (callDict?["call_id"] as? String) ?? ""
+            guard !callId.isEmpty else { return }
+            let callerId = (callDict?["caller_user_id"] as? String) ?? uid
+            let calleeId = (callDict?["callee_user_id"] as? String) ?? ""
+            let outgoing = callerId == attachedUserId
+            let peerId = outgoing ? calleeId : callerId
+            let conv = allConvs[cid] ?? allConvs.values.first(where: { $0.peerUserId == peerId })
+            let fallbackName = (outgoing ? callDict?["callee_name"] as? String : callDict?["caller_name"] as? String) ?? "Telefam user"
+            let peerName = (conv?.peerFullName.isEmpty == false ? conv?.peerFullName : conv?.peerUsername) ?? fallbackName
+            let cType = (obj["call_type"] as? String) ?? (callDict?["call_type"] as? String) ?? "audio"
+            if activeCall == nil || activeCall?.callId == callId {
+                activeCall = TelefamIosCallSession(
+                    callId: callId,
+                    conversationId: cid,
+                    peerUserId: peerId,
+                    peerName: peerName,
+                    peerAvatarUrl: conv?.peerAvatarUrl ?? "",
+                    callType: cType,
+                    state: "ringing",
+                    isOutgoing: outgoing,
+                    isSpeakerOn: cType == "video",
+                    isVideoEnabled: cType == "video",
+                    statusLabel: outgoing ? "Ringing..." : "Incoming \(cType == "video" ? "video" : "audio") call"
+                )
+                if !outgoing { callMedia.startRingingTone(outgoing: false) }
+                startCallPollLoop(callId: callId)
+            }
+        case "call_accepted", "call_connected":
+            let callId = (obj["call_id"] as? String) ?? ""
+            applyServerCallState(callId: callId, serverState: "connected")
+        case "call_rejected", "call_ended":
+            let callId = (obj["call_id"] as? String) ?? ""
+            let st = (obj["call_state"] as? String) ?? (obj["status"] as? String) ?? "ended"
+            applyServerCallState(callId: callId, serverState: st)
+        case "call_state":
+            let callId = (obj["call_id"] as? String) ?? ""
+            let st = (obj["call_state"] as? String) ?? (obj["status"] as? String) ?? ""
+            applyServerCallState(callId: callId, serverState: st)
+        case "call_media", "call_signal":
+            let callId = (obj["call_id"] as? String) ?? ""
+            guard let cur = activeCall, cur.callId == callId, uid != attachedUserId else { return }
+            if cur.state != "connected" {
+                applyServerCallState(callId: callId, serverState: "connected")
+            }
+            let kind = (obj["signal_kind"] as? String) ?? ""
+            let mediaB64 = (obj["media_b64"] as? String) ?? ""
+            if kind == "audio_frame" && !mediaB64.isEmpty {
+                callMedia.playRemoteAudioFrame(mediaB64)
+            } else if kind == "video_frame" && !mediaB64.isEmpty, let decoded = Data(base64Encoded: mediaB64) {
+                activeCall?.remoteVideoData = decoded
+            }
         default: break
+        }
+    }
+
+    // MARK: - Live 1-on-1 Audio & Video Calls
+
+    func startCall(conv: TelefamIosChatConversation, isVideo: Bool) {
+        if conv.permissions.isBlocked {
+            showToast("Cannot call a blocked user")
+            return
+        }
+        if !conv.permissions.canCall {
+            showToast("Calls restricted by user privacy settings")
+            return
+        }
+        let callType = isVideo ? "video" : "audio"
+        Task {
+            var targetConvId = conv.conversationId
+            if targetConvId.hasPrefix("local_direct_") {
+                targetConvId = await migrateLocalConversationId(oldConvId: targetConvId, peerUserId: conv.peerUserId)
+            }
+            let payload: [String: Any] = [
+                "conversation_id": targetConvId,
+                "peer_user_id": conv.peerUserId,
+                "call_type": callType
+            ]
+            guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            let req = authorizedRequest(path: "v1/chat/calls/start", method: "POST", body: body)
+            guard let (data, http) = await perform(req), (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let cObj = root["call"] as? [String: Any],
+                  let callId = cObj["call_id"] as? String, !callId.isEmpty else {
+                showToast("Unable to start call")
+                return
+            }
+            let name = conv.peerFullName.isEmpty ? (conv.peerUsername.isEmpty ? "Telefam user" : conv.peerUsername) : conv.peerFullName
+            activeCall = TelefamIosCallSession(
+                callId: callId,
+                conversationId: targetConvId,
+                peerUserId: conv.peerUserId,
+                peerName: name,
+                peerAvatarUrl: conv.peerAvatarUrl,
+                callType: callType,
+                state: (cObj["state"] as? String) ?? "ringing",
+                isOutgoing: true,
+                isSpeakerOn: isVideo,
+                isVideoEnabled: isVideo,
+                statusLabel: "Ringing..."
+            )
+            callMedia.startRingingTone(outgoing: true)
+            startCallPollLoop(callId: callId)
+        }
+    }
+
+    func acceptIncomingCall() {
+        guard let cur = activeCall else { return }
+        applyServerCallState(callId: cur.callId, serverState: "connected")
+        wsSendCallDict(["event": "call_accept", "call_id": cur.callId])
+        Task {
+            let enc = cur.callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cur.callId
+            let req = authorizedRequest(path: "v1/chat/calls/\(enc)/accept", method: "POST", body: Data("{}".utf8))
+            if let (data, http) = await perform(req), (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let cObj = root["call"] as? [String: Any],
+               let st = cObj["state"] as? String, !st.isEmpty {
+                applyServerCallState(callId: cur.callId, serverState: st)
+            }
+        }
+    }
+
+    func rejectIncomingCall() {
+        guard let cur = activeCall else { return }
+        wsSendCallDict(["event": "call_reject", "call_id": cur.callId, "status": "declined"])
+        Task {
+            let enc = cur.callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cur.callId
+            let body = try? JSONSerialization.data(withJSONObject: ["reason": "declined"])
+            _ = await perform(authorizedRequest(path: "v1/chat/calls/\(enc)/reject", method: "POST", body: body))
+        }
+        tearDownCall(reason: "Declined")
+    }
+
+    func endActiveCall() {
+        guard let cur = activeCall else { return }
+        wsSendCallDict(["event": "call_end", "call_id": cur.callId, "status": "hangup"])
+        Task {
+            let enc = cur.callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cur.callId
+            let body = try? JSONSerialization.data(withJSONObject: ["reason": "hangup"])
+            _ = await perform(authorizedRequest(path: "v1/chat/calls/\(enc)/end", method: "POST", body: body))
+        }
+        tearDownCall(reason: "Call ended")
+    }
+
+    func toggleCallMute() {
+        guard var cur = activeCall else { return }
+        cur.isMuted.toggle()
+        callMedia.setMuted(cur.isMuted)
+        activeCall = cur
+    }
+
+    func toggleCallSpeaker() {
+        guard var cur = activeCall else { return }
+        cur.isSpeakerOn.toggle()
+        callMedia.setSpeakerEnabled(cur.isSpeakerOn)
+        activeCall = cur
+    }
+
+    func toggleCallVideo() {
+        guard var cur = activeCall else { return }
+        cur.isVideoEnabled.toggle()
+        callMedia.setVideoEnabled(cur.isVideoEnabled)
+        activeCall = cur
+    }
+
+    private func applyServerCallState(callId: String, serverState: String) {
+        guard var cur = activeCall, cur.callId == callId else { return }
+        let lower = serverState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "connected", "active":
+            if cur.state == "connected" { return }
+            cur.state = "connected"
+            cur.statusLabel = "Connected"
+            activeCall = cur
+            callMedia.startCallSession(
+                isVideo: cur.callType == "video" && cur.isVideoEnabled,
+                isSpeaker: cur.isSpeakerOn,
+                onMicFrame: { [weak self] frameB64 in
+                    Task { @MainActor [weak self] in
+                        self?.wsSendCallDict([
+                            "event": "call_media",
+                            "call_id": callId,
+                            "signal_kind": "audio_frame",
+                            "media_b64": frameB64
+                        ])
+                    }
+                },
+                onVideoFrame: { [weak self] frameB64, w, h in
+                    Task { @MainActor [weak self] in
+                        self?.wsSendCallDict([
+                            "event": "call_media",
+                            "call_id": callId,
+                            "signal_kind": "video_frame",
+                            "media_b64": frameB64,
+                            "video_width": w,
+                            "video_height": h
+                        ])
+                    }
+                }
+            )
+            startCallDurationTimer(callId: callId)
+        case "ended", "declined", "rejected", "missed", "busy":
+            tearDownCall(reason: lower.capitalized)
+        default:
+            break
+        }
+    }
+
+    private func tearDownCall(reason: String) {
+        callPollTask?.cancel()
+        callPollTask = nil
+        callTimerTask?.cancel()
+        callTimerTask = nil
+        callMedia.stopAll()
+        guard var cur = activeCall else { return }
+        let endedId = cur.callId
+        cur.state = "ended"
+        cur.statusLabel = reason
+        activeCall = cur
+        Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if activeCall?.callId == endedId && activeCall?.state == "ended" {
+                activeCall = nil
+            }
+        }
+    }
+
+    private func startCallDurationTimer(callId: String) {
+        callTimerTask?.cancel()
+        callTimerTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard var cur = activeCall, cur.callId == callId, cur.state == "connected" else { break }
+                cur.durationSec += 1
+                cur.statusLabel = String(format: "%02d:%02d", cur.durationSec / 60, cur.durationSec % 60)
+                activeCall = cur
+            }
+        }
+    }
+
+    private func startCallPollLoop(callId: String) {
+        callPollTask?.cancel()
+        callPollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_100_000_000)
+                guard let cur = activeCall, cur.callId == callId, cur.state != "ended" else { break }
+                let req = authorizedRequest(path: "v1/chat/calls/active", method: "GET")
+                guard let (data, http) = await perform(req), (200...299).contains(http.statusCode),
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                guard let cObj = root["call"] as? [String: Any] else {
+                    tearDownCall(reason: "Call ended")
+                    break
+                }
+                let srvId = (cObj["call_id"] as? String) ?? ""
+                let srvState = (cObj["state"] as? String) ?? ""
+                if srvId == callId && !srvState.isEmpty {
+                    applyServerCallState(callId: callId, serverState: srvState)
+                }
+            }
+        }
+    }
+
+    private func syncActiveCallFromServer() async {
+        let req = authorizedRequest(path: "v1/chat/calls/active", method: "GET")
+        guard let (data, http) = await perform(req), (200...299).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let cObj = root["call"] as? [String: Any] else {
+            if let cur = activeCall, cur.state == "ringing" { tearDownCall(reason: "Ended") }
+            return
+        }
+        let callId = (cObj["call_id"] as? String) ?? ""
+        let st = (cObj["state"] as? String) ?? ""
+        guard !callId.isEmpty, st != "ended", st != "declined", st != "missed" else { return }
+        if let cur = activeCall, cur.callId == callId {
+            applyServerCallState(callId: callId, serverState: st)
+        } else if activeCall == nil {
+            let callerId = (cObj["caller_user_id"] as? String) ?? ""
+            let calleeId = (cObj["callee_user_id"] as? String) ?? ""
+            let outgoing = callerId == attachedUserId
+            let peerId = outgoing ? calleeId : callerId
+            let convId = (cObj["conversation_id"] as? String) ?? ""
+            let conv = allConvs[convId] ?? allConvs.values.first(where: { $0.peerUserId == peerId })
+            let fallbackName = (outgoing ? cObj["callee_name"] as? String : cObj["caller_name"] as? String) ?? "Telefam user"
+            let peerName = (conv?.peerFullName.isEmpty == false ? conv?.peerFullName : conv?.peerUsername) ?? fallbackName
+            let cType = (cObj["call_type"] as? String) ?? "audio"
+            activeCall = TelefamIosCallSession(
+                callId: callId,
+                conversationId: convId,
+                peerUserId: peerId,
+                peerName: peerName,
+                peerAvatarUrl: conv?.peerAvatarUrl ?? "",
+                callType: cType,
+                state: st,
+                isOutgoing: outgoing,
+                isSpeakerOn: cType == "video",
+                isVideoEnabled: cType == "video",
+                statusLabel: st == "connected" ? "Connected" : (outgoing ? "Ringing..." : "Incoming call")
+            )
+            if st == "ringing" && !outgoing {
+                callMedia.startRingingTone(outgoing: false)
+            } else if st == "connected" {
+                applyServerCallState(callId: callId, serverState: "connected")
+            }
+            startCallPollLoop(callId: callId)
         }
     }
 
@@ -1466,6 +2169,7 @@ final class TelefamIosChatStore: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 await flushOutbox()
+                await syncActiveCallFromServer()
                 if let cid = activeConversationId { await syncMessages(convId: cid) }
             }
         }
@@ -1499,15 +2203,19 @@ final class TelefamIosChatStore: ObservableObject {
         saveCache()
     }
 
-    private func ensureKeysUploaded() async {
-        guard let engine = e2ee, !engine.keysUploaded,
+    private func ensureKeysUploaded(force: Bool = false) async {
+        guard let engine = e2ee, (!keysUploadedThisSession || force),
               let body = try? JSONSerialization.data(withJSONObject: engine.exportUploadBody()) else { return }
         let req = authorizedRequest(path: "v1/chat/e2ee/keys", method: "PUT", body: body)
-        if let (_, h) = await perform(req), (200...299).contains(h.statusCode) { engine.markUploaded() }
+        if let (_, h) = await perform(req), (200...299).contains(h.statusCode) {
+            engine.markUploaded()
+            keysUploadedThisSession = true
+        }
     }
 
-    private func fetchPeerKey(peerUserId: String) async -> String? {
-        if let k = peerKeys[peerUserId], !k.isEmpty { return k }
+    private func fetchPeerKey(peerUserId: String, forceRefresh: Bool = false) async -> String? {
+        if !forceRefresh, let k = peerKeys[peerUserId], !k.isEmpty { return k }
+        if forceRefresh { peerKeys.removeValue(forKey: peerUserId) }
         let enc = peerUserId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? peerUserId
         let req = authorizedRequest(path: "v1/chat/e2ee/keys/\(enc)", method: "GET")
         guard let (data, h) = await perform(req), (200...299).contains(h.statusCode),
@@ -1544,23 +2252,29 @@ final class TelefamIosChatStore: ObservableObject {
         guard let (data, h) = await perform(req), (200...299).contains(h.statusCode),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if let cObj = root["conversation"] as? [String: Any] {
-            let parsed = parseConversation(cObj)
-            if !parsed.conversationId.isEmpty { allConvs[parsed.conversationId] = parsed }
+            var parsed = parseConversation(cObj)
+            if !parsed.conversationId.isEmpty {
+                if activeConversationId != convId, let prev = allConvs[parsed.conversationId], prev.unreadCount > 0 {
+                    parsed.unreadCount = max(parsed.unreadCount, prev.unreadCount)
+                }
+                allConvs[parsed.conversationId] = parsed
+            }
         }
         var newIncoming = false
         for item in (root["messages"] as? [[String: Any]] ?? []) {
             let existingPath = allMsgs[item["message_id"] as? String ?? ""]?.mediaLocalPath ?? ""
-            let msg = parseMessage(item, fallbackPlain: "", localPath: existingPath)
+            var msg = parseMessage(item, fallbackPlain: "", localPath: existingPath)
             if !msg.messageId.isEmpty {
                 if allMsgs[msg.messageId] == nil && msg.senderUserId != attachedUserId { newIncoming = true }
-                allMsgs[msg.messageId] = msg
                 if msg.senderUserId != attachedUserId && msg.deliveryStatus != "seen" {
                     let st = (activeConversationId == convId) ? "seen" : "delivered"
+                    msg.deliveryStatus = st
                     if let body = try? JSONSerialization.data(withJSONObject: ["status": st]) {
                         let mEnc = msg.messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? msg.messageId
                         _ = await perform(authorizedRequest(path: "v1/chat/messages/\(mEnc)/receipt", method: "POST", body: body))
                     }
                 }
+                allMsgs[msg.messageId] = msg
             }
         }
         for fItem in (root["security_flags"] as? [[String: Any]] ?? []) {

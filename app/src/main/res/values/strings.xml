@@ -165,7 +165,7 @@
     <string name="cd_feed_live">Live coming soon</string>
     <string name="cd_feed_search">Search feeds</string>
     <string name="cd_feed_like">Like</string>
-    <string name="cd_feed_comment">Comments coming soon</string>
+    <string name="cd_feed_comment">Comments</string>
     <string name="cd_feed_share">Share</string>
     <string name="cd_feed_favourite">Save to favourites</string>
     <string name="cd_feed_more">More video options</string>
@@ -372,4 +372,48 @@
     <string name="call_action_speaker">Speaker</string>
     <string name="call_action_camera">Camera</string>
     <string name="call_action_flip">Flip</string>
+
+    <!-- Feed Comments -->
+    <string name="comments_title">Comments</string>
+    <string name="comments_count_suffix">comments</string>
+    <string name="comments_count_singular">comment</string>
+    <string name="comments_input_hint">Add a comment...</string>
+    <string name="comments_caption_hint">Add a caption...</string>
+    <string name="comments_reply">Reply</string>
+    <string name="comments_replying_to">Replying to</string>
+    <string name="comments_editing">Editing comment</string>
+    <string name="comments_pinned">Pinned</string>
+    <string name="comments_edited">Edited</string>
+    <string name="comments_translating">Translating...</string>
+    <string name="comments_show_original">Show original</string>
+    <string name="comments_see_translation">See translation</string>
+    <string name="comments_translation_failed">Translation unavailable</string>
+    <string name="comments_action_copy">Copy</string>
+    <string name="comments_action_edit">Edit</string>
+    <string name="comments_action_delete">Delete</string>
+    <string name="comments_action_pin">Pin</string>
+    <string name="comments_action_unpin">Unpin</string>
+    <string name="comments_action_report">Report</string>
+    <string name="comments_action_translate">Translate</string>
+    <string name="comments_action_attach">Attach</string>
+    <string name="comments_sticker_cutout">Sticker</string>
+    <string name="comments_photo_mode">Photo</string>
+    <string name="comments_hide_replies">Hide replies</string>
+    <string name="comments_view_more_replies">View %1$d more replies</string>
+    <string name="comments_view_more_reply">View 1 more reply</string>
+    <string name="comments_restricted_notice">Comments are turned off for this post</string>
+    <string name="comments_empty_title">No comments yet</string>
+    <string name="comments_offline_badge">Offline</string>
+    <string name="comments_copied">Copied</string>
+    <string name="comments_reported">Reported</string>
+    <string name="comments_report_title">Report comment</string>
+    <string name="comments_network_error_title">No connection</string>
+    <string name="comments_network_error_subtitle">Check your internet and try again</string>
+    <string name="comments_retry">Retry</string>
+    <string name="cd_comments_media">Add photo or sticker</string>
+    <string name="cd_comments_sticker">Open stickers</string>
+    <string name="cd_comments_stars">Send Stars</string>
+    <string name="cd_comments_send">Post comment</string>
+    <string name="cd_comments_close">Close comments</string>
+    <string name="cd_comments_follow">Follow</string>
 </resources>

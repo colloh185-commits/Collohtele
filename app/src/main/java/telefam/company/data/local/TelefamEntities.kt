@@ -495,3 +495,70 @@ data class PendingChatOpEntity(
   val retryCount: Int,
   val nextRetryAtMs: Long,
 )
+
+@Entity(
+  tableName = "feed_comments",
+  indices = [
+    Index(value = ["postId", "parentCommentId", "isPinned", "likesCount", "createdAtMs"]),
+    Index(value = ["rootCommentId", "createdAtMs"]),
+    Index(value = ["clientOpId"]),
+  ],
+)
+data class FeedCommentEntity(
+  @PrimaryKey val commentId: String,
+  val postId: String,
+  val parentCommentId: String,
+  val rootCommentId: String,
+  val depth: Int,
+  val clientOpId: String,
+  val authorUserId: String,
+  val authorUsername: String,
+  val authorFullName: String,
+  val authorAvatarUrl: String,
+  val authorIsVerified: Boolean,
+  val authorIsFollowing: Boolean,
+  val authorFollowsYou: Boolean,
+  val text: String,
+  val mediaType: String, // "" | photo | sticker | gif | clip | star_gift
+  val mediaId: String,
+  val mediaUrl: String,
+  val previewUrl: String,
+  val localMediaPath: String,
+  val transparentBg: Boolean,
+  val starAmount: Long,
+  val starTxId: String,
+  val starVerified: Boolean,
+  val isPinned: Boolean,
+  val pinnedByUserId: String,
+  val likesCount: Long,
+  val repliesCount: Long,
+  val isLiked: Boolean,
+  val isOwner: Boolean,
+  val isPostOwner: Boolean,
+  val canEdit: Boolean,
+  val canDelete: Boolean,
+  val canPin: Boolean,
+  val isEdited: Boolean,
+  val hasMoreReplies: Boolean,
+  val syncState: String, // synced | pending | failed
+  val translatedText: String,
+  val translatedLang: String,
+  val createdAtMs: Long,
+  val updatedAtMs: Long,
+)
+
+@Entity(
+  tableName = "pending_comment_ops",
+  indices = [Index(value = ["nextRetryAtMs"])],
+)
+data class PendingCommentOpEntity(
+  @PrimaryKey val opId: String,
+  val opKind: String, // create | edit | delete | like | pin | report
+  val postId: String,
+  val commentId: String,
+  val payloadJson: String,
+  val createdAtMs: Long,
+  val retryCount: Int,
+  val nextRetryAtMs: Long,
+)
+

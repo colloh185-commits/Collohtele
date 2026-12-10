@@ -462,7 +462,7 @@ class DesktopApiClient(
     return File(cacheDir, safe)
   }
 
-  private fun saveCachedText(key: String, raw: String) {
+  internal fun saveCachedText(key: String, raw: String) {
     runCatching {
       val f = cacheKeyFile(key)
       f.writeText(raw, StandardCharsets.UTF_8)
@@ -470,7 +470,7 @@ class DesktopApiClient(
     }
   }
 
-  private fun loadCachedText(key: String): String? {
+  internal fun loadCachedText(key: String): String? {
     val f = cacheKeyFile(key)
     return if (f.exists()) runCatching { f.readText(StandardCharsets.UTF_8) }.getOrNull() else null
   }
@@ -2368,6 +2368,29 @@ class DesktopApiClient(
     return executeRaw(
       method = "POST",
       path = "/v1/chat/media/voice",
+      body = baos.toByteArray(),
+      auth = true,
+      contentType = "multipart/form-data; boundary=$boundary",
+    )
+  }
+
+  fun uploadCommentPhotoMultipart(
+    imageBytes: ByteArray,
+    filename: String,
+    mimeType: String,
+    asSticker: Boolean,
+  ): Pair<Int, String>? {
+    val boundary = "TelefamCmtBoundary${UUID.randomUUID().toString().replace("-", "")}"
+    val baos = ByteArrayOutputStream()
+    baos.write(
+      "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\nContent-Type: $mimeType\r\n\r\n"
+        .toByteArray(StandardCharsets.UTF_8),
+    )
+    baos.write(imageBytes)
+    baos.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+    return executeRaw(
+      method = "POST",
+      path = "/v1/media/comment-photo?as_sticker=$asSticker",
       body = baos.toByteArray(),
       auth = true,
       contentType = "multipart/form-data; boundary=$boundary",

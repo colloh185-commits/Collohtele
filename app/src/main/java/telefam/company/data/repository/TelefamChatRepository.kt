@@ -1502,6 +1502,9 @@ class TelefamChatRepository(
     recipientUserId: String,
     conversationId: String,
     starAmount: Long,
+    postId: String = "",
+    parentCommentId: String = "",
+    commentText: String = "",
   ): Result<SendStarGiftResponseDto> = withContext(Dispatchers.IO) {
     val api = apiService ?: return@withContext Result.failure(IllegalStateException("Network unavailable"))
     val sess = identityStore.sessionFlow.first()
@@ -1512,9 +1515,12 @@ class TelefamChatRepository(
       idempotencyKey = idempotencyKey,
       recipientUserId = recipientUserId,
       conversationId = conversationId,
+      postId = postId,
+      parentCommentId = parentCommentId,
+      commentText = commentText,
       starAmount = starAmount,
-      ciphertextB64 = "TELEFAM_STAR_GIFT",
-      senderCiphertextB64 = "TELEFAM_STAR_GIFT",
+      ciphertextB64 = if (postId.isBlank()) "TELEFAM_STAR_GIFT" else "",
+      senderCiphertextB64 = if (postId.isBlank()) "TELEFAM_STAR_GIFT" else "",
     )
     val resp = runCatching { api.sendStars("Bearer $token", fp, idempotencyKey, req) }.getOrElse {
       return@withContext Result.failure(it)

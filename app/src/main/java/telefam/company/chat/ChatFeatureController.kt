@@ -40,7 +40,7 @@ class ChatFeatureController(
         conv?.conversationId.orEmpty(),
       )
     },
-    baseHttpUrl = repository.baseHttpUrl(),
+    baseHttpUrl = com.telefam.company.app.BuildConfig.TELEFAM_API_BASE_URL,
   )
 
   private var typingDebounceJob: Job? = null

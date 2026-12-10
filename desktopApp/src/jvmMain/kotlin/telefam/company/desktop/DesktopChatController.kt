@@ -20,12 +20,16 @@ class DesktopChatController(
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   val audioEngine = DesktopChatAudioEngine()
+  val callMediaEngine = DesktopCallMediaEngine()
   private val wsClient = DesktopChatWebSocketClient(apiClient)
 
   private var ownerUid: String = ""
   private var e2ee: DesktopE2eeEngine? = null
   private var localStore: DesktopChatLocalStore? = null
+  private var keysUploadedThisSession: Boolean = false
   private var maintenanceJob: Job? = null
+  private var callPollJob: Job? = null
+  private var callTimerJob: Job? = null
   private var viewOnceBurnJob: Job? = null
   var onStarWsEvent: ((DesktopChatWsEvent) -> Unit)? = null
 
@@ -68,6 +72,9 @@ class DesktopChatController(
   private val _viewOnceRemainingSec = MutableStateFlow(0)
   val viewOnceRemainingSec: StateFlow<Int> = _viewOnceRemainingSec.asStateFlow()
 
+  private val _activeCall = MutableStateFlow<DesktopChatCallSession?>(null)
+  val activeCall: StateFlow<DesktopChatCallSession?> = _activeCall.asStateFlow()
+
   init {
     scope.launch {
       wsClient.events.collect { ev -> handleWsEvent(ev) }
@@ -82,15 +89,17 @@ class DesktopChatController(
     }
     if (ownerUid == clean && localStore != null && e2ee != null) return
     ownerUid = clean
+    keysUploadedThisSession = false
     e2ee = DesktopE2eeEngine(clean)
     localStore = DesktopChatLocalStore(clean)
     publishConversationsFromStore()
     wsClient.connect()
     startMaintenanceLoop()
     scope.launch {
-      ensureKeysUploaded()
+      ensureKeysUploaded(force = true)
       refreshConversations(archived = false)
       refreshConversations(archived = true)
+      syncActiveCallFromServer()
       flushPendingOps()
     }
   }
@@ -98,12 +107,19 @@ class DesktopChatController(
   fun detachSession() {
     maintenanceJob?.cancel()
     maintenanceJob = null
+    callPollJob?.cancel()
+    callPollJob = null
+    callTimerJob?.cancel()
+    callTimerJob = null
     viewOnceBurnJob?.cancel()
     viewOnceBurnJob = null
+    callMediaEngine.stopAll()
+    _activeCall.value = null
     wsClient.disconnect()
     audioEngine.stopPlayback()
     audioEngine.stopRecording(discard = true)
     ownerUid = ""
+    keysUploadedThisSession = false
     e2ee = null
     localStore = null
     _conversations.value = emptyList()
@@ -209,7 +225,25 @@ class DesktopChatController(
   }
 
   fun notifyTyping(conversationId: String, mode: String) {
-    wsClient.sendTyping(conversationId, mode)
+    if (conversationId.isBlank()) return
+    val sent = wsClient.sendTyping(conversationId, mode)
+    if (!sent) {
+      scope.launch {
+        apiClient.executeChatRaw(
+          "POST",
+          "/v1/chat/conversations/${DesktopChatCodec.urlEncode(conversationId)}/typing",
+          "{\"typing_mode\":\"${DesktopJson.escape(mode)}\"}",
+        )
+      }
+    }
+  }
+
+  fun forceRefreshAfterPrivacyChange() {
+    scope.launch {
+      ensureKeysUploaded(force = true)
+      refreshConversations(archived = false)
+      refreshConversations(archived = true)
+    }
   }
 
   fun sendTextMessage(conversationId: String, peerUserId: String, text: String, forwardedFrom: String = "") {
@@ -354,30 +388,36 @@ class DesktopChatController(
       if (resolvedMediaUrl.isBlank()) return false
     }
 
-    val peerKey = fetchPeerEncryptionKey(msg.recipientUserId) ?: return false
     var targetConvId = msg.conversationId
     if (targetConvId.startsWith("local_direct_")) {
       val convResp = apiClient.executeChatRaw("POST", "/v1/chat/conversations/direct/${DesktopChatCodec.urlEncode(msg.recipientUserId)}")
       if (convResp != null && convResp.first in 200..299) {
         val parsed = parseConversationDto(DesktopJson.objOrNull(DesktopJson.parseObject(convResp.second), "conversation") ?: emptyMap())
         if (parsed.conversationId.isNotBlank()) {
+          migrateLocalConversationId(store, msg.conversationId, parsed.conversationId, parsed)
           targetConvId = parsed.conversationId
-          store.conversations.remove(msg.conversationId)
-          store.conversations[targetConvId] = parsed
         }
+      } else {
+        return false
       }
     }
 
-    val env = runCatching { engine.compressAndEncrypt(peerKey, msg.plainText) }.getOrNull() ?: return false
-    val body = buildString {
+    var peerKey = fetchPeerEncryptionKey(msg.recipientUserId, forceRefresh = false) ?: return false
+    var env = runCatching { engine.compressAndEncrypt(peerKey, msg.plainText) }.getOrNull()
+    if (env == null) {
+      peerKey = fetchPeerEncryptionKey(msg.recipientUserId, forceRefresh = true) ?: return false
+      env = runCatching { engine.compressAndEncrypt(peerKey, msg.plainText) }.getOrNull() ?: return false
+    }
+
+    fun buildSendBody(encrypted: DesktopEncryptedEnvelope) = buildString {
       append('{')
       append("\"client_op_id\":\"").append(DesktopJson.escape(msg.clientOpId)).append("\",")
       append("\"message_type\":\"").append(DesktopJson.escape(msg.messageType)).append("\",")
-      append("\"compression_codec\":\"").append(env.compressionCodec).append("\",")
-      append("\"encryption_scheme\":\"").append(env.encryptionScheme).append("\",")
-      append("\"ciphertext_b64\":\"").append(DesktopJson.escape(env.ciphertextB64)).append("\",")
-      append("\"sender_ciphertext_b64\":\"").append(DesktopJson.escape(env.senderCiphertextB64)).append("\",")
-      append("\"signal_msg_type\":").append(env.signalMsgType).append(',')
+      append("\"compression_codec\":\"").append(encrypted.compressionCodec).append("\",")
+      append("\"encryption_scheme\":\"").append(encrypted.encryptionScheme).append("\",")
+      append("\"ciphertext_b64\":\"").append(DesktopJson.escape(encrypted.ciphertextB64)).append("\",")
+      append("\"sender_ciphertext_b64\":\"").append(DesktopJson.escape(encrypted.senderCiphertextB64)).append("\",")
+      append("\"signal_msg_type\":").append(encrypted.signalMsgType).append(',')
       append("\"media_url\":\"").append(DesktopJson.escape(resolvedMediaUrl)).append("\",")
       append("\"media_id\":\"").append(DesktopJson.escape(resolvedMediaId)).append("\",")
       append("\"voice_duration_ms\":").append(msg.voiceDurationMs).append(',')
@@ -385,11 +425,43 @@ class DesktopChatController(
       append("\"forwarded_from_user_id\":\"").append(DesktopJson.escape(msg.forwardedFromUserId)).append('"')
       append('}')
     }
-    val sendResp = apiClient.executeChatRaw(
+
+    var sendResp = apiClient.executeChatRaw(
       method = "POST",
       path = "/v1/chat/conversations/${DesktopChatCodec.urlEncode(targetConvId)}/messages",
-      jsonBody = body,
+      jsonBody = buildSendBody(env),
     ) ?: return false
+
+    if (sendResp.first == 403) {
+      store.conversations[targetConvId]?.let { c ->
+        store.conversations[targetConvId] = c.copy(capabilities = c.capabilities.copy(isBlocked = true))
+      }
+      store.messages.remove(msg.messageId)
+      refreshConvPreview(targetConvId)
+      store.save()
+      publishConversationsFromStore()
+      if (_activeConversationId.value == targetConvId) publishMessagesFromStore(targetConvId)
+      return true
+    }
+
+    if (sendResp.first == 400 || sendResp.first == 404) {
+      val convResp = apiClient.executeChatRaw("POST", "/v1/chat/conversations/direct/${DesktopChatCodec.urlEncode(msg.recipientUserId)}")
+      if (convResp != null && convResp.first in 200..299) {
+        val parsed = parseConversationDto(DesktopJson.objOrNull(DesktopJson.parseObject(convResp.second), "conversation") ?: emptyMap())
+        if (parsed.conversationId.isNotBlank() && parsed.conversationId != targetConvId) {
+          migrateLocalConversationId(store, targetConvId, parsed.conversationId, parsed)
+          targetConvId = parsed.conversationId
+        }
+      }
+      val freshKey = fetchPeerEncryptionKey(msg.recipientUserId, forceRefresh = true) ?: return false
+      val freshEnv = runCatching { engine.compressAndEncrypt(freshKey, msg.plainText) }.getOrNull() ?: return false
+      sendResp = apiClient.executeChatRaw(
+        method = "POST",
+        path = "/v1/chat/conversations/${DesktopChatCodec.urlEncode(targetConvId)}/messages",
+        jsonBody = buildSendBody(freshEnv),
+      ) ?: return false
+    }
+
     if (sendResp.first !in 200..299) return false
     val mObj = DesktopJson.objOrNull(DesktopJson.parseObject(sendResp.second), "message") ?: return false
     val dto = parseMessageDto(mObj, msg.plainText, msg.mediaLocalPath).copy(syncState = "synced")
@@ -412,6 +484,29 @@ class DesktopChatController(
       publishMessagesFromStore(targetConvId)
     }
     return true
+  }
+
+  private fun migrateLocalConversationId(
+    store: DesktopChatLocalStore,
+    oldConvId: String,
+    newConvId: String,
+    newConv: DesktopChatConversation,
+  ) {
+    if (oldConvId == newConvId) {
+      store.conversations[newConvId] = newConv
+      return
+    }
+    store.conversations.remove(oldConvId)
+    store.conversations[newConvId] = newConv
+    store.messages.entries.toList().forEach { (k, m) ->
+      if (m.conversationId == oldConvId) store.messages[k] = m.copy(conversationId = newConvId)
+    }
+    store.pendingOps.entries.toList().forEach { (k, op) ->
+      if (op.conversationId == oldConvId) store.pendingOps[k] = op.copy(conversationId = newConvId)
+    }
+    if (_activeConversationId.value == oldConvId) {
+      _activeConversationId.value = newConvId
+    }
   }
 
   fun editMessage(msg: DesktopChatMessage, newPlainText: String) {
@@ -520,13 +615,27 @@ class DesktopChatController(
         "mute" -> cur.copy(isMuted = true)
         "unmute" -> cur.copy(isMuted = false)
         "mark_read" -> cur.copy(unreadCount = 0)
-        "mark_unread" -> cur.copy(unreadCount = if (cur.unreadCount == 0) 1 else cur.unreadCount)
+        "mark_unread" -> {
+          // Revert trailing peer 'seen' messages locally to 'delivered' matching server mark_unread semantics
+          store.messages.values
+            .filter { it.conversationId == cid && it.senderUserId != ownerUid && it.deliveryStatus == "seen" }
+            .sortedByDescending { it.createdAtMs }
+            .take(5)
+            .forEach { m -> store.messages[m.messageId] = m.copy(deliveryStatus = "delivered") }
+          cur.copy(
+            unreadCount = if (cur.unreadCount == 0) 1 else cur.unreadCount,
+            lastDeliveryStatus = if (cur.lastSenderId != ownerUid && cur.lastDeliveryStatus == "seen") "delivered" else cur.lastDeliveryStatus,
+          )
+        }
         "block" -> cur.copy(capabilities = cur.capabilities.copy(isBlocked = true))
         else -> cur
       }
     }
     store.save()
     publishConversationsFromStore()
+    _activeConversationId.value?.let { cid ->
+      if (idList.contains(cid)) publishMessagesFromStore(cid)
+    }
 
     val label = when (action) {
       "delete" -> "Deleted ${idList.size} chat(s)"
@@ -742,17 +851,25 @@ class DesktopChatController(
     }
   }
 
-  private fun ensureKeysUploaded() {
+  private fun ensureKeysUploaded(force: Boolean = false) {
     val engine = e2ee ?: return
-    if (engine.keysUploaded) return
+    if (keysUploadedThisSession && !force) return
     val resp = apiClient.executeChatRaw("PUT", "/v1/chat/e2ee/keys", engine.exportUploadJson())
-    if (resp != null && resp.first in 200..299) engine.markUploaded()
+    if (resp != null && resp.first in 200..299) {
+      engine.markUploaded()
+      keysUploadedThisSession = true
+    }
   }
 
-  private fun fetchPeerEncryptionKey(peerUserId: String): String? {
+  private fun fetchPeerEncryptionKey(peerUserId: String, forceRefresh: Boolean = false): String? {
     val store = localStore ?: return null
-    store.peerBundles[peerUserId]?.let { b ->
-      return b.signedPreKeyPubB64.ifBlank { b.identityPubB64 }
+    if (!forceRefresh) {
+      store.peerBundles[peerUserId]?.let { b ->
+        val cached = b.signedPreKeyPubB64.ifBlank { b.identityPubB64 }
+        if (cached.isNotBlank()) return cached
+      }
+    } else {
+      store.peerBundles.remove(peerUserId)
     }
     val resp = apiClient.executeChatRaw("GET", "/v1/chat/e2ee/keys/${DesktopChatCodec.urlEncode(peerUserId)}") ?: return null
     if (resp.first !in 200..299) return null
@@ -805,9 +922,15 @@ class DesktopChatController(
     val resp = apiClient.executeChatRaw("GET", "/v1/chat/conversations/${DesktopChatCodec.urlEncode(convId)}/messages$query") ?: return
     if (resp.first !in 200..299) return
     val root = DesktopJson.parseObject(resp.second)
+    val isCurrentlyOpen = _activeConversationId.value == convId
     DesktopJson.objOrNull(root, "conversation")?.let { cObj ->
       val parsed = parseConversationDto(cObj)
-      if (parsed.conversationId.isNotBlank()) store.conversations[parsed.conversationId] = parsed
+      if (parsed.conversationId.isNotBlank()) {
+        val prev = store.conversations[parsed.conversationId]
+        store.conversations[parsed.conversationId] = parsed.copy(
+          unreadCount = if (isCurrentlyOpen) 0 else maxOf(parsed.unreadCount, prev?.unreadCount ?: 0),
+        )
+      }
     }
     var newIncoming = false
     DesktopJson.objList(root, "messages").forEach { m ->
@@ -968,9 +1091,16 @@ class DesktopChatController(
           }
         }
       }
-      "new_message", "message_new", "message_edited", "conversation_updated" -> {
+      "new_message", "message_new", "message_edited" -> {
         if (ev.starGiftAmount > 0L) onStarWsEvent?.invoke(ev)
         if (ev.conversationId.isNotBlank()) syncConversationMessages(ev.conversationId)
+        refreshConversations(false)
+      }
+      "conversation_updated" -> {
+        if (ev.starGiftAmount > 0L) onStarWsEvent?.invoke(ev)
+        if (ev.conversationId.isNotBlank() && _activeConversationId.value == ev.conversationId) {
+          syncConversationMessages(ev.conversationId)
+        }
         refreshConversations(false)
       }
       "star_balance_updated" -> {
@@ -1006,6 +1136,274 @@ class DesktopChatController(
           if (_activeConversationId.value == msg.conversationId) publishMessagesFromStore(msg.conversationId)
         }
       }
+      "call_incoming", "call_invite" -> {
+        val cur = _activeCall.value
+        val outgoing = ev.userId == ownerUid
+        if (ev.callId.isNotBlank() && (cur == null || cur.callId == ev.callId)) {
+          val conv = store.conversations[ev.conversationId] ?: store.conversations.values.firstOrNull { it.peerUserId == ev.userId }
+          val peerName = conv?.peerFullName?.ifBlank { conv.peerUsername } ?: "Telefam user"
+          val nextCall = DesktopChatCallSession(
+            callId = ev.callId,
+            conversationId = ev.conversationId,
+            peerUserId = if (outgoing) conv?.peerUserId.orEmpty() else ev.userId,
+            peerName = peerName,
+            peerAvatarUrl = conv?.peerAvatarUrl.orEmpty(),
+            callType = ev.callType.ifBlank { "audio" },
+            state = "ringing",
+            isOutgoing = outgoing,
+            isVideoEnabled = ev.callType == "video",
+            statusLabel = if (outgoing) "Ringing..." else "Incoming ${if (ev.callType == "video") "video" else "audio"} call",
+          )
+          _activeCall.value = nextCall
+          if (!outgoing) callMediaEngine.startRingingTone(outgoing = false)
+          startCallPollLoop(ev.callId)
+        }
+      }
+      "call_accepted", "call_connected" -> {
+        applyServerCallState(ev.callId, "connected")
+      }
+      "call_rejected", "call_ended" -> {
+        applyServerCallState(ev.callId, ev.callState.ifBlank { ev.status }.ifBlank { "ended" })
+      }
+      "call_state" -> {
+        applyServerCallState(ev.callId, ev.callState.ifBlank { ev.status })
+      }
+      "call_media", "call_signal" -> {
+        val cur = _activeCall.value
+        if (cur != null && cur.callId == ev.callId && ev.userId != ownerUid) {
+          if (cur.state != "connected") applyServerCallState(cur.callId, "connected")
+          when (ev.signalKind) {
+            "audio_frame" -> callMediaEngine.playRemoteAudioFrame(ev.mediaB64)
+            "video_frame" -> {
+              val decoded = runCatching { java.util.Base64.getDecoder().decode(ev.mediaB64) }.getOrNull()
+              if (decoded != null && decoded.isNotEmpty()) {
+                _activeCall.value = _activeCall.value?.copy(
+                  remoteVideoBytes = decoded,
+                  remoteVideoSeq = System.nanoTime(),
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fun startCall(conv: DesktopChatConversation, isVideo: Boolean, onError: (String) -> Unit = {}) {
+    if (conv.capabilities.isBlocked) {
+      onError("Cannot call a blocked user")
+      return
+    }
+    if (!conv.capabilities.canCall) {
+      onError("Calls restricted by user privacy settings")
+      return
+    }
+    val callType = if (isVideo) "video" else "audio"
+    val convId = conv.conversationId
+    scope.launch {
+      var targetConvId = convId
+      if (targetConvId.startsWith("local_direct_")) {
+        val r = apiClient.executeChatRaw("POST", "/v1/chat/conversations/direct/${DesktopChatCodec.urlEncode(conv.peerUserId)}")
+        if (r != null && r.first in 200..299) {
+          val parsed = parseConversationDto(DesktopJson.objOrNull(DesktopJson.parseObject(r.second), "conversation") ?: emptyMap())
+          if (parsed.conversationId.isNotBlank()) targetConvId = parsed.conversationId
+        }
+      }
+      val payload = "{\"conversation_id\":\"${DesktopJson.escape(targetConvId)}\",\"peer_user_id\":\"${DesktopJson.escape(conv.peerUserId)}\",\"call_type\":\"$callType\"}"
+      val resp = apiClient.executeChatRaw("POST", "/v1/chat/calls/start", payload)
+      if (resp == null || resp.first !in 200..299) {
+        val msg = resp?.second?.let { DesktopJson.str(DesktopJson.parseObject(it), "error") }?.ifBlank { "Unable to start call" } ?: "Unable to start call"
+        withContext(Dispatchers.Main) { onError(msg) }
+        return@launch
+      }
+      val callMap = DesktopJson.objOrNull(DesktopJson.parseObject(resp.second), "call") ?: emptyMap()
+      val callId = DesktopJson.str(callMap, "call_id")
+      if (callId.isBlank()) {
+        withContext(Dispatchers.Main) { onError("Call session unavailable") }
+        return@launch
+      }
+      val name = conv.peerFullName.ifBlank { conv.peerUsername }.ifBlank { "Telefam user" }
+      _activeCall.value = DesktopChatCallSession(
+        callId = callId,
+        conversationId = targetConvId,
+        peerUserId = conv.peerUserId,
+        peerName = name,
+        peerAvatarUrl = conv.peerAvatarUrl,
+        callType = callType,
+        state = DesktopJson.str(callMap, "state").ifBlank { "ringing" },
+        isOutgoing = true,
+        isSpeakerOn = isVideo,
+        isVideoEnabled = isVideo,
+        statusLabel = "Ringing...",
+      )
+      callMediaEngine.startRingingTone(outgoing = true)
+      startCallPollLoop(callId)
+    }
+  }
+
+  fun acceptIncomingCall() {
+    val cur = _activeCall.value ?: return
+    applyServerCallState(cur.callId, "connected")
+    wsClient.sendCallAccept(cur.callId)
+    scope.launch {
+      val encId = DesktopChatCodec.urlEncode(cur.callId)
+      val r = apiClient.executeChatRaw("POST", "/v1/chat/calls/$encId/accept", "{}")
+      if (r != null && r.first in 200..299) {
+        val cMap = DesktopJson.objOrNull(DesktopJson.parseObject(r.second), "call")
+        val st = cMap?.let { DesktopJson.str(it, "state") } ?: "connected"
+        applyServerCallState(cur.callId, st.ifBlank { "connected" })
+      }
+    }
+  }
+
+  fun rejectIncomingCall() {
+    val cur = _activeCall.value ?: return
+    wsClient.sendCallReject(cur.callId, "declined")
+    scope.launch {
+      val encId = DesktopChatCodec.urlEncode(cur.callId)
+      apiClient.executeChatRaw("POST", "/v1/chat/calls/$encId/reject", "{\"reason\":\"declined\"}")
+    }
+    tearDownCall("Declined")
+  }
+
+  fun endActiveCall() {
+    val cur = _activeCall.value ?: return
+    wsClient.sendCallEnd(cur.callId, "hangup")
+    scope.launch {
+      val encId = DesktopChatCodec.urlEncode(cur.callId)
+      apiClient.executeChatRaw("POST", "/v1/chat/calls/$encId/end", "{\"reason\":\"hangup\"}")
+    }
+    tearDownCall("Call ended")
+  }
+
+  fun toggleCallMute() {
+    val cur = _activeCall.value ?: return
+    val next = !cur.isMuted
+    callMediaEngine.setMuted(next)
+    _activeCall.value = cur.copy(isMuted = next)
+  }
+
+  fun toggleCallSpeaker() {
+    val cur = _activeCall.value ?: return
+    _activeCall.value = cur.copy(isSpeakerOn = !cur.isSpeakerOn)
+  }
+
+  fun toggleCallVideo() {
+    val cur = _activeCall.value ?: return
+    _activeCall.value = cur.copy(isVideoEnabled = !cur.isVideoEnabled)
+  }
+
+  private fun applyServerCallState(callId: String, serverState: String) {
+    val cur = _activeCall.value ?: return
+    if (cur.callId != callId) return
+    when (serverState.lowercase()) {
+      "connected", "active" -> {
+        if (cur.state == "connected") return
+        _activeCall.value = cur.copy(state = "connected", statusLabel = "Connected")
+        callMediaEngine.startAudioSession { frameB64 ->
+          wsClient.sendCallMedia(callId, "audio_frame", frameB64)
+        }
+        startCallDurationTimer(callId)
+      }
+      "ended", "declined", "rejected", "missed", "busy" -> {
+        tearDownCall(serverState.replaceFirstChar { it.uppercase() })
+      }
+    }
+  }
+
+  private fun tearDownCall(reason: String) {
+    callPollJob?.cancel()
+    callPollJob = null
+    callTimerJob?.cancel()
+    callTimerJob = null
+    callMediaEngine.stopAll()
+    val cur = _activeCall.value ?: return
+    _activeCall.value = cur.copy(state = "ended", statusLabel = reason)
+    scope.launch {
+      delay(900L)
+      if (_activeCall.value?.callId == cur.callId && _activeCall.value?.state == "ended") {
+        _activeCall.value = null
+      }
+    }
+  }
+
+  private fun startCallDurationTimer(callId: String) {
+    callTimerJob?.cancel()
+    callTimerJob = scope.launch {
+      while (isActive) {
+        delay(1000L)
+        val cur = _activeCall.value
+        if (cur == null || cur.callId != callId || cur.state != "connected") break
+        val sec = cur.durationSec + 1L
+        val fmt = String.format("%02d:%02d", sec / 60L, sec % 60L)
+        _activeCall.value = cur.copy(durationSec = sec, statusLabel = fmt)
+      }
+    }
+  }
+
+  private fun startCallPollLoop(callId: String) {
+    callPollJob?.cancel()
+    callPollJob = scope.launch {
+      while (isActive) {
+        delay(1_100L)
+        val cur = _activeCall.value
+        if (cur == null || cur.callId != callId || cur.state == "ended") break
+        val resp = apiClient.executeChatRaw("GET", "/v1/chat/calls/active") ?: continue
+        if (resp.first in 200..299) {
+          val cMap = DesktopJson.objOrNull(DesktopJson.parseObject(resp.second), "call")
+          if (cMap == null) {
+            tearDownCall("Call ended")
+            break
+          }
+          val srvId = DesktopJson.str(cMap, "call_id")
+          val srvState = DesktopJson.str(cMap, "state")
+          if (srvId == callId && srvState.isNotBlank()) {
+            applyServerCallState(callId, srvState)
+          }
+        }
+      }
+    }
+  }
+
+  private fun syncActiveCallFromServer() {
+    val store = localStore ?: return
+    val resp = apiClient.executeChatRaw("GET", "/v1/chat/calls/active") ?: return
+    if (resp.first !in 200..299) return
+    val cMap = DesktopJson.objOrNull(DesktopJson.parseObject(resp.second), "call") ?: run {
+      val cur = _activeCall.value
+      if (cur != null && cur.state == "ringing") tearDownCall("Ended")
+      return
+    }
+    val callId = DesktopJson.str(cMap, "call_id")
+    val st = DesktopJson.str(cMap, "state")
+    if (callId.isBlank() || st == "ended" || st == "declined" || st == "missed") return
+    val cur = _activeCall.value
+    if (cur == null) {
+      val callerId = DesktopJson.str(cMap, "caller_user_id")
+      val calleeId = DesktopJson.str(cMap, "callee_user_id")
+      val outgoing = callerId == ownerUid
+      val peerId = if (outgoing) calleeId else callerId
+      val convId = DesktopJson.str(cMap, "conversation_id")
+      val conv = store.conversations[convId] ?: store.conversations.values.firstOrNull { it.peerUserId == peerId }
+      val peerName = conv?.peerFullName?.ifBlank { conv.peerUsername } ?: "Telefam user"
+      val callType = DesktopJson.str(cMap, "call_type").ifBlank { "audio" }
+      _activeCall.value = DesktopChatCallSession(
+        callId = callId,
+        conversationId = convId,
+        peerUserId = peerId,
+        peerName = peerName,
+        peerAvatarUrl = conv?.peerAvatarUrl.orEmpty(),
+        callType = callType,
+        state = st,
+        isOutgoing = outgoing,
+        isVideoEnabled = callType == "video",
+        statusLabel = if (st == "connected") "Connected" else if (outgoing) "Ringing..." else "Incoming call",
+      )
+      if (st == "ringing" && !outgoing) callMediaEngine.startRingingTone(outgoing = false)
+      else if (st == "connected") applyServerCallState(callId, "connected")
+      startCallPollLoop(callId)
+    } else if (cur.callId == callId) {
+      applyServerCallState(callId, st)
     }
   }
 
@@ -1015,6 +1413,7 @@ class DesktopChatController(
       while (isActive) {
         delay(5_000L)
         flushPendingOps()
+        syncActiveCallFromServer()
         val cid = _activeConversationId.value
         if (!cid.isNullOrBlank()) syncConversationMessages(cid)
       }

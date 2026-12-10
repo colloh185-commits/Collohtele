@@ -308,6 +308,18 @@ class TelefamRepository(
     )
   }
 
+  val commentsRepository: telefam.company.comments.FeedCommentsRepository by lazy {
+    telefam.company.comments.FeedCommentsRepository(
+      appContext = appContext,
+      dao = dao,
+      identityStore = identityStore,
+      networkMonitor = networkMonitor,
+      apiService = apiService,
+      baseHttpUrl = BuildConfig.TELEFAM_API_BASE_URL,
+      deviceFingerprintProvider = ::buildDeviceFingerprint,
+    )
+  }
+
   suspend fun getStreamCredentials(): Pair<String, String> {
     val access = identityStore.sessionFlow.first().accessToken.orEmpty()
     val fp = buildDeviceFingerprint()
@@ -1668,6 +1680,7 @@ class TelefamRepository(
     flushPendingPostUploads(nowMs, batchLimit.coerceAtMost(5))
     flushPendingSettingsOps()
     chatRepository.flushPendingChatOps()
+    commentsRepository.flushPendingCommentOps()
 
     val ready = dao.getReadyOfflineActions(nowMs, batchLimit)
     if (ready.isEmpty()) return

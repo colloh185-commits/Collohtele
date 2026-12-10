@@ -181,7 +181,10 @@ data class DesktopStarGiftRecipientTarget(
   val username: String,
   val avatarUrl: String,
   val isOnline: Boolean,
-  val conversationId: String,
+  val conversationId: String = "",
+  val postId: String = "",
+  val parentCommentId: String = "",
+  val commentText: String = "",
 )
 
 data class DesktopStarCelebrationState(
@@ -227,6 +230,7 @@ class DesktopStarsController(
   val state: StateFlow<DesktopStarsUiState> = _state.asStateFlow()
 
   private var autoVerifyJob: kotlinx.coroutines.Job? = null
+  private var onStarCommentCreatedCallback: ((Map<String, Any?>) -> Unit)? = null
 
   init {
     chatController.onStarWsEvent = { ev -> onRealtimeStarEvent(ev) }
@@ -265,6 +269,23 @@ class DesktopStarsController(
   }
 
   fun openSendStars(target: DesktopStarGiftRecipientTarget) {
+    onStarCommentCreatedCallback = null
+    _state.update {
+      it.copy(
+        recipientTarget = target,
+        routeStack = listOf(DesktopStarRoute.SEND_STARS),
+        errorBanner = null,
+        statusMessage = null,
+      )
+    }
+    refreshSummary(silent = true)
+  }
+
+  fun openSendStarsForComment(
+    target: DesktopStarGiftRecipientTarget,
+    onCommentCreated: (Map<String, Any?>) -> Unit,
+  ) {
+    onStarCommentCreatedCallback = onCommentCreated
     _state.update {
       it.copy(
         recipientTarget = target,
@@ -411,7 +432,18 @@ class DesktopStarsController(
         append('{')
         append("\"idempotency_key\":\"").append(DesktopJson.escape(idempKey)).append("\",")
         append("\"recipient_user_id\":\"").append(DesktopJson.escape(target.userId)).append("\",")
-        append("\"conversation_id\":\"").append(DesktopJson.escape(target.conversationId)).append("\",")
+        if (target.conversationId.isNotBlank()) {
+          append("\"conversation_id\":\"").append(DesktopJson.escape(target.conversationId)).append("\",")
+        }
+        if (target.postId.isNotBlank()) {
+          append("\"post_id\":\"").append(DesktopJson.escape(target.postId)).append("\",")
+        }
+        if (target.parentCommentId.isNotBlank()) {
+          append("\"parent_comment_id\":\"").append(DesktopJson.escape(target.parentCommentId)).append("\",")
+        }
+        if (target.commentText.isNotBlank()) {
+          append("\"comment_text\":\"").append(DesktopJson.escape(target.commentText)).append("\",")
+        }
         append("\"star_amount\":").append(starsAmount)
         append('}')
       }
@@ -432,6 +464,10 @@ class DesktopStarsController(
         if (targetConvId.isNotBlank()) {
           chatController.syncConversationMessages(targetConvId)
           chatController.refreshConversations(false)
+        }
+        val cmtObj = DesktopJson.objOrNull(map, "comment")
+        if (cmtObj != null && target.postId.isNotBlank()) {
+          onStarCommentCreatedCallback?.invoke(cmtObj)
         }
         val evKey = tx.txId.ifBlank { idempKey }
         _state.update {

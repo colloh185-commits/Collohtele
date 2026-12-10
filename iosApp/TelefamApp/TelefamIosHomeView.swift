@@ -1,11 +1,12 @@
 import SwiftUI
 
 enum TelefamIosHomeTab: String {
-    case chats
-    case contacts
-    case post
+    case home
     case feeds
+    case post
+    case chats
     case profile
+    case contacts
 }
 
 private enum TelefamIosPostLaunchTarget: Identifiable {
@@ -32,13 +33,17 @@ struct TelefamIosHomeView: View {
     @StateObject private var settingsStore: TelefamIosSettingsStore
     @StateObject private var chatStore: TelefamIosChatStore
     @StateObject private var starsStore: TelefamIosStarsStore
+    @StateObject private var commentsStore: TelefamIosCommentsStore
     @Binding var themeMode: TelefamThemeMode
 
     private let serverURL: URL
-    @State private var activeTab: TelefamIosHomeTab = .chats
+    @State private var activeTab: TelefamIosHomeTab = .home
     @State private var isBottomBarVisible: Bool = true
     @State private var postLaunchTarget: TelefamIosPostLaunchTarget? = nil
     @State private var showFeedSearch: Bool = false
+    @State private var feedSearchModeGroup: TelefamIosFeedModeGroup = .home
+    @State private var showNotificationsSheet: Bool = false
+    @State private var homeGalleryPayload: TelefamIosPhotoGalleryPayload? = nil
     @State private var showChatPrivacy: Bool = false
     @State private var profileBackStack: [String] = []
     @State private var comingSoonBanner: String? = nil
@@ -72,19 +77,34 @@ struct TelefamIosHomeView: View {
                 !sStore.bundle.notifications.masterPause && sStore.bundle.notifications.typeMessages
             }
         )
+        sStore.onPrivacyChanged = {
+            Task { @MainActor in
+                chStore.forceRefreshAfterPrivacyChange()
+            }
+        }
         _contactsStore = StateObject(wrappedValue: cStore)
         _feedStore = StateObject(wrappedValue: fStore)
         _settingsStore = StateObject(wrappedValue: sStore)
         _chatStore = StateObject(wrappedValue: chStore)
-        _starsStore = StateObject(
-            wrappedValue: TelefamIosStarsStore(
+        let stStore = TelefamIosStarsStore(
+            baseURL: serverURL,
+            tokenProvider: { sessionStore.sessionToken },
+            deviceFingerprint: sessionStore.deviceFingerprint,
+            chatStore: chStore,
+            soundsEnabledProvider: {
+                !sStore.bundle.notifications.masterPause && sStore.bundle.notifications.typeMessages
+            }
+        )
+        _starsStore = StateObject(wrappedValue: stStore)
+        _commentsStore = StateObject(
+            wrappedValue: TelefamIosCommentsStore(
                 baseURL: serverURL,
+                userIdProvider: { sessionStore.userId },
                 tokenProvider: { sessionStore.sessionToken },
                 deviceFingerprint: sessionStore.deviceFingerprint,
-                chatStore: chStore,
-                soundsEnabledProvider: {
-                    !sStore.bundle.notifications.masterPause && sStore.bundle.notifications.typeMessages
-                }
+                starsStore: stStore,
+                contactsStore: cStore,
+                feedStore: fStore
             )
         )
         _themeMode = themeMode
@@ -96,13 +116,28 @@ struct TelefamIosHomeView: View {
 
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
-                    if activeTab == .contacts {
+                    if activeTab == .home {
+                        TelefamIosHomeTopBar(
+                            unreadNotificationsCount: feedStore.unreadNotificationsCount,
+                            onSearchClick: {
+                                feedSearchModeGroup = .home
+                                showFeedSearch = true
+                            },
+                            onNotificationsClick: {
+                                showNotificationsSheet = true
+                            },
+                            onContactsClick: {
+                                selectTab(.contacts)
+                            }
+                        )
+                    } else if activeTab == .contacts {
                         TelefamContactsTopHeaderView(
                             store: contactsStore,
                             themeMode: $themeMode,
-                            onOpenPrivacy: { showChatPrivacy = true }
+                            onOpenPrivacy: { showChatPrivacy = true },
+                            onBackToHome: { selectTab(.home) }
                         )
-                    } else if activeTab != .feeds && activeTab != .profile {
+                    } else if activeTab == .chats {
                         chatsTopHeader
                     }
 
@@ -126,10 +161,10 @@ struct TelefamIosHomeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(activeTab == .feeds ? Color(red: 0.027, green: 0.031, blue: 0.043) : TelefamPalette.background(colorScheme))
                     .clipShape(
-                        RoundedCornerShapeShim(radius: (activeTab == .contacts || activeTab == .feeds || activeTab == .profile) ? 0 : 24)
+                        RoundedCornerShapeShim(radius: (activeTab == .chats) ? 24 : 0)
                     )
                 }
-                .background((activeTab == .feeds ? Color(red: 0.027, green: 0.031, blue: 0.043) : (activeTab == .profile ? TelefamPalette.background(colorScheme) : TelefamPalette.crimson)).ignoresSafeArea(edges: .top))
+                .background((activeTab == .feeds ? Color(red: 0.027, green: 0.031, blue: 0.043) : ((activeTab == .profile || activeTab == .home) ? TelefamPalette.background(colorScheme) : TelefamPalette.crimson)).ignoresSafeArea(edges: .top))
 
                 if let toast = chatStore.toastMessage ?? settingsStore.toastMessage ?? feedStore.toastMessage ?? contactsStore.toastMessage ?? comingSoonBanner {
                     Text(toast)
@@ -143,12 +178,31 @@ struct TelefamIosHomeView: View {
                         .transition(.opacity)
                 }
 
+                if commentsStore.activePost != nil && !showFeedSearch && profileBackStack.isEmpty {
+                    TelefamIosCommentsOverlayView(
+                        commentsStore: commentsStore,
+                        chatStore: chatStore,
+                        starsStore: starsStore,
+                        handleStarsModalInline: false,
+                        onOpenProfile: { uid in pushProfile(uid) }
+                    )
+                    .zIndex(75)
+                }
+
                 if let celebration = starsStore.activeCelebration {
                     TelefamIosStarCelebrationOverlay(
                         celebration: celebration,
                         onDismiss: { starsStore.dismissCelebration() }
                     )
                     .zIndex(85)
+                }
+
+                if let activeCall = chatStore.activeCall {
+                    TelefamIosCallOverlayView(
+                        session: activeCall,
+                        chatStore: chatStore
+                    )
+                    .zIndex(88)
                 }
 
                 if let incoming = sessionStore.incomingLoginRequest, sessionStore.loginApprovedOverlay == nil {
@@ -198,6 +252,8 @@ struct TelefamIosHomeView: View {
             await settingsStore.refreshAll()
             sessionStore.startIncomingLoginRequestPoller()
             await sessionStore.captureAndSyncDeviceContext()
+            await feedStore.refreshHome()
+            await feedStore.fetchNotifications(page: 1, append: false)
         }
         .onChange(of: chatFilterQuery) { q in
             chatStore.runGlobalSearch(q)
@@ -210,6 +266,10 @@ struct TelefamIosHomeView: View {
                 store: feedStore,
                 contactsStore: contactsStore,
                 settingsStore: settingsStore,
+                commentsStore: commentsStore,
+                chatStore: chatStore,
+                starsStore: starsStore,
+                modeGroup: feedSearchModeGroup,
                 onEditOwnerPost: { item in
                     postLaunchTarget = .edit(item: item)
                 },
@@ -219,14 +279,40 @@ struct TelefamIosHomeView: View {
                 onTapAudio: { song, mode in
                     postLaunchTarget = .prefillSong(song: song, mode: mode)
                 },
-                onCommentComingSoon: {
-                    showComingSoon("Comments — Coming soon")
-                },
                 onOpenAuthorProfile: { uid in
                     pushProfile(uid)
                 }
             )
             .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .sheet(isPresented: $showNotificationsSheet) {
+            TelefamIosNotificationsView(store: feedStore) { item in
+                if !item.conversationId.isEmpty {
+                    activeTab = .chats
+                } else if !item.postId.isEmpty {
+                    let allKnown = feedStore.homeForYouItems + feedStore.homeFollowingItems + feedStore.forYouItems + feedStore.followingItems
+                    if let targetPost = allKnown.first(where: { $0.postId == item.postId }) {
+                        if targetPost.mode == "video" {
+                            activeTab = .feeds
+                        } else {
+                            activeTab = .home
+                        }
+                        if !item.commentId.isEmpty || item.kind == "comment" || item.kind == "reply" || item.kind == "mention" {
+                            commentsStore.open(post: targetPost)
+                        }
+                    } else {
+                        activeTab = .home
+                        Task { await feedStore.refreshHome() }
+                    }
+                } else if !item.actorUserId.isEmpty {
+                    pushProfile(item.actorUserId)
+                }
+            }
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(item: $homeGalleryPayload) { payload in
+            TelefamIosPhotoGalleryView(payload: payload, store: feedStore)
+                .preferredColorScheme(themeMode.preferredColorScheme)
         }
         .fullScreenCover(isPresented: Binding(get: { !profileBackStack.isEmpty }, set: { if !$0 { profileBackStack.removeAll() } })) {
             if let topUserId = profileBackStack.last {
@@ -239,6 +325,9 @@ struct TelefamIosHomeView: View {
                     contactsStore: contactsStore,
                     feedStore: feedStore,
                     settingsStore: settingsStore,
+                    commentsStore: commentsStore,
+                    chatStore: chatStore,
+                    starsStore: starsStore,
                     themeMode: $themeMode,
                     onBack: {
                         if !profileBackStack.isEmpty {
@@ -274,7 +363,10 @@ struct TelefamIosHomeView: View {
             buildPostView(for: target)
                 .preferredColorScheme(themeMode.preferredColorScheme)
                 .onDisappear {
-                    Task { await feedStore.refresh() }
+                    Task {
+                        await feedStore.refreshHome()
+                        await feedStore.refresh()
+                    }
                 }
         }
         .fullScreenCover(isPresented: $showChatPrivacy) {
@@ -414,6 +506,19 @@ struct TelefamIosHomeView: View {
     @ViewBuilder
     private func tabBody(isCompactWidth: Bool, safeBottomInset: CGFloat) -> some View {
         switch activeTab {
+        case .home:
+            TelefamIosHomeFeedView(
+                store: feedStore,
+                settingsStore: settingsStore,
+                bottomChromePadding: isCompactWidth ? (66 + safeBottomInset) : 0,
+                onOpenAuthorProfile: { uid in pushProfile(uid) },
+                onCommentClick: { item in commentsStore.open(post: item) },
+                onEditOwnerPost: { item in postLaunchTarget = .edit(item: item) },
+                onTapHashtag: { tag, mode in postLaunchTarget = .prefillHashtag(tag: tag, mode: mode) },
+                onOpenPhotoGallery: { urls, idx in
+                    homeGalleryPayload = TelefamIosPhotoGalleryPayload(urls: urls, initialIndex: idx)
+                }
+            )
         case .chats:
             TelefamIosChatsHostView(
                 chatStore: chatStore,
@@ -459,9 +564,12 @@ struct TelefamIosHomeView: View {
                 isStandaloneViewer: false,
                 bottomChromePadding: isCompactWidth ? (66 + safeBottomInset) : 0,
                 onLiveClick: { showComingSoon("LIVE — Coming soon") },
-                onSearchClick: { showFeedSearch = true },
+                onSearchClick: {
+                    feedSearchModeGroup = .reels
+                    showFeedSearch = true
+                },
                 onBackClick: {},
-                onCommentClick: { showComingSoon("Comments — Coming soon") },
+                onCommentClick: { item in commentsStore.open(post: item) },
                 onEditOwnerPost: { item in postLaunchTarget = .edit(item: item) },
                 onTapHashtag: { tag, mode in postLaunchTarget = .prefillHashtag(tag: tag, mode: mode) },
                 onTapAudio: { song, mode in postLaunchTarget = .prefillSong(song: song, mode: mode) },
@@ -482,6 +590,9 @@ struct TelefamIosHomeView: View {
                 contactsStore: contactsStore,
                 feedStore: feedStore,
                 settingsStore: settingsStore,
+                commentsStore: commentsStore,
+                chatStore: chatStore,
+                starsStore: starsStore,
                 themeMode: $themeMode,
                 onBack: {},
                 onOpenUserProfile: { uid in pushProfile(uid) },
@@ -498,9 +609,9 @@ struct TelefamIosHomeView: View {
         VStack(spacing: 0) {
             Divider().background(TelefamPalette.border(colorScheme).opacity(0.6))
             HStack {
-                navItem(.chats, title: "Chats", icon: activeTab == .chats ? "bubble.left.fill" : "bubble.left")
+                navItem(.home, title: "Home", icon: activeTab == .home ? "house.fill" : "house")
                 Spacer()
-                navItem(.contacts, title: "Contacts", icon: activeTab == .contacts ? "person.2.fill" : "person.2")
+                navItem(.feeds, title: "Reels", icon: activeTab == .feeds ? "film.stack.fill" : "film.stack")
                 Spacer()
                 Button { selectTab(.post) } label: {
                     VStack(spacing: 2) {
@@ -516,9 +627,14 @@ struct TelefamIosHomeView: View {
                     }
                 }
                 Spacer()
-                navItem(.feeds, title: "Feeds", icon: activeTab == .feeds ? "square.stack.fill" : "square.stack")
+                navItem(.chats, title: "Chats", icon: activeTab == .chats ? "bubble.left.fill" : "bubble.left")
                 Spacer()
-                navItem(.profile, title: "Profile", icon: activeTab == .profile ? "person.circle.fill" : "person.circle")
+                navItem(
+                    .profile,
+                    title: "Profile",
+                    icon: activeTab == .profile ? "person.circle.fill" : "person.circle",
+                    showDot: feedStore.unreadNotificationsCount > 0
+                )
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
@@ -529,8 +645,8 @@ struct TelefamIosHomeView: View {
 
     private var sideRail: some View {
         VStack(spacing: 22) {
-            navItem(.chats, title: "Chats", icon: activeTab == .chats ? "bubble.left.fill" : "bubble.left")
-            navItem(.contacts, title: "Contacts", icon: activeTab == .contacts ? "person.2.fill" : "person.2")
+            navItem(.home, title: "Home", icon: activeTab == .home ? "house.fill" : "house")
+            navItem(.feeds, title: "Reels", icon: activeTab == .feeds ? "film.stack.fill" : "film.stack")
             Button { selectTab(.post) } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .bold))
@@ -539,8 +655,13 @@ struct TelefamIosHomeView: View {
                     .background(TelefamPalette.crimson)
                     .clipShape(Circle())
             }
-            navItem(.feeds, title: "Feeds", icon: activeTab == .feeds ? "square.stack.fill" : "square.stack")
-            navItem(.profile, title: "Profile", icon: activeTab == .profile ? "person.circle.fill" : "person.circle")
+            navItem(.chats, title: "Chats", icon: activeTab == .chats ? "bubble.left.fill" : "bubble.left")
+            navItem(
+                .profile,
+                title: "Profile",
+                icon: activeTab == .profile ? "person.circle.fill" : "person.circle",
+                showDot: feedStore.unreadNotificationsCount > 0
+            )
             Spacer()
         }
         .padding(.vertical, 20)
@@ -548,15 +669,23 @@ struct TelefamIosHomeView: View {
         .background(TelefamPalette.surface(colorScheme))
     }
 
-    private func navItem(_ tab: TelefamIosHomeTab, title: String, icon: String) -> some View {
+    private func navItem(_ tab: TelefamIosHomeTab, title: String, icon: String, showDot: Bool = false) -> some View {
         let selected = activeTab == tab
         let tint = selected ? TelefamPalette.crimson : TelefamPalette.textMuted(colorScheme)
         return Button {
             selectTab(tab)
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 19))
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 19))
+                    if showDot {
+                        Circle()
+                            .fill(TelefamPalette.crimson)
+                            .frame(width: 8, height: 8)
+                            .offset(x: 4, y: -2)
+                    }
+                }
                 Text(title)
                     .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
             }
@@ -573,6 +702,10 @@ struct TelefamIosHomeView: View {
         isBottomBarVisible = true
         if tab == .feeds {
             Task { await feedStore.refresh() }
+        } else if tab == .home {
+            Task { await feedStore.refreshHome() }
+        } else if tab == .contacts {
+            Task { await contactsStore.refresh() }
         }
     }
 

@@ -9,7 +9,7 @@ private struct ChatSvgIcon: View {
         case back, search, phone, video, moreVertical, smiley, gift, paperclip
         case mic, send, play, pause, clock, checkSingle, checkDouble, shield
         case eyeOnce, archive, mute, trash, markUnread, block, forward, copy
-        case edit, undo, close, lock
+        case edit, undo, close, lock, speaker
     }
 
     let kind: Kind
@@ -283,6 +283,23 @@ private struct ChatSvgIcon: View {
                 arch.move(to: CGPoint(x: w * 0.32, y: h * 0.44))
                 arch.addQuadCurve(to: CGPoint(x: w * 0.68, y: h * 0.44), control: CGPoint(x: w * 0.50, y: h * 0.10))
                 ctx.stroke(arch, with: .color(color), style: stroke)
+
+            case .speaker:
+                var spk = Path()
+                spk.move(to: CGPoint(x: w * 0.18, y: h * 0.40))
+                spk.addLine(to: CGPoint(x: w * 0.36, y: h * 0.40))
+                spk.addLine(to: CGPoint(x: w * 0.56, y: h * 0.22))
+                spk.addLine(to: CGPoint(x: w * 0.56, y: h * 0.78))
+                spk.addLine(to: CGPoint(x: w * 0.36, y: h * 0.60))
+                spk.addLine(to: CGPoint(x: w * 0.18, y: h * 0.60))
+                spk.closeSubpath()
+                ctx.stroke(spk, with: .color(color), style: stroke)
+                var wave = Path()
+                wave.move(to: CGPoint(x: w * 0.68, y: h * 0.36))
+                wave.addQuadCurve(to: CGPoint(x: w * 0.68, y: h * 0.64), control: CGPoint(x: w * 0.80, y: h * 0.50))
+                wave.move(to: CGPoint(x: w * 0.76, y: h * 0.24))
+                wave.addQuadCurve(to: CGPoint(x: w * 0.76, y: h * 0.76), control: CGPoint(x: w * 0.94, y: h * 0.50))
+                ctx.stroke(wave, with: .color(color), style: stroke)
             }
         }
         .frame(width: size, height: size)
@@ -1164,22 +1181,14 @@ struct TelefamIosOneOnOneChatView: View {
 
             HStack(spacing: 2) {
                 Button {
-                    if conversation.permissions.canCall {
-                        chatStore.showToast("Audio call — Coming soon")
-                    } else {
-                        chatStore.showToast("Audio calls restricted by privacy settings")
-                    }
+                    chatStore.startCall(conv: conversation, isVideo: false)
                 } label: {
                     ChatSvgIcon(kind: .phone, color: primaryInk, size: 19)
                         .frame(width: 40, height: 40)
                 }
 
                 Button {
-                    if conversation.permissions.canCall {
-                        chatStore.showToast("Video call — Coming soon")
-                    } else {
-                        chatStore.showToast("Video calls restricted by privacy settings")
-                    }
+                    chatStore.startCall(conv: conversation, isVideo: true)
                 } label: {
                     ChatSvgIcon(kind: .video, color: primaryInk, size: 19)
                         .frame(width: 40, height: 40)
@@ -2104,3 +2113,180 @@ func formatCompactChatTime(_ epochMs: Int64) -> String {
     f.timeStyle = .short
     return f.string(from: d)
 }
+
+// MARK: - Live 1-on-1 Audio & Video Call Overlay
+
+struct TelefamIosCallOverlayView: View {
+    let session: TelefamIosCallSession
+    @ObservedObject var chatStore: TelefamIosChatStore
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
+
+            if session.callType == "video",
+               session.state == "connected",
+               let vData = session.remoteVideoData,
+               let uiImg = UIImage(data: vData) {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .overlay(Color.black.opacity(0.25))
+            }
+
+            VStack {
+                Spacer().frame(height: 54)
+                HStack(spacing: 6) {
+                    ChatSvgIcon(
+                        kind: session.callType == "video" ? .video : .phone,
+                        color: .white,
+                        size: 14
+                    )
+                    Text(session.callType == "video" ? "Video call" : "Audio call")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Capsule())
+
+                Spacer().frame(height: 28)
+
+                if session.state != "connected" || session.remoteVideoData == nil || session.callType != "video" {
+                    let initials = String(session.peerName.prefix(2)).uppercased()
+                    let resolved = chatStore.resolvedMediaURL(session.peerAvatarUrl)
+                    Group {
+                        if !resolved.isEmpty {
+                            TelefamIosRemoteImage(
+                                urlString: resolved,
+                                bearerToken: chatStore.authBearerToken,
+                                deviceFingerprint: chatStore.authDeviceFingerprint,
+                                fallbackInitials: initials.isEmpty ? "T" : initials
+                            )
+                        } else {
+                            Circle()
+                                .fill(TelefamPalette.crimson.opacity(0.32))
+                                .overlay(
+                                    Text(initials.isEmpty ? "T" : initials)
+                                        .font(.system(size: 32, weight: .bold))
+                                        .foregroundColor(.white)
+                                )
+                        }
+                    }
+                    .frame(width: 108, height: 108)
+                    .clipShape(Circle())
+                    Spacer().frame(height: 18)
+                }
+
+                Text(session.peerName)
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundColor(.white)
+
+                Spacer().frame(height: 6)
+
+                Text(session.statusLabel)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(session.state == "connected" ? Color.green : Color.white.opacity(0.8))
+
+                Spacer()
+
+                if !session.isOutgoing && session.state == "ringing" {
+                    HStack(spacing: 48) {
+                        Button {
+                            chatStore.rejectIncomingCall()
+                        } label: {
+                            VStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color.red)
+                                    .frame(width: 66, height: 66)
+                                    .overlay(ChatSvgIcon(kind: .close, color: .white, size: 26))
+                                Text("Decline")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                        }
+
+                        Button {
+                            chatStore.acceptIncomingCall()
+                        } label: {
+                            VStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 66, height: 66)
+                                    .overlay(ChatSvgIcon(kind: session.callType == "video" ? .video : .phone, color: .white, size: 26))
+                                Text("Accept")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                        }
+                    }
+                    .padding(.bottom, 52)
+                } else {
+                    HStack(spacing: 22) {
+                        callControlBtn(
+                            icon: .mic,
+                            label: session.isMuted ? "Unmute" : "Mute",
+                            active: session.isMuted
+                        ) { chatStore.toggleCallMute() }
+
+                        callControlBtn(
+                            icon: .speaker,
+                            label: "Speaker",
+                            active: session.isSpeakerOn
+                        ) { chatStore.toggleCallSpeaker() }
+
+                        if session.callType == "video" {
+                            callControlBtn(
+                                icon: .video,
+                                label: "Camera",
+                                active: session.isVideoEnabled
+                            ) { chatStore.toggleCallVideo() }
+                        }
+
+                        Button {
+                            chatStore.endActiveCall()
+                        } label: {
+                            VStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color.red)
+                                    .frame(width: 56, height: 56)
+                                    .overlay(ChatSvgIcon(kind: .close, color: .white, size: 22))
+                                Text("End")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+                    .background(Color.white.opacity(0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 32))
+                    .padding(.bottom, 44)
+                }
+            }
+        }
+    }
+
+    private func callControlBtn(icon: ChatSvgIcon.Kind, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Circle()
+                    .fill(active ? Color.white : Color.white.opacity(0.16))
+                    .frame(width: 56, height: 56)
+                    .overlay(
+                        ChatSvgIcon(
+                            kind: icon,
+                            color: active ? Color(red: 0.08, green: 0.10, blue: 0.15) : .white,
+                            size: 22
+                        )
+                    )
+                Text(label)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+        }
+    }
+}
+
