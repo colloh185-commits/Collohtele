@@ -30,18 +30,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -60,16 +66,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,6 +176,15 @@ fun TelefamHomeScreen(
   onBatchChatAction: (String) -> Unit = {},
   onUndoChatBatch: () -> Unit = {},
   onDismissChatBatchUndo: () -> Unit = {},
+  onSelectHomeFeedTab: (FeedTab) -> Unit = {},
+  onRefreshHomeFeed: () -> Unit = {},
+  onLoadNextHomeFeedPage: () -> Unit = {},
+  onToggleHomeReadMore: (String) -> Unit = {},
+  onTranslateHomePost: (String) -> Unit = {},
+  onOpenPhotoGallery: (List<String>, Int) -> Unit = { _, _ -> },
+  onDismissHomeFeedToast: () -> Unit = {},
+  onOpenNotifications: () -> Unit = {},
+  onOpenHomePostSearch: () -> Unit = {},
   embeddedSplitChatContent: (@Composable () -> Unit)? = null,
 ) {
   val context = LocalContext.current
@@ -190,6 +214,14 @@ fun TelefamHomeScreen(
     }
   }
 
+  LaunchedEffect(uiState.homeFeedState.toastMessage) {
+    val homeToast = uiState.homeFeedState.toastMessage
+    if (!homeToast.isNullOrBlank()) {
+      Toast.makeText(context, homeToast, Toast.LENGTH_SHORT).show()
+      onDismissHomeFeedToast()
+    }
+  }
+
   LaunchedEffect(uiState.profileToastMessage) {
     val profToast = uiState.profileToastMessage
     if (!profToast.isNullOrBlank()) {
@@ -200,6 +232,7 @@ fun TelefamHomeScreen(
 
   val isDark = LocalTelefamDarkTheme.current
   val blushBg = if (isDark) TelefamDarkBlush else TelefamBlushWave
+  val isHomeTab = uiState.activeHomeTab == HomeTab.HOME
   val isContactsTab = uiState.activeHomeTab == HomeTab.CONTACTS
   val isFeedsTab = uiState.activeHomeTab == HomeTab.FEEDS
   val isProfileTab = uiState.activeHomeTab == HomeTab.PROFILE
@@ -210,7 +243,7 @@ fun TelefamHomeScreen(
       .background(
         when {
           isFeedsTab -> Color(0xFF07080B)
-          isProfileTab -> MaterialTheme.colorScheme.background
+          isProfileTab || isHomeTab -> MaterialTheme.colorScheme.background
           else -> TelefamCrimson
         },
       ),
@@ -224,6 +257,14 @@ fun TelefamHomeScreen(
           onSearchChanged = onContactsSearchChanged,
           onFilterSelected = onContactsFilterSelected,
           onToggleTheme = onToggleTheme,
+          onBackClick = { onSelectTab(HomeTab.HOME) },
+        )
+      } else if (isHomeTab) {
+        HomeBrandTopHeader(
+          unreadNotifications = uiState.notificationsState.unreadCount,
+          onSearchClick = onOpenHomePostSearch,
+          onNotificationsClick = onOpenNotifications,
+          onContactsClick = { onSelectTab(HomeTab.CONTACTS) },
         )
       } else if (!isFeedsTab && !isProfileTab) {
         // Red Top Bar matching Image 2 (pill Search Bar + 3-dots menu)
@@ -292,7 +333,7 @@ fun TelefamHomeScreen(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth(),
-        shape = if (isContactsTab || isFeedsTab || isProfileTab) {
+        shape = if (isHomeTab || isContactsTab || isFeedsTab || isProfileTab) {
           RoundedCornerShape(0.dp)
         } else {
           RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -307,6 +348,7 @@ fun TelefamHomeScreen(
               TelefamHomeSideRail(
                 activeTab = uiState.activeHomeTab,
                 avatarPath = uiState.savedAvatarLocalPath,
+                unreadNotifications = uiState.notificationsState.unreadCount,
                 onSelectTab = onSelectTab,
               )
               HorizontalDivider(
@@ -384,6 +426,12 @@ fun TelefamHomeScreen(
                   onBatchChatAction = onBatchChatAction,
                   onUndoChatBatch = onUndoChatBatch,
                   onDismissChatBatchUndo = onDismissChatBatchUndo,
+                  onSelectHomeFeedTab = onSelectHomeFeedTab,
+                  onRefreshHomeFeed = onRefreshHomeFeed,
+                  onLoadNextHomeFeedPage = onLoadNextHomeFeedPage,
+                  onToggleHomeReadMore = onToggleHomeReadMore,
+                  onTranslateHomePost = onTranslateHomePost,
+                  onOpenPhotoGallery = onOpenPhotoGallery,
                   embeddedSplitChatContent = embeddedSplitChatContent,
                 )
               }
@@ -456,6 +504,12 @@ fun TelefamHomeScreen(
                   onBatchChatAction = onBatchChatAction,
                   onUndoChatBatch = onUndoChatBatch,
                   onDismissChatBatchUndo = onDismissChatBatchUndo,
+                  onSelectHomeFeedTab = onSelectHomeFeedTab,
+                  onRefreshHomeFeed = onRefreshHomeFeed,
+                  onLoadNextHomeFeedPage = onLoadNextHomeFeedPage,
+                  onToggleHomeReadMore = onToggleHomeReadMore,
+                  onTranslateHomePost = onTranslateHomePost,
+                  onOpenPhotoGallery = onOpenPhotoGallery,
                   embeddedSplitChatContent = null,
                 )
               }
@@ -469,6 +523,7 @@ fun TelefamHomeScreen(
                 TelefamHomeBottomBar(
                   activeTab = uiState.activeHomeTab,
                   avatarPath = uiState.savedAvatarLocalPath,
+                  unreadNotifications = uiState.notificationsState.unreadCount,
                   onSelectTab = onSelectTab,
                 )
               }
@@ -551,9 +606,48 @@ private fun HomeTabContent(
   onBatchChatAction: (String) -> Unit = {},
   onUndoChatBatch: () -> Unit = {},
   onDismissChatBatchUndo: () -> Unit = {},
+  onSelectHomeFeedTab: (FeedTab) -> Unit = {},
+  onRefreshHomeFeed: () -> Unit = {},
+  onLoadNextHomeFeedPage: () -> Unit = {},
+  onToggleHomeReadMore: (String) -> Unit = {},
+  onTranslateHomePost: (String) -> Unit = {},
+  onOpenPhotoGallery: (List<String>, Int) -> Unit = { _, _ -> },
   embeddedSplitChatContent: (@Composable () -> Unit)? = null,
 ) {
   val activeTab = uiState.activeHomeTab
+
+  AnimatedVisibility(
+    visible = activeTab == HomeTab.HOME,
+    enter = fadeIn(),
+    exit = fadeOut(),
+  ) {
+    TelefamHomeFeedScreen(
+      homeState = uiState.homeFeedState,
+      bottomChromePadding = if (feedBottomPadding > 0.dp) feedBottomPadding + 6.dp else 0.dp,
+      onSelectTab = onSelectHomeFeedTab,
+      onRefresh = onRefreshHomeFeed,
+      onLoadMore = onLoadNextHomeFeedPage,
+      onToggleReadMore = onToggleHomeReadMore,
+      onTranslatePost = onTranslateHomePost,
+      onOpenPhotoGallery = onOpenPhotoGallery,
+      onOpenAuthorProfile = onOpenUserProfile,
+      onToggleLike = onToggleFeedLike,
+      onCommentClick = onCommentClick,
+      onShareRecorded = onShareFeedPost,
+      onToggleFavourite = onToggleFeedFavourite,
+      onToggleRepost = onToggleFeedRepost,
+      onNotInterested = onNotInterestedFeedPost,
+      onReportPost = onReportFeedPost,
+      onBlockAuthor = onBlockFeedAuthor,
+      onMuteAuthor = onMuteFeedAuthor,
+      onEditOwnerPost = onEditOwnerFeedPost,
+      onChangePostPrivacy = onChangeFeedPostPrivacy,
+      onDeleteOwnerPost = onDeleteOwnerFeedPost,
+      onTapHashtag = onTapFeedHashtag,
+      onTapAudio = onTapFeedAudio,
+      onShowToast = onShowFeedToast,
+    )
+  }
 
   AnimatedVisibility(
     visible = activeTab == HomeTab.CHATS,
@@ -779,7 +873,7 @@ private fun HomeTabContent(
   }
 
   AnimatedVisibility(
-    visible = activeTab != HomeTab.CHATS && activeTab != HomeTab.CONTACTS && activeTab != HomeTab.FEEDS && activeTab != HomeTab.PROFILE,
+    visible = activeTab != HomeTab.HOME && activeTab != HomeTab.CHATS && activeTab != HomeTab.CONTACTS && activeTab != HomeTab.FEEDS && activeTab != HomeTab.PROFILE,
     enter = fadeIn(),
     exit = fadeOut(),
   ) {
@@ -797,9 +891,10 @@ private fun HomeTabContent(
         contentAlignment = Alignment.Center,
       ) {
         val tabIcon = when (activeTab) {
+          HomeTab.HOME -> Icons.Outlined.Home
           HomeTab.CONTACTS -> Icons.Outlined.Group
           HomeTab.POST -> Icons.Filled.Add
-          HomeTab.FEEDS -> Icons.Outlined.DynamicFeed
+          HomeTab.FEEDS -> Icons.Outlined.Movie
           HomeTab.PROFILE -> Icons.Outlined.Person
           HomeTab.CHATS -> Icons.AutoMirrored.Outlined.Chat
         }
@@ -842,9 +937,158 @@ private fun HomeTabContent(
 }
 
 @Composable
+private fun HomeBrandTopHeader(
+  unreadNotifications: Int,
+  onSearchClick: () -> Unit,
+  onNotificationsClick: () -> Unit,
+  onContactsClick: () -> Unit,
+) {
+  val isDark = LocalTelefamDarkTheme.current
+  val iconCircleBg = if (isDark) Color(0xFF1D2027) else MaterialTheme.colorScheme.surfaceVariant
+  val iconTint = MaterialTheme.colorScheme.onBackground
+
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(MaterialTheme.colorScheme.background)
+      .statusBarsPadding()
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    // Crimson rounded-square emblem with crisp paper-plane + "Telefam" two-tone wordmark
+    Box(
+      modifier = Modifier
+        .size(36.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(TelefamCrimson),
+      contentAlignment = Alignment.Center,
+    ) {
+      Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val plane = Path().apply {
+          moveTo(w * 0.88f, h * 0.14f)
+          lineTo(w * 0.10f, h * 0.45f)
+          lineTo(w * 0.45f, h * 0.57f)
+          lineTo(w * 0.62f, h * 0.88f)
+          close()
+        }
+        drawPath(plane, color = Color.White, style = Fill)
+        drawLine(
+          color = TelefamCrimson,
+          start = Offset(w * 0.45f, h * 0.57f),
+          end = Offset(w * 0.84f, h * 0.18f),
+          strokeWidth = w * 0.08f,
+          cap = StrokeCap.Round,
+        )
+      }
+    }
+
+    Spacer(modifier = Modifier.width(10.dp))
+
+    Text(
+      text = buildAnnotatedString {
+        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)) {
+          append("Tele")
+        }
+        withStyle(SpanStyle(color = TelefamCrimson, fontWeight = FontWeight.Bold)) {
+          append("fam")
+        }
+      },
+      fontSize = 21.sp,
+      letterSpacing = (-0.3).sp,
+    )
+
+    Spacer(modifier = Modifier.weight(1f))
+
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(
+        modifier = Modifier
+          .size(38.dp)
+          .clip(CircleShape)
+          .background(iconCircleBg)
+          .clickable(onClick = onSearchClick)
+          .testTag("home_top_search"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Search,
+          contentDescription = stringResource(R.string.cd_feed_search),
+          tint = iconTint,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+
+      Box(
+        modifier = Modifier
+          .size(38.dp)
+          .testTag("home_top_notifications"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(iconCircleBg)
+            .clickable(onClick = onNotificationsClick),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.NotificationsNone,
+            contentDescription = stringResource(R.string.cd_notifications),
+            tint = iconTint,
+            modifier = Modifier.size(21.dp),
+          )
+        }
+        if (unreadNotifications > 0) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .offset(x = 2.dp, y = (-2).dp)
+              .size(17.dp)
+              .clip(CircleShape)
+              .background(TelefamCrimson),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = if (unreadNotifications > 9) "9+" else unreadNotifications.toString(),
+              color = Color.White,
+              fontSize = 9.5.sp,
+              fontWeight = FontWeight.Bold,
+              modifier = Modifier.testTag("home_notifications_badge"),
+            )
+          }
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .size(38.dp)
+          .clip(CircleShape)
+          .background(iconCircleBg)
+          .clickable(onClick = onContactsClick)
+          .testTag("home_top_contacts"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Group,
+          contentDescription = stringResource(R.string.nav_contacts),
+          tint = iconTint,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun TelefamHomeBottomBar(
   activeTab: HomeTab,
   avatarPath: String?,
+  unreadNotifications: Int,
   onSelectTab: (HomeTab) -> Unit,
 ) {
   Surface(
@@ -862,21 +1106,21 @@ private fun TelefamHomeBottomBar(
         horizontalArrangement = Arrangement.SpaceAround,
       ) {
         BottomNavItem(
-          label = stringResource(R.string.nav_chats),
-          icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
-          selected = activeTab == HomeTab.CHATS,
-          onClick = { onSelectTab(HomeTab.CHATS) },
-          testTag = "nav_chats",
+          label = stringResource(R.string.nav_home),
+          icon = if (activeTab == HomeTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
+          selected = activeTab == HomeTab.HOME,
+          onClick = { onSelectTab(HomeTab.HOME) },
+          testTag = "nav_home",
         )
         BottomNavItem(
-          label = stringResource(R.string.nav_contacts),
-          icon = if (activeTab == HomeTab.CONTACTS) Icons.Filled.Group else Icons.Outlined.Group,
-          selected = activeTab == HomeTab.CONTACTS,
-          onClick = { onSelectTab(HomeTab.CONTACTS) },
-          testTag = "nav_contacts",
+          label = stringResource(R.string.nav_feeds),
+          icon = Icons.Outlined.Movie,
+          selected = activeTab == HomeTab.FEEDS,
+          onClick = { onSelectTab(HomeTab.FEEDS) },
+          testTag = "nav_feeds",
         )
 
-        // Elevated circular crimson Post "+" button matching Image 2
+        // Elevated circular crimson Post "+" button
         Column(
           modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
@@ -909,14 +1153,14 @@ private fun TelefamHomeBottomBar(
         }
 
         BottomNavItem(
-          label = stringResource(R.string.nav_feeds),
-          icon = Icons.Outlined.DynamicFeed,
-          selected = activeTab == HomeTab.FEEDS,
-          onClick = { onSelectTab(HomeTab.FEEDS) },
-          testTag = "nav_feeds",
+          label = stringResource(R.string.nav_chats),
+          icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
+          selected = activeTab == HomeTab.CHATS,
+          onClick = { onSelectTab(HomeTab.CHATS) },
+          testTag = "nav_chats",
         )
 
-        // Profile avatar nav item matching Image 2
+        // Profile avatar nav item with crimson unread dot when notifications exist
         Column(
           modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -925,11 +1169,24 @@ private fun TelefamHomeBottomBar(
             .testTag("nav_profile"),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          AvatarThumb(
-            avatarPath = avatarPath,
-            selected = activeTab == HomeTab.PROFILE,
-            size = 24.dp,
-          )
+          Box {
+            AvatarThumb(
+              avatarPath = avatarPath,
+              selected = activeTab == HomeTab.PROFILE,
+              size = 24.dp,
+            )
+            if (unreadNotifications > 0) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .offset(x = 2.dp, y = (-2).dp)
+                  .size(8.dp)
+                  .clip(CircleShape)
+                  .background(TelefamCrimson)
+                  .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+              )
+            }
+          }
           Spacer(modifier = Modifier.height(3.dp))
           Text(
             text = stringResource(R.string.nav_profile),
@@ -946,6 +1203,7 @@ private fun TelefamHomeBottomBar(
 private fun TelefamHomeSideRail(
   activeTab: HomeTab,
   avatarPath: String?,
+  unreadNotifications: Int,
   onSelectTab: (HomeTab) -> Unit,
 ) {
   Column(
@@ -959,18 +1217,18 @@ private fun TelefamHomeSideRail(
     verticalArrangement = Arrangement.spacedBy(18.dp),
   ) {
     BottomNavItem(
-      label = stringResource(R.string.nav_chats),
-      icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
-      selected = activeTab == HomeTab.CHATS,
-      onClick = { onSelectTab(HomeTab.CHATS) },
-      testTag = "rail_chats",
+      label = stringResource(R.string.nav_home),
+      icon = if (activeTab == HomeTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
+      selected = activeTab == HomeTab.HOME,
+      onClick = { onSelectTab(HomeTab.HOME) },
+      testTag = "rail_home",
     )
     BottomNavItem(
-      label = stringResource(R.string.nav_contacts),
-      icon = if (activeTab == HomeTab.CONTACTS) Icons.Filled.Group else Icons.Outlined.Group,
-      selected = activeTab == HomeTab.CONTACTS,
-      onClick = { onSelectTab(HomeTab.CONTACTS) },
-      testTag = "rail_contacts",
+      label = stringResource(R.string.nav_feeds),
+      icon = Icons.Outlined.Movie,
+      selected = activeTab == HomeTab.FEEDS,
+      onClick = { onSelectTab(HomeTab.FEEDS) },
+      testTag = "rail_feeds",
     )
     Box(
       modifier = Modifier
@@ -985,11 +1243,11 @@ private fun TelefamHomeSideRail(
       Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.nav_post), tint = TelefamPureWhite)
     }
     BottomNavItem(
-      label = stringResource(R.string.nav_feeds),
-      icon = Icons.Outlined.DynamicFeed,
-      selected = activeTab == HomeTab.FEEDS,
-      onClick = { onSelectTab(HomeTab.FEEDS) },
-      testTag = "rail_feeds",
+      label = stringResource(R.string.nav_chats),
+      icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
+      selected = activeTab == HomeTab.CHATS,
+      onClick = { onSelectTab(HomeTab.CHATS) },
+      testTag = "rail_chats",
     )
     Column(
       modifier = Modifier
@@ -999,7 +1257,20 @@ private fun TelefamHomeSideRail(
         .testTag("rail_profile"),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      AvatarThumb(avatarPath = avatarPath, selected = activeTab == HomeTab.PROFILE, size = 28.dp)
+      Box {
+        AvatarThumb(avatarPath = avatarPath, selected = activeTab == HomeTab.PROFILE, size = 28.dp)
+        if (unreadNotifications > 0) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .offset(x = 2.dp, y = (-2).dp)
+              .size(8.dp)
+              .clip(CircleShape)
+              .background(TelefamCrimson)
+              .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+          )
+        }
+      }
       Spacer(modifier = Modifier.height(3.dp))
       Text(
         text = stringResource(R.string.nav_profile),

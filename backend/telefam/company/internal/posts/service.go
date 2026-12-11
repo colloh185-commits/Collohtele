@@ -348,7 +348,12 @@ func (s *Service) CreatePost(authorUserID string, req CreatePostRequest, renditi
 		return nil, ErrInvalidPost
 	}
 
-	textContent := security.SanitizeText(req.TextContent, 280, true)
+	themeID := security.SanitizeText(req.ThemeID, 40, false)
+	maxTextChars := 280
+	if strings.EqualFold(themeID, "plain") {
+		maxTextChars = 2200
+	}
+	textContent := security.SanitizeText(req.TextContent, maxTextChars, true)
 	caption := security.SanitizeText(req.Caption, 2200, true)
 
 	if req.Mode == ModeText && textContent == "" {
@@ -428,7 +433,7 @@ func (s *Service) CreatePost(authorUserID string, req CreatePostRequest, renditi
 		Privacy:           NormalizePrivacy(string(req.Privacy)),
 		TextContent:       textContent,
 		Caption:           caption,
-		ThemeID:           security.SanitizeText(req.ThemeID, 40, false),
+		ThemeID:           themeID,
 		FontID:            security.SanitizeText(req.FontID, 32, false),
 		Song:              cleanSong,
 		TaggedUserIDs:     cleanTags,
@@ -532,17 +537,21 @@ func (s *Service) UpdatePost(authorUserID, postID string, req UpdatePostRequest)
 	if strings.TrimSpace(string(req.Privacy)) != "" {
 		post.Privacy = NormalizePrivacy(string(req.Privacy))
 	}
+	if strings.TrimSpace(req.ThemeID) != "" {
+		post.ThemeID = security.SanitizeText(req.ThemeID, 40, false)
+	}
 	if req.TextContent != "" || post.Mode == ModeText {
-		sanitized := security.SanitizeText(req.TextContent, 280, true)
+		maxTextChars := 280
+		if strings.EqualFold(post.ThemeID, "plain") {
+			maxTextChars = 2200
+		}
+		sanitized := security.SanitizeText(req.TextContent, maxTextChars, true)
 		if sanitized != "" {
 			post.TextContent = sanitized
 		}
 	}
 	if req.Caption != "" || strings.TrimSpace(string(req.Privacy)) == "" {
 		post.Caption = security.SanitizeText(req.Caption, 2200, true)
-	}
-	if strings.TrimSpace(req.ThemeID) != "" {
-		post.ThemeID = security.SanitizeText(req.ThemeID, 40, false)
 	}
 	if strings.TrimSpace(req.FontID) != "" {
 		post.FontID = security.SanitizeText(req.FontID, 32, false)

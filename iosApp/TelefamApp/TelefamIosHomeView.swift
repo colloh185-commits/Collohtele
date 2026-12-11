@@ -289,6 +289,7 @@ struct TelefamIosHomeView: View {
             TelefamIosNotificationsView(store: feedStore) { item in
                 if !item.conversationId.isEmpty {
                     activeTab = .chats
+                    chatStore.openConversation(item.conversationId)
                 } else if !item.postId.isEmpty {
                     let allKnown = feedStore.homeForYouItems + feedStore.homeFollowingItems + feedStore.forYouItems + feedStore.followingItems
                     if let targetPost = allKnown.first(where: { $0.postId == item.postId }) {

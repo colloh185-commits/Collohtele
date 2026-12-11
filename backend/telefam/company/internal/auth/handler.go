@@ -197,6 +197,8 @@ type Handler struct {
 	posts               *posts.Service
 	feeds               *feeds.Engine
 	comments            *feeds.CommentEngine
+	postTransl          *feeds.PostTranslationEngine
+	notifications       *feeds.NotificationEngine
 	chat                *chat.Service
 	stars               *stars.Service
 	mu                  sync.Mutex
@@ -233,7 +235,7 @@ func NewHandler(
 	if contactsSvc == nil {
 		contactsSvc = contacts.NewService()
 	}
-	return &Handler{
+	h := &Handler{
 		fp:                  fp,
 		limiter:             limiter,
 		otp:                 otp,
@@ -244,6 +246,8 @@ func NewHandler(
 		posts:               posts.NewService(),
 		feeds:               feeds.NewEngine(),
 		comments:            feeds.NewCommentEngine(),
+		postTransl:          feeds.NewPostTranslationEngine(),
+		notifications:       feeds.NewNotificationEngine(),
 		profiles:            make(map[string]storedProfile),
 		usernames:           make(map[string]string),
 		mediaMeta:           make(map[string]*media.ProcessedMedia),
@@ -264,6 +268,16 @@ func NewHandler(
 		countryAttributions: make(map[string]*UserCountryAttribution),
 		countrySignalLog:    make(map[string][]DeviceContextTelemetryPayload),
 	}
+	h.feeds.SetPhotoDimensionResolver(func(mediaID string) (int, int) {
+		h.mu.Lock()
+		m, ok := h.mediaMeta[mediaID]
+		h.mu.Unlock()
+		if !ok || m == nil {
+			return 0, 0
+		}
+		return m.Width, m.Height
+	})
+	return h
 }
 
 func (h *Handler) SetPostsService(svc *posts.Service) {
@@ -297,6 +311,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/posts", h.handleCreatePost)
 	mux.HandleFunc("PATCH /v1/posts/{id}", h.handleUpdatePost)
 	mux.HandleFunc("DELETE /v1/posts/{id}", h.handleDeletePost)
+	mux.HandleFunc("POST /v1/posts/{id}/translate", h.handleTranslatePost)
+	mux.HandleFunc("GET /v1/notifications", h.handleListNotifications)
+	mux.HandleFunc("POST /v1/notifications/read", h.handleMarkNotificationsRead)
 	mux.HandleFunc("GET /v1/feeds", h.handleGetFeeds)
 	mux.HandleFunc("GET /v1/feeds/search", h.handleSearchFeeds)
 	mux.HandleFunc("POST /v1/feeds/interact", h.handleFeedInteract)
@@ -1624,6 +1641,7 @@ func (h *Handler) handleFollowMutation(w http.ResponseWriter, r *http.Request, w
 	actionName := "contact_unfollow"
 	if wantFollow {
 		actionName = "contact_follow"
+		h.emitUserNotification(targetID, claims.UserID, "follow", "New follower", "started following you", "", "", "")
 	}
 	h.audit.Record(claims.UserID, actionName, deviceFP, ipFP, map[string]string{
 		"target_user_id": targetID,
@@ -1982,17 +2000,19 @@ func (h *Handler) handleGetFeeds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tab := r.URL.Query().Get("tab")
+	modeGroup := r.URL.Query().Get("mode_group")
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
 
 	allPosts := h.posts.ListActivePosts()
-	resp := h.feeds.GetFeed(claims.UserID, tab, page, pageSize, allPosts, func(uid string) feeds.AuthorSummary {
+	resp := h.feeds.GetFeedWithModeGroup(claims.UserID, tab, modeGroup, page, pageSize, allPosts, func(uid string) feeds.AuthorSummary {
 		return h.resolveAuthorSummary(claims.UserID, uid)
 	})
 	h.audit.Record(claims.UserID, "feeds_viewed", deviceFP, ipFP, map[string]string{
-		"tab":   resp.Tab,
-		"page":  strconv.Itoa(resp.Page),
-		"count": strconv.Itoa(len(resp.Items)),
+		"tab":        resp.Tab,
+		"mode_group": modeGroup,
+		"page":       strconv.Itoa(resp.Page),
+		"count":      strconv.Itoa(len(resp.Items)),
 	})
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -2004,16 +2024,18 @@ func (h *Handler) handleSearchFeeds(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query().Get("q")
 	shortcut := r.URL.Query().Get("shortcut")
+	modeGroup := r.URL.Query().Get("mode_group")
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
 
 	allPosts := h.posts.ListActivePosts()
-	resp := h.feeds.Search(claims.UserID, q, shortcut, page, pageSize, allPosts, func(uid string) feeds.AuthorSummary {
+	resp := h.feeds.SearchWithModeGroup(claims.UserID, q, shortcut, modeGroup, page, pageSize, allPosts, func(uid string) feeds.AuthorSummary {
 		return h.resolveAuthorSummary(claims.UserID, uid)
 	})
 	h.audit.Record(claims.UserID, "feeds_searched", deviceFP, ipFP, map[string]string{
-		"shortcut": resp.Shortcut,
-		"results":  strconv.Itoa(len(resp.Items)),
+		"shortcut":   resp.Shortcut,
+		"mode_group": modeGroup,
+		"results":    strconv.Itoa(len(resp.Items)),
 	})
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -2030,6 +2052,14 @@ func (h *Handler) handleFeedInteract(w http.ResponseWriter, r *http.Request) {
 	}
 	post, _ := h.posts.GetPost(req.PostID)
 	res := h.feeds.RecordInteraction(claims.UserID, post, req)
+	if post != nil && post.AuthorUserID != claims.UserID {
+		switch res.Action {
+		case "like":
+			h.emitUserNotification(post.AuthorUserID, claims.UserID, "like", "Post liked", "liked your post", post.PostID, "", "")
+		case "repost":
+			h.emitUserNotification(post.AuthorUserID, claims.UserID, "repost", "Post reposted", "reposted your post", post.PostID, "", "")
+		}
+	}
 	h.audit.Record(claims.UserID, "feed_"+res.Action, deviceFP, ipFP, map[string]string{
 		"post_id": res.PostID,
 	})
@@ -2094,6 +2124,9 @@ func (h *Handler) handleFeedDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) resolveAuthorSummary(viewerID, authorID string) feeds.AuthorSummary {
+	h.mu.Lock()
+	p, hasProf := h.profiles[authorID]
+	h.mu.Unlock()
 	if u, ok, isFollowing, followsYou := h.contacts.GetUserRelationshipForViewer(viewerID, authorID); ok {
 		avatar := ""
 		if u.AvatarMediaID != "" {
@@ -2104,23 +2137,22 @@ func (h *Handler) resolveAuthorSummary(viewerID, authorID string) feeds.AuthorSu
 			Username:    u.Username,
 			FullName:    u.FullName,
 			AvatarURL:   avatar,
+			IsVerified:  hasProf || followsYou,
 			IsFollowing: isFollowing,
 			FollowsYou:  followsYou,
 		}
 	}
-	h.mu.Lock()
-	p, ok := h.profiles[authorID]
-	h.mu.Unlock()
-	if ok {
+	if hasProf {
 		avatar := ""
 		if p.AvatarMediaID != "" {
 			avatar = "/v1/media/avatar/" + p.AvatarMediaID
 		}
 		return feeds.AuthorSummary{
-			UserID:    p.UserID,
-			Username:  p.Username,
-			FullName:  p.FullName,
-			AvatarURL: avatar,
+			UserID:     p.UserID,
+			Username:   p.Username,
+			FullName:   p.FullName,
+			AvatarURL:  avatar,
+			IsVerified: true,
 		}
 	}
 	return feeds.AuthorSummary{

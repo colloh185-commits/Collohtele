@@ -178,6 +178,9 @@ interface TelefamDao {
   @Query("SELECT * FROM cached_feed_posts WHERE isHiddenByUser = 0 AND (:tabKey = 'all' OR tabKey = :tabKey) ORDER BY sortOrder ASC, createdAtMs DESC")
   fun observeFeedPosts(tabKey: String): Flow<List<CachedFeedPostEntity>>
 
+  @Query("SELECT * FROM cached_feed_posts WHERE isHiddenByUser = 0 AND (:tabKey = 'all' OR tabKey = :tabKey) AND mode != 'video' ORDER BY sortOrder ASC, createdAtMs DESC")
+  fun observeHomeFeedPosts(tabKey: String): Flow<List<CachedFeedPostEntity>>
+
   @Query("SELECT * FROM cached_feed_posts WHERE isHiddenByUser = 0 ORDER BY relevanceScore DESC, createdAtMs DESC")
   fun observeAllVisibleFeedPosts(): Flow<List<CachedFeedPostEntity>>
 

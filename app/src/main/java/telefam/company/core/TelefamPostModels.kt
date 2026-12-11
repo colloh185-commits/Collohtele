@@ -71,12 +71,19 @@ enum class PostUploadStatus {
 }
 
 object TelefamPostRules {
+  const val PLAIN_THEME_ID = "plain"
   const val MAX_TEXT_POST_CHARS = 280
   const val MAX_CAPTION_CHARS = 2200
   const val MAX_PHOTOS_COUNT = 10
   const val MAX_VIDEO_BYTES = 200L * 1024L * 1024L // 200 MB
   const val MAX_TAGGED_PEOPLE = 25
   const val MAX_HASHTAGS = 20
+
+  fun isPlainTheme(themeId: String): Boolean =
+    themeId.trim().equals(PLAIN_THEME_ID, ignoreCase = true)
+
+  fun maxCharsForTheme(themeId: String): Int =
+    if (isPlainTheme(themeId)) MAX_CAPTION_CHARS else MAX_TEXT_POST_CHARS
 
   val backgroundThemes: List<PostBackgroundTheme> = listOf(
     // Core solid / gradient circles matching Ref Image 1

@@ -506,12 +506,20 @@ data class FeedVideoRenditionDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class PhotoDimensionDto(
+  val url: String = "",
+  val width: Int = 0,
+  val height: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
 data class FeedItemDto(
   @Json(name = "post_id") val postId: String = "",
   @Json(name = "author_user_id") val authorUserId: String = "",
   @Json(name = "author_username") val authorUsername: String = "",
   @Json(name = "author_full_name") val authorFullName: String = "",
   @Json(name = "author_avatar_url") val authorAvatarUrl: String = "",
+  @Json(name = "is_verified_author") val isVerifiedAuthor: Boolean = false,
   @Json(name = "is_following_author") val isFollowingAuthor: Boolean = false,
   @Json(name = "is_owner") val isOwner: Boolean = false,
   val privacy: String = "public",
@@ -523,6 +531,7 @@ data class FeedItemDto(
   val song: SongTrackDto? = null,
   val hashtags: List<String> = emptyList(),
   @Json(name = "photo_urls") val photoUrls: List<String> = emptyList(),
+  @Json(name = "photo_sizes") val photoSizes: List<PhotoDimensionDto> = emptyList(),
   @Json(name = "video_url") val videoUrl: String = "",
   @Json(name = "thumbnail_url") val thumbnailUrl: String = "",
   val renditions: List<FeedVideoRenditionDto> = emptyList(),
@@ -544,6 +553,62 @@ data class FeedItemDto(
   @Json(name = "recommendation_label") val recommendationLabel: String = "",
   @Json(name = "relevance_score") val relevanceScore: Double = 0.0,
   @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class PostTranslateRequestDto(
+  @Json(name = "target_lang") val targetLang: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class PostTranslateResponseDto(
+  val success: Boolean = false,
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "target_lang") val targetLang: String = "",
+  @Json(name = "source_lang") val sourceLang: String = "",
+  @Json(name = "detected_lang") val detectedLang: String = "",
+  @Json(name = "original_text") val originalText: String = "",
+  @Json(name = "translated_text") val translatedText: String = "",
+  val cached: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class NotificationItemDto(
+  @Json(name = "notification_id") val notificationId: String = "",
+  @Json(name = "actor_user_id") val actorUserId: String = "",
+  @Json(name = "actor_username") val actorUsername: String = "",
+  @Json(name = "actor_full_name") val actorFullName: String = "",
+  @Json(name = "actor_avatar_url") val actorAvatarUrl: String = "",
+  @Json(name = "actor_verified") val actorVerified: Boolean = false,
+  val kind: String = "",
+  val title: String = "",
+  val body: String = "",
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "comment_id") val commentId: String = "",
+  @Json(name = "conversation_id") val conversationId: String = "",
+  @Json(name = "is_read") val isRead: Boolean = false,
+  @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class NotificationsPageResponseDto(
+  val success: Boolean = false,
+  val items: List<NotificationItemDto> = emptyList(),
+  val page: Int = 1,
+  @Json(name = "has_more") val hasMore: Boolean = false,
+  @Json(name = "unread_count") val unreadCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class MarkNotificationsReadRequestDto(
+  @Json(name = "notification_ids") val notificationIds: List<String> = emptyList(),
+  @Json(name = "mark_all") val markAll: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class MarkNotificationsReadResponseDto(
+  val success: Boolean = false,
+  @Json(name = "unread_count") val unreadCount: Int = 0,
 )
 
 @JsonClass(generateAdapter = true)
@@ -1649,6 +1714,16 @@ interface TelefamApiService {
     @Query("page_size") pageSize: Int,
   ): Response<FeedPageResponseDto>
 
+  @GET("v1/feeds")
+  suspend fun getFeedsWithModeGroup(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("tab") tab: String,
+    @Query("page") page: Int,
+    @Query("page_size") pageSize: Int,
+    @Query("mode_group") modeGroup: String,
+  ): Response<FeedPageResponseDto>
+
   @GET("v1/feeds/search")
   suspend fun searchFeeds(
     @Header("Authorization") bearer: String,
@@ -1658,6 +1733,40 @@ interface TelefamApiService {
     @Query("page") page: Int,
     @Query("page_size") pageSize: Int,
   ): Response<FeedSearchResponseDto>
+
+  @GET("v1/feeds/search")
+  suspend fun searchFeedsWithModeGroup(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("q") query: String,
+    @Query("shortcut") shortcut: String,
+    @Query("page") page: Int,
+    @Query("page_size") pageSize: Int,
+    @Query("mode_group") modeGroup: String,
+  ): Response<FeedSearchResponseDto>
+
+  @POST("v1/posts/{id}/translate")
+  suspend fun translatePost(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") postId: String,
+    @Body body: PostTranslateRequestDto,
+  ): Response<PostTranslateResponseDto>
+
+  @GET("v1/notifications")
+  suspend fun getNotifications(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("page") page: Int = 1,
+    @Query("page_size") pageSize: Int = 25,
+  ): Response<NotificationsPageResponseDto>
+
+  @POST("v1/notifications/read")
+  suspend fun markNotificationsRead(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body body: MarkNotificationsReadRequestDto,
+  ): Response<MarkNotificationsReadResponseDto>
 
   @POST("v1/feeds/interact")
   suspend fun interactFeed(

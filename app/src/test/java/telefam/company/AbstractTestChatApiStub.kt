@@ -57,11 +57,16 @@ import telefam.company.data.network.LoginApprovalStatusResponseDto
 import telefam.company.data.network.LogoutRequestDto
 import telefam.company.data.network.ManualSyncRequestDto
 import telefam.company.data.network.ManualSyncResponseDto
+import telefam.company.data.network.MarkNotificationsReadRequestDto
+import telefam.company.data.network.MarkNotificationsReadResponseDto
 import telefam.company.data.network.MediaUploadResponseDto
 import telefam.company.data.network.NotificationSettingsDto
+import telefam.company.data.network.NotificationsPageResponseDto
 import telefam.company.data.network.OAuthDto
 import telefam.company.data.network.OpenDirectConversationResponseDto
 import telefam.company.data.network.PendingLoginRequestsResponseDto
+import telefam.company.data.network.PostTranslateRequestDto
+import telefam.company.data.network.PostTranslateResponseDto
 import telefam.company.data.network.PrivacySettingsDto
 import telefam.company.data.network.ProblemReportRequestDto
 import telefam.company.data.network.ProblemReportResponseDto
@@ -244,6 +249,24 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     pageSize: Int,
   ): Response<FeedPageResponseDto> = Response.success(FeedPageResponseDto(success = true))
 
+  override suspend fun getFeedsWithModeGroup(
+    bearer: String,
+    deviceFingerprint: String,
+    tab: String,
+    page: Int,
+    pageSize: Int,
+    modeGroup: String,
+  ): Response<FeedPageResponseDto> {
+    val delegated = getFeeds(bearer, deviceFingerprint, tab, page, pageSize)
+    val body = delegated.body() ?: return delegated
+    val filtered = when (modeGroup.lowercase()) {
+      "home" -> body.items.filter { !it.mode.equals("video", ignoreCase = true) }
+      "reels" -> body.items.filter { it.mode.equals("video", ignoreCase = true) }
+      else -> body.items
+    }
+    return Response.success(body.copy(items = filtered))
+  }
+
   override suspend fun searchFeeds(
     bearer: String,
     deviceFingerprint: String,
@@ -252,6 +275,56 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     page: Int,
     pageSize: Int,
   ): Response<FeedSearchResponseDto> = Response.success(FeedSearchResponseDto(success = true))
+
+  override suspend fun searchFeedsWithModeGroup(
+    bearer: String,
+    deviceFingerprint: String,
+    query: String,
+    shortcut: String,
+    page: Int,
+    pageSize: Int,
+    modeGroup: String,
+  ): Response<FeedSearchResponseDto> {
+    val delegated = searchFeeds(bearer, deviceFingerprint, query, shortcut, page, pageSize)
+    val body = delegated.body() ?: return delegated
+    val filtered = when (modeGroup.lowercase()) {
+      "home" -> body.items.filter { !it.mode.equals("video", ignoreCase = true) }
+      "reels" -> body.items.filter { it.mode.equals("video", ignoreCase = true) }
+      else -> body.items
+    }
+    return Response.success(body.copy(items = filtered))
+  }
+
+  override suspend fun translatePost(
+    bearer: String,
+    deviceFingerprint: String,
+    postId: String,
+    body: PostTranslateRequestDto,
+  ): Response<PostTranslateResponseDto> = Response.success(
+    PostTranslateResponseDto(
+      success = true,
+      postId = postId,
+      targetLang = body.targetLang,
+      sourceLang = "auto",
+      detectedLang = "auto",
+      originalText = "",
+      translatedText = "",
+      cached = false,
+    ),
+  )
+
+  override suspend fun getNotifications(
+    bearer: String,
+    deviceFingerprint: String,
+    page: Int,
+    pageSize: Int,
+  ): Response<NotificationsPageResponseDto> = Response.success(NotificationsPageResponseDto(success = true))
+
+  override suspend fun markNotificationsRead(
+    bearer: String,
+    deviceFingerprint: String,
+    body: MarkNotificationsReadRequestDto,
+  ): Response<MarkNotificationsReadResponseDto> = Response.success(MarkNotificationsReadResponseDto(success = true, unreadCount = 0))
 
   override suspend fun interactFeed(
     bearer: String,

@@ -591,7 +591,11 @@ fun FeedMoreOptionsSheet(
       if (item.isOwner) {
         SheetActionRow(
           icon = Icons.Filled.Edit,
-          label = stringResource(R.string.feed_action_edit_video),
+          label = if (item.mode == telefam.company.core.PostMode.VIDEO) {
+            stringResource(R.string.feed_action_edit_video)
+          } else {
+            stringResource(R.string.feed_action_edit_post)
+          },
           onClick = {
             onEdit()
             onDismiss()
@@ -694,7 +698,11 @@ fun FeedMoreOptionsSheet(
 
         SheetActionRow(
           icon = Icons.Filled.DeleteOutline,
-          label = stringResource(R.string.feed_action_delete_video),
+          label = if (item.mode == telefam.company.core.PostMode.VIDEO) {
+            stringResource(R.string.feed_action_delete_video)
+          } else {
+            stringResource(R.string.feed_action_delete_post)
+          },
           tint = TelefamCrimson,
           onClick = {
             onDelete()
@@ -852,7 +860,7 @@ private fun SheetActionRow(
 }
 
 @Composable
-private fun FeedPrivacySvgIcon(
+fun FeedPrivacySvgIcon(
   privacy: PostPrivacy,
   tint: Color,
   size: Dp = 20.dp,

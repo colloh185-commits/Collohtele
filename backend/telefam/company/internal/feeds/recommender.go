@@ -18,8 +18,15 @@ type AuthorSummary struct {
 	Username    string `json:"username"`
 	FullName    string `json:"full_name"`
 	AvatarURL   string `json:"avatar_url,omitempty"`
+	IsVerified  bool   `json:"is_verified"`
 	IsFollowing bool   `json:"is_following"`
 	FollowsYou  bool   `json:"follows_you"`
+}
+
+type PhotoDimension struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 type FeedVideoRendition struct {
@@ -38,6 +45,7 @@ type FeedItem struct {
 	AuthorFullName      string               `json:"author_full_name"`
 	AuthorAvatarURL     string               `json:"author_avatar_url,omitempty"`
 	IsFollowingAuthor   bool                 `json:"is_following_author"`
+	IsVerifiedAuthor    bool                 `json:"is_verified_author"`
 	IsOwner             bool                 `json:"is_owner"`
 	Privacy             posts.PostPrivacy    `json:"privacy"`
 	Mode                posts.PostMode       `json:"mode"`
@@ -48,6 +56,7 @@ type FeedItem struct {
 	Song                *posts.SongTrack     `json:"song,omitempty"`
 	Hashtags            []string             `json:"hashtags"`
 	PhotoURLs           []string             `json:"photo_urls,omitempty"`
+	PhotoSizes          []PhotoDimension     `json:"photo_sizes,omitempty"`
 	VideoURL            string               `json:"video_url,omitempty"`
 	ThumbnailURL        string               `json:"thumbnail_url,omitempty"`
 	Renditions          []FeedVideoRendition `json:"renditions,omitempty"`
@@ -160,6 +169,7 @@ type Engine struct {
 	ackedOps            map[string]struct{}
 	reports             []ReportRecord
 	userReports         []UserReportRecord
+	photoDimResolver    func(mediaID string) (int, int)
 }
 
 func NewEngine() *Engine {
@@ -180,6 +190,12 @@ func NewEngine() *Engine {
 		affinity:            make(map[string]map[string]float64),
 		ackedOps:            make(map[string]struct{}),
 	}
+}
+
+func (e *Engine) SetPhotoDimensionResolver(fn func(mediaID string) (int, int)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.photoDimResolver = fn
 }
 
 func (e *Engine) RecordInteraction(
@@ -559,9 +575,32 @@ func (e *Engine) BuildOwnerSavedAndRepostedItems(
 	return saved, reposted
 }
 
+func matchesModeGroup(mode posts.PostMode, modeGroup string) bool {
+	switch strings.ToLower(strings.TrimSpace(modeGroup)) {
+	case "home":
+		return mode != posts.ModeVideo
+	case "reels":
+		return mode == posts.ModeVideo
+	default:
+		return true
+	}
+}
+
 func (e *Engine) GetFeed(
 	viewerUserID string,
 	tab string,
+	page int,
+	pageSize int,
+	allPosts []*posts.StoredPost,
+	authorResolver func(userID string) AuthorSummary,
+) FeedPageResponse {
+	return e.GetFeedWithModeGroup(viewerUserID, tab, "", page, pageSize, allPosts, authorResolver)
+}
+
+func (e *Engine) GetFeedWithModeGroup(
+	viewerUserID string,
+	tab string,
+	modeGroup string,
 	page int,
 	pageSize int,
 	allPosts []*posts.StoredPost,
@@ -594,6 +633,9 @@ func (e *Engine) GetFeed(
 	scored := make([]FeedItem, 0, len(allPosts))
 	for _, p := range allPosts {
 		if p == nil {
+			continue
+		}
+		if !matchesModeGroup(p.Mode, modeGroup) {
 			continue
 		}
 		// Private posts only belong in the owner's Locked profile tab, never in For You or Following feeds
@@ -674,6 +716,19 @@ func (e *Engine) Search(
 	allPosts []*posts.StoredPost,
 	authorResolver func(userID string) AuthorSummary,
 ) FeedSearchResponse {
+	return e.SearchWithModeGroup(viewerUserID, rawQuery, rawShortcut, "", page, pageSize, allPosts, authorResolver)
+}
+
+func (e *Engine) SearchWithModeGroup(
+	viewerUserID string,
+	rawQuery string,
+	rawShortcut string,
+	modeGroup string,
+	page int,
+	pageSize int,
+	allPosts []*posts.StoredPost,
+	authorResolver func(userID string) AuthorSummary,
+) FeedSearchResponse {
 	if page < 1 {
 		page = 1
 	}
@@ -701,6 +756,9 @@ func (e *Engine) Search(
 
 	for _, p := range allPosts {
 		if p == nil {
+			continue
+		}
+		if !matchesModeGroup(p.Mode, modeGroup) {
 			continue
 		}
 		if blocked != nil && blocked[p.AuthorUserID] {
@@ -902,8 +960,20 @@ func (e *Engine) buildFeedItemLocked(
 	score float64,
 ) FeedItem {
 	photoURLs := make([]string, 0, len(p.PhotoMediaIDs))
+	var photoSizes []PhotoDimension
 	for _, pid := range p.PhotoMediaIDs {
-		photoURLs = append(photoURLs, "/v1/media/asset/"+pid)
+		assetURL := "/v1/media/asset/" + pid
+		photoURLs = append(photoURLs, assetURL)
+		if e.photoDimResolver != nil {
+			pw, ph := e.photoDimResolver(pid)
+			if pw > 0 && ph > 0 {
+				photoSizes = append(photoSizes, PhotoDimension{
+					URL:    assetURL,
+					Width:  pw,
+					Height: ph,
+				})
+			}
+		}
 	}
 	videoURL := ""
 	if p.VideoMediaID != "" {
@@ -967,6 +1037,7 @@ func (e *Engine) buildFeedItemLocked(
 		AuthorFullName:      author.FullName,
 		AuthorAvatarURL:     author.AvatarURL,
 		IsFollowingAuthor:   author.IsFollowing,
+		IsVerifiedAuthor:    author.IsVerified,
 		IsOwner:             p.AuthorUserID == viewerUserID,
 		Privacy:             posts.NormalizePrivacy(string(p.Privacy)),
 		Mode:                p.Mode,
@@ -977,6 +1048,7 @@ func (e *Engine) buildFeedItemLocked(
 		Song:                p.Song,
 		Hashtags:            p.Hashtags,
 		PhotoURLs:           photoURLs,
+		PhotoSizes:          photoSizes,
 		VideoURL:            videoURL,
 		ThumbnailURL:        thumbURL,
 		Renditions:          rends,

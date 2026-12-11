@@ -41,7 +41,10 @@ import telefam.company.core.TelefamChatPrivacyCatalog
 import telefam.company.core.ContactRelationshipState
 import telefam.company.core.ContentPreferencesState
 import telefam.company.core.FaqEntry
+import coil.Coil
+import coil.request.ImageRequest
 import telefam.company.core.FeedInteractionAction
+import telefam.company.core.FeedModeGroup
 import telefam.company.core.FeedSearchShortcut
 import telefam.company.core.FeedTab
 import telefam.company.core.FeedVideoRendition
@@ -51,6 +54,7 @@ import telefam.company.core.NetworkTier
 import telefam.company.core.NotificationSettingsState
 import telefam.company.core.OfflineSyncStatusSnapshot
 import telefam.company.core.OwnerProfileTab
+import telefam.company.core.PhotoDimension
 import telefam.company.core.SyncPreferencesState
 import telefam.company.core.PostFontOption
 import telefam.company.core.PostMode
@@ -77,10 +81,12 @@ import telefam.company.data.model.CountryCatalog
 import telefam.company.data.model.CountryDialOption
 import telefam.company.data.network.ContactItemDto
 import telefam.company.data.network.FeedItemDto
+import telefam.company.data.network.NotificationItemDto
 import telefam.company.data.network.ProfileBackgroundItemDto
 import telefam.company.data.network.UserProfileResponseDto
 import telefam.company.data.repository.AuthActionResult
 import telefam.company.data.repository.ContactToggleResult
+import telefam.company.data.repository.FeedPageFetchResult
 import telefam.company.data.repository.LoginApprovalPollOutcome
 import telefam.company.data.repository.PostPublishResult
 import telefam.company.data.repository.PostSubmissionInput
@@ -96,6 +102,7 @@ import telefam.company.media.VideoDownloadResult
 import telefam.company.media.VideoPrepareResult
 import telefam.company.ui.theme.ThemeMode
 import java.io.File
+import java.util.Locale
 
 enum class AuthStep {
   EMAIL_INPUT,
@@ -132,6 +139,7 @@ data class LoginApprovedOverlayState(
 )
 
 enum class HomeTab {
+  HOME,
   CHATS,
   CONTACTS,
   POST,
@@ -187,6 +195,7 @@ data class FeedUiItem(
   val authorUsername: String,
   val authorFullName: String,
   val authorAvatarUrl: String?,
+  val isVerifiedAuthor: Boolean = false,
   val isFollowingAuthor: Boolean,
   val isOwner: Boolean,
   val privacy: PostPrivacy = PostPrivacy.PUBLIC,
@@ -198,6 +207,7 @@ data class FeedUiItem(
   val song: PostSongTrack?,
   val hashtags: List<String>,
   val photoUrls: List<String>,
+  val photoSizes: List<PhotoDimension> = emptyList(),
   val primaryStreamUrl: String,
   val rawDownloadUrl: String,
   val thumbnailUrl: String,
@@ -219,6 +229,70 @@ data class FeedUiItem(
   val repostedByUsername: String,
   val recommendationLabel: String,
   val createdAtMs: Long,
+)
+
+data class PostTranslationState(
+  val translatedText: String = "",
+  val targetLang: String = "",
+  val showingOriginal: Boolean = false,
+  val isTranslating: Boolean = false,
+  val errorMessage: String? = null,
+)
+
+data class PhotoGalleryState(
+  val urls: List<String> = emptyList(),
+  val initialIndex: Int = 0,
+)
+
+data class HomeFeedUiState(
+  val activeTab: FeedTab = FeedTab.FOR_YOU,
+  val forYouItems: List<FeedUiItem> = emptyList(),
+  val followingItems: List<FeedUiItem> = emptyList(),
+  val isLoading: Boolean = false,
+  val isLoadingMore: Boolean = false,
+  val followingPage: Int = 1,
+  val forYouPage: Int = 1,
+  val hasMoreFollowing: Boolean = false,
+  val hasMoreForYou: Boolean = false,
+  val networkError: Boolean = false,
+  val expandedPostIds: Set<String> = emptySet(),
+  val translationsByPostId: Map<String, PostTranslationState> = emptyMap(),
+  val photoGallery: PhotoGalleryState? = null,
+  val toastMessage: String? = null,
+) {
+  val activeItems: List<FeedUiItem>
+    get() = if (activeTab == FeedTab.FOLLOWING) followingItems else forYouItems
+
+  val hasMoreActive: Boolean
+    get() = if (activeTab == FeedTab.FOLLOWING) hasMoreFollowing else hasMoreForYou
+}
+
+data class NotificationUiItem(
+  val notificationId: String,
+  val actorUserId: String,
+  val actorUsername: String,
+  val actorFullName: String,
+  val actorAvatarUrl: String?,
+  val actorVerified: Boolean,
+  val kind: String,
+  val title: String,
+  val body: String,
+  val postId: String,
+  val commentId: String,
+  val conversationId: String,
+  val isRead: Boolean,
+  val createdAtMs: Long,
+)
+
+data class NotificationsUiState(
+  val isOpen: Boolean = false,
+  val items: List<NotificationUiItem> = emptyList(),
+  val unreadCount: Int = 0,
+  val isLoading: Boolean = false,
+  val isLoadingMore: Boolean = false,
+  val hasMore: Boolean = false,
+  val currentPage: Int = 1,
+  val networkError: Boolean = false,
 )
 
 data class UserProfileScreenState(
@@ -305,6 +379,7 @@ data class FeedsUiState(
   val streamDeviceFp: String = "",
   val isSearchOpen: Boolean = false,
   val searchQuery: String = "",
+  val searchModeGroup: FeedModeGroup = FeedModeGroup.ALL,
   val activeShortcut: String = "",
   val searchShortcuts: List<FeedSearchShortcut> = emptyList(),
   val searchResults: List<FeedUiItem> = emptyList(),
@@ -382,8 +457,10 @@ data class TelefamUiState(
   val networkTier: NetworkTier = NetworkTier.GOOD,
   val profileForm: ProfileFormState = ProfileFormState(),
   val savedAvatarLocalPath: String? = null,
-  val activeHomeTab: HomeTab = HomeTab.CHATS,
+  val activeHomeTab: HomeTab = HomeTab.HOME,
   val isBottomBarVisible: Boolean = true,
+  val homeFeedState: HomeFeedUiState = HomeFeedUiState(),
+  val notificationsState: NotificationsUiState = NotificationsUiState(),
   val contactsState: ContactsUiState = ContactsUiState(),
   val feedsState: FeedsUiState = FeedsUiState(),
   val postComposer: PostComposerUiState = PostComposerUiState(),
@@ -480,6 +557,8 @@ class TelefamViewModel(
   private var previewPlayer: ExoPlayer? = null
   private var lastInitializedSettingsUid: String = ""
   private val profileMutationEpoch = mutableMapOf<String, Long>()
+  private val preloadedHomePages = mutableMapOf<Pair<FeedTab, Int>, FeedPageFetchResult>()
+  private val preloadingHomePageKeys = mutableSetOf<Pair<FeedTab, Int>>()
 
   val chatController = ChatFeatureController(viewModelScope, repository, _uiState)
   val starsController = StarsFeatureController(viewModelScope, repository, _uiState)
@@ -583,8 +662,11 @@ class TelefamViewModel(
           if (tier != NetworkTier.OFFLINE) {
             launch { refreshAllSettingsFromServer() }
             launch { repository.captureAndSyncDeviceContext(force = true) }
+            launch { refreshHomeFeed() }
+            launch { refreshNotificationsUnreadCount() }
           } else {
             launch { repository.captureAndSyncDeviceContext(force = false) }
+            launch { refreshHomeFeed() }
           }
           startIncomingLoginRequestPoller()
         } else if (!isAuthenticated) {
@@ -592,6 +674,8 @@ class TelefamViewModel(
           incomingLoginPollerJob?.cancel()
           incomingLoginPollerJob = null
           incomingCountdownJob?.cancel()
+          preloadedHomePages.clear()
+          preloadingHomePageKeys.clear()
         }
 
         if (wasOffline && tier != NetworkTier.OFFLINE && isAuthenticated) {
@@ -606,7 +690,9 @@ class TelefamViewModel(
           val latestStatus = runCatching { repository.getOfflineSyncStatus() }.getOrDefault(_uiState.value.syncStatus)
           _uiState.update { it.copy(syncStatus = latestStatus, isWifiConnected = repository.isWifiOrUnmetered()) }
           refreshIncomingLoginRequests()
+          refreshNotificationsUnreadCount()
           when (_uiState.value.activeHomeTab) {
+            HomeTab.HOME -> refreshHomeFeed()
             HomeTab.CONTACTS -> refreshContacts()
             HomeTab.FEEDS -> refreshFeeds()
             HomeTab.PROFILE -> loadOwnProfile()
@@ -712,7 +798,7 @@ class TelefamViewModel(
       }
     }
 
-    // Observe cached For You + Following feeds adaptively with live content-preference & mute/block filtering
+    // Observe cached For You + Following Reels (video-only) adaptively with live content-preference & mute/block filtering
     viewModelScope.launch {
       combine(
         _uiState.map {
@@ -733,28 +819,20 @@ class TelefamViewModel(
         if (!signal.isAuthenticated) {
           Triple(emptyList<FeedUiItem>(), emptyList<FeedUiItem>(), signal.tier)
         } else {
-          fun matchesFilters(item: FeedUiItem): Boolean {
-            if (!item.isOwner && item.authorUserId in signal.restrictedUserIds) return false
-            if (signal.notInterestedTopics.isNotEmpty()) {
-              val itemTags = item.hashtags.map { it.trim().lowercase().removePrefix("#") }
-              val captionLower = item.caption.lowercase()
-              if (itemTags.any { it in signal.notInterestedTopics } ||
-                signal.notInterestedTopics.any { t -> captionLower.contains("#$t") || captionLower.contains(" $t ") }
-              ) {
-                return false
-              }
-            }
-            return true
-          }
-          val forYouUi = forYouEntities.map { mapFeedEntityToUi(it, signal.tier) }.filter(::matchesFilters)
-          val followingUi = followingEntities.map { mapFeedEntityToUi(it, signal.tier) }.filter(::matchesFilters)
+          val forYouUi = forYouEntities
+            .map { mapFeedEntityToUi(it, signal.tier) }
+            .filter { it.mode == PostMode.VIDEO && matchesFeedPreferences(it, signal) }
+          val followingUi = followingEntities
+            .map { mapFeedEntityToUi(it, signal.tier) }
+            .filter { it.mode == PostMode.VIDEO && matchesFeedPreferences(it, signal) }
           Triple(forYouUi, followingUi, signal.tier)
         }
       }.collect { (forYouUi, followingUi, _) ->
         _uiState.update { state ->
+          val combinedUpdated = forYouUi + followingUi + state.homeFeedState.forYouItems + state.homeFeedState.followingItems
           val currentSearchViewer = state.feedsState.searchViewerItems?.mapNotNull { old ->
-            val updated = (forYouUi + followingUi).firstOrNull { it.postId == old.postId }
-            updated ?: old.takeIf { _ -> forYouUi.isEmpty() && followingUi.isEmpty() } ?: updated
+            val updated = combinedUpdated.firstOrNull { it.postId == old.postId }
+            updated ?: old.takeIf { _ -> combinedUpdated.isEmpty() } ?: updated
           }
           state.copy(
             feedsState = state.feedsState.copy(
@@ -766,6 +844,62 @@ class TelefamViewModel(
         }
       }
     }
+
+    // Observe cached Home Feed posts (photos + text + plain posts, excluding reels videos)
+    viewModelScope.launch {
+      combine(
+        _uiState.map {
+          FeedFilterSignal(
+            userId = it.userId,
+            isAuthenticated = it.isAuthenticated,
+            tier = it.effectiveNetworkTierForFeeds,
+            notInterestedTopics = it.settings.contentPreferences.notInterestedTopics
+              .map { t -> t.trim().lowercase().removePrefix("#") }
+              .filter { t -> t.isNotBlank() }
+              .toSet(),
+            restrictedUserIds = (it.mutedAccounts.map { m -> m.userId } + it.blockedAccounts.map { b -> b.userId }).toSet(),
+          )
+        }.distinctUntilChanged(),
+        repository.observeHomeFeedPosts(FeedTab.FOR_YOU),
+        repository.observeHomeFeedPosts(FeedTab.FOLLOWING),
+      ) { signal, homeForYouEntities, homeFollowingEntities ->
+        if (!signal.isAuthenticated) {
+          Triple(emptyList<FeedUiItem>(), emptyList<FeedUiItem>(), signal.tier)
+        } else {
+          val forYouUi = homeForYouEntities
+            .map { mapFeedEntityToUi(it, signal.tier) }
+            .filter { it.mode != PostMode.VIDEO && matchesFeedPreferences(it, signal) }
+          val followingUi = homeFollowingEntities
+            .map { mapFeedEntityToUi(it, signal.tier) }
+            .filter { it.mode != PostMode.VIDEO && matchesFeedPreferences(it, signal) }
+          Triple(forYouUi, followingUi, signal.tier)
+        }
+      }.collect { (forYouUi, followingUi, _) ->
+        _uiState.update { state ->
+          state.copy(
+            homeFeedState = state.homeFeedState.copy(
+              forYouItems = forYouUi,
+              followingItems = followingUi,
+              networkError = if (forYouUi.isNotEmpty() || followingUi.isNotEmpty()) false else state.homeFeedState.networkError,
+            ),
+          )
+        }
+      }
+    }
+  }
+
+  private fun matchesFeedPreferences(item: FeedUiItem, signal: FeedFilterSignal): Boolean {
+    if (!item.isOwner && item.authorUserId in signal.restrictedUserIds) return false
+    if (signal.notInterestedTopics.isNotEmpty()) {
+      val itemTags = item.hashtags.map { it.trim().lowercase().removePrefix("#") }
+      val captionLower = (item.caption + " " + item.textContent).lowercase()
+      if (itemTags.any { it in signal.notInterestedTopics } ||
+        signal.notInterestedTopics.any { t -> captionLower.contains("#$t") || captionLower.contains(" $t ") }
+      ) {
+        return false
+      }
+    }
+    return true
   }
 
   fun cycleThemeMode() {
@@ -1351,6 +1485,10 @@ class TelefamViewModel(
       )
     }
     when (tab) {
+      HomeTab.HOME -> {
+        refreshHomeFeed()
+        refreshNotificationsUnreadCount()
+      }
       HomeTab.CONTACTS -> refreshContacts()
       HomeTab.FEEDS -> {
         viewModelScope.launch {
@@ -1375,7 +1513,370 @@ class TelefamViewModel(
     logClientAction("nav_tab_${tab.name.lowercase()}")
   }
 
-  // Feeds & Reusable Search Viewer handlers
+  // Home Feed, Translation, Gallery Viewer, and Notifications handlers
+  fun selectHomeFeedTab(tab: FeedTab) {
+    _uiState.update { it.copy(homeFeedState = it.homeFeedState.copy(activeTab = tab, networkError = false)) }
+    refreshHomeFeed(tab)
+    logClientAction("home_feed_tab_${tab.apiParam}")
+  }
+
+  fun refreshHomeFeed(tab: FeedTab = _uiState.value.homeFeedState.activeTab) {
+    if (!_uiState.value.isAuthenticated) return
+    preloadedHomePages.keys.filter { it.first == tab }.toList().forEach { preloadedHomePages.remove(it) }
+    viewModelScope.launch {
+      _uiState.update { it.copy(homeFeedState = it.homeFeedState.copy(isLoading = true, networkError = false)) }
+      val res = repository.loadHomeFeedPage(tab = tab, page = 1, pageSize = 15)
+      _uiState.update { cur ->
+        cur.copy(
+          homeFeedState = if (tab == FeedTab.FOLLOWING) {
+            cur.homeFeedState.copy(
+              isLoading = false,
+              followingPage = res.page,
+              hasMoreFollowing = res.hasMore,
+              networkError = res.networkUnreachable && cur.homeFeedState.followingItems.isEmpty(),
+            )
+          } else {
+            cur.homeFeedState.copy(
+              isLoading = false,
+              forYouPage = res.page,
+              hasMoreForYou = res.hasMore,
+              networkError = res.networkUnreachable && cur.homeFeedState.forYouItems.isEmpty(),
+            )
+          },
+        )
+      }
+      prefetchPhotosForEntities(res.items)
+      if (res.hasMore && !res.fromCache) {
+        preloadNextHomePage(tab, res.page + 1)
+      }
+    }
+  }
+
+  fun loadNextHomeFeedPage(tab: FeedTab = _uiState.value.homeFeedState.activeTab) {
+    val hs = _uiState.value.homeFeedState
+    if (!_uiState.value.isAuthenticated || hs.isLoading || hs.isLoadingMore) return
+    val hasMore = if (tab == FeedTab.FOLLOWING) hs.hasMoreFollowing else hs.hasMoreForYou
+    if (!hasMore) return
+    val nextPage = (if (tab == FeedTab.FOLLOWING) hs.followingPage else hs.forYouPage) + 1
+    viewModelScope.launch {
+      _uiState.update { it.copy(homeFeedState = it.homeFeedState.copy(isLoadingMore = true)) }
+      val preloaded = preloadedHomePages.remove(tab to nextPage)
+      val res = preloaded ?: repository.loadHomeFeedPage(tab = tab, page = nextPage, pageSize = 15)
+      _uiState.update { cur ->
+        cur.copy(
+          homeFeedState = if (tab == FeedTab.FOLLOWING) {
+            cur.homeFeedState.copy(
+              isLoadingMore = false,
+              followingPage = res.page,
+              hasMoreFollowing = res.hasMore,
+            )
+          } else {
+            cur.homeFeedState.copy(
+              isLoadingMore = false,
+              forYouPage = res.page,
+              hasMoreForYou = res.hasMore,
+            )
+          },
+        )
+      }
+      prefetchPhotosForEntities(res.items)
+      if (res.hasMore && !res.fromCache) {
+        preloadNextHomePage(tab, res.page + 1)
+      }
+    }
+  }
+
+  private fun preloadNextHomePage(tab: FeedTab, nextPage: Int) {
+    val key = tab to nextPage
+    if (nextPage <= 1 || key in preloadedHomePages || key in preloadingHomePageKeys) return
+    if (_uiState.value.networkTier == NetworkTier.OFFLINE || _uiState.value.settings.contentPreferences.dataSaver) return
+    preloadingHomePageKeys += key
+    viewModelScope.launch {
+      try {
+        val prefetched = repository.loadHomeFeedPage(tab = tab, page = nextPage, pageSize = 15)
+        if (!prefetched.fromCache && !prefetched.networkUnreachable) {
+          preloadedHomePages[key] = prefetched
+          prefetchPhotosForEntities(prefetched.items)
+        }
+      } finally {
+        preloadingHomePageKeys -= key
+      }
+    }
+  }
+
+  private fun prefetchPhotosForEntities(entities: List<CachedFeedPostEntity>) {
+    if (_uiState.value.settings.contentPreferences.dataSaver) return
+    val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
+    val ctx = repository.applicationContext()
+    val loader = runCatching { Coil.imageLoader(ctx) }.getOrNull() ?: return
+    val urls = entities.asSequence()
+      .flatMap { repository.parseStringList(it.photoUrlsJson).asSequence().take(4) }
+      .map { AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it) }
+      .filter { it.startsWith("http", ignoreCase = true) }
+      .take(12)
+      .toList()
+    urls.forEach { url ->
+      runCatching {
+        loader.enqueue(ImageRequest.Builder(ctx).data(url).build())
+      }
+    }
+  }
+
+  fun toggleHomeReadMore(postId: String) {
+    _uiState.update { cur ->
+      val currentSet = cur.homeFeedState.expandedPostIds
+      val nextSet = if (postId in currentSet) currentSet - postId else currentSet + postId
+      cur.copy(homeFeedState = cur.homeFeedState.copy(expandedPostIds = nextSet))
+    }
+  }
+
+  fun translateHomePost(postId: String) {
+    val cleanId = postId.trim()
+    if (cleanId.isBlank()) return
+    val existing = _uiState.value.homeFeedState.translationsByPostId[cleanId]
+    if (existing != null && existing.translatedText.isNotBlank() && !existing.isTranslating) {
+      _uiState.update { cur ->
+        val nextMap = cur.homeFeedState.translationsByPostId.toMutableMap()
+        nextMap[cleanId] = existing.copy(showingOriginal = !existing.showingOriginal, errorMessage = null)
+        cur.copy(homeFeedState = cur.homeFeedState.copy(translationsByPostId = nextMap))
+      }
+      return
+    }
+    if (existing?.isTranslating == true) return
+
+    val targetLang = Locale.getDefault().language.ifBlank { "en" }
+    _uiState.update { cur ->
+      val nextMap = cur.homeFeedState.translationsByPostId.toMutableMap()
+      nextMap[cleanId] = PostTranslationState(targetLang = targetLang, isTranslating = true)
+      cur.copy(homeFeedState = cur.homeFeedState.copy(translationsByPostId = nextMap))
+    }
+
+    viewModelScope.launch {
+      val res = repository.translatePost(cleanId, targetLang)
+      _uiState.update { cur ->
+        val nextMap = cur.homeFeedState.translationsByPostId.toMutableMap()
+        if (res != null && res.translatedText.isNotBlank()) {
+          nextMap[cleanId] = PostTranslationState(
+            translatedText = res.translatedText,
+            targetLang = res.targetLang.ifBlank { targetLang },
+            showingOriginal = false,
+            isTranslating = false,
+            errorMessage = null,
+          )
+        } else {
+          nextMap[cleanId] = PostTranslationState(
+            targetLang = targetLang,
+            isTranslating = false,
+            errorMessage = "Translation unavailable",
+          )
+        }
+        cur.copy(
+          homeFeedState = cur.homeFeedState.copy(
+            translationsByPostId = nextMap,
+            toastMessage = if (res == null) "Unable to translate post right now" else null,
+          ),
+        )
+      }
+    }
+  }
+
+  fun dismissHomeFeedToast() {
+    _uiState.update { it.copy(homeFeedState = it.homeFeedState.copy(toastMessage = null)) }
+  }
+
+  fun openPhotoGallery(urls: List<String>, initialIndex: Int) {
+    val cleanUrls = urls.filter { it.isNotBlank() }
+    if (cleanUrls.isEmpty()) return
+    _uiState.update {
+      it.copy(
+        homeFeedState = it.homeFeedState.copy(
+          photoGallery = PhotoGalleryState(
+            urls = cleanUrls,
+            initialIndex = initialIndex.coerceIn(0, cleanUrls.lastIndex),
+          ),
+        ),
+      )
+    }
+  }
+
+  fun closePhotoGallery() {
+    _uiState.update {
+      it.copy(homeFeedState = it.homeFeedState.copy(photoGallery = null))
+    }
+  }
+
+  fun refreshNotificationsUnreadCount() {
+    if (!_uiState.value.isAuthenticated || _uiState.value.networkTier == NetworkTier.OFFLINE) return
+    viewModelScope.launch {
+      val res = repository.fetchNotifications(page = 1, pageSize = 1)
+      if (!res.networkUnreachable) {
+        _uiState.update {
+          it.copy(notificationsState = it.notificationsState.copy(unreadCount = res.unreadCount))
+        }
+      }
+    }
+  }
+
+  fun openNotifications() {
+    _uiState.update {
+      it.copy(notificationsState = it.notificationsState.copy(isOpen = true, networkError = false))
+    }
+    refreshNotifications()
+  }
+
+  fun dismissNotifications() {
+    _uiState.update {
+      it.copy(notificationsState = it.notificationsState.copy(isOpen = false))
+    }
+  }
+
+  fun refreshNotifications() {
+    if (!_uiState.value.isAuthenticated) return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(notificationsState = it.notificationsState.copy(isLoading = true, networkError = false))
+      }
+      val res = repository.fetchNotifications(page = 1, pageSize = 25)
+      val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
+      val mapped = res.items.map { it.toUiItem(baseUrl) }
+      _uiState.update { cur ->
+        cur.copy(
+          notificationsState = cur.notificationsState.copy(
+            items = if (res.networkUnreachable) cur.notificationsState.items else mapped,
+            unreadCount = if (res.networkUnreachable) cur.notificationsState.unreadCount else res.unreadCount,
+            isLoading = false,
+            isLoadingMore = false,
+            hasMore = if (res.networkUnreachable) cur.notificationsState.hasMore else res.hasMore,
+            currentPage = res.page,
+            networkError = res.networkUnreachable && cur.notificationsState.items.isEmpty(),
+          ),
+        )
+      }
+    }
+  }
+
+  fun loadMoreNotifications() {
+    val ns = _uiState.value.notificationsState
+    if (!_uiState.value.isAuthenticated || ns.isLoading || ns.isLoadingMore || !ns.hasMore) return
+    val nextPage = ns.currentPage + 1
+    viewModelScope.launch {
+      _uiState.update { it.copy(notificationsState = it.notificationsState.copy(isLoadingMore = true)) }
+      val res = repository.fetchNotifications(page = nextPage, pageSize = 25)
+      val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
+      val mapped = res.items.map { it.toUiItem(baseUrl) }
+      _uiState.update { cur ->
+        val existingIds = cur.notificationsState.items.map { it.notificationId }.toSet()
+        val appended = cur.notificationsState.items + mapped.filterNot { it.notificationId in existingIds }
+        cur.copy(
+          notificationsState = cur.notificationsState.copy(
+            items = appended,
+            unreadCount = if (res.networkUnreachable) cur.notificationsState.unreadCount else res.unreadCount,
+            isLoadingMore = false,
+            hasMore = if (res.networkUnreachable) false else res.hasMore,
+            currentPage = if (res.networkUnreachable) cur.notificationsState.currentPage else res.page,
+          ),
+        )
+      }
+    }
+  }
+
+  fun markAllNotificationsRead() {
+    val curState = _uiState.value.notificationsState
+    _uiState.update {
+      it.copy(
+        notificationsState = it.notificationsState.copy(
+          unreadCount = 0,
+          items = it.notificationsState.items.map { n -> n.copy(isRead = true) },
+        ),
+      )
+    }
+    if (curState.items.none { !it.isRead } && curState.unreadCount == 0) return
+    viewModelScope.launch {
+      val updatedCount = repository.markNotificationsRead(markAll = true)
+      if (updatedCount != null) {
+        _uiState.update {
+          it.copy(notificationsState = it.notificationsState.copy(unreadCount = updatedCount))
+        }
+      }
+    }
+  }
+
+  fun onNotificationClicked(item: NotificationUiItem) {
+    if (!item.isRead) {
+      _uiState.update { cur ->
+        val nextUnread = (cur.notificationsState.unreadCount - 1).coerceAtLeast(0)
+        cur.copy(
+          notificationsState = cur.notificationsState.copy(
+            unreadCount = nextUnread,
+            items = cur.notificationsState.items.map {
+              if (it.notificationId == item.notificationId) it.copy(isRead = true) else it
+            },
+          ),
+        )
+      }
+      viewModelScope.launch {
+        val srvUnread = repository.markNotificationsRead(notificationIds = listOf(item.notificationId), markAll = false)
+        if (srvUnread != null) {
+          _uiState.update { it.copy(notificationsState = it.notificationsState.copy(unreadCount = srvUnread)) }
+        }
+      }
+    }
+    dismissNotifications()
+
+    when {
+      item.conversationId.isNotBlank() -> {
+        selectHomeTab(HomeTab.CHATS)
+        chatController.openConversation(conversationId = item.conversationId, peerUserId = item.actorUserId)
+      }
+      item.postId.isNotBlank() -> {
+        val homeMatch = (_uiState.value.homeFeedState.forYouItems + _uiState.value.homeFeedState.followingItems)
+          .firstOrNull { it.postId == item.postId }
+        val reelMatch = (_uiState.value.feedsState.forYouItems + _uiState.value.feedsState.followingItems)
+          .firstOrNull { it.postId == item.postId }
+        val target = homeMatch ?: reelMatch
+        if (target != null) {
+          if (target.mode == PostMode.VIDEO) {
+            selectHomeTab(HomeTab.FEEDS)
+          } else {
+            selectHomeTab(HomeTab.HOME)
+          }
+          if (item.commentId.isNotBlank() || item.kind.contains("comment", ignoreCase = true) || item.kind.contains("reply", ignoreCase = true) || item.kind.contains("star", ignoreCase = true)) {
+            commentsController.openForPost(target)
+          }
+        } else if (item.actorUserId.isNotBlank()) {
+          openUserProfile(item.actorUserId)
+        } else {
+          selectHomeTab(HomeTab.HOME)
+        }
+      }
+      item.actorUserId.isNotBlank() -> openUserProfile(item.actorUserId)
+      else -> selectHomeTab(HomeTab.HOME)
+    }
+  }
+
+  private fun NotificationItemDto.toUiItem(baseUrl: String): NotificationUiItem {
+    val resolvedAvatar = actorAvatarUrl.trim().takeIf { it.isNotBlank() }?.let {
+      AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
+    }
+    return NotificationUiItem(
+      notificationId = notificationId,
+      actorUserId = actorUserId,
+      actorUsername = actorUsername,
+      actorFullName = actorFullName.ifBlank { actorUsername },
+      actorAvatarUrl = resolvedAvatar,
+      actorVerified = actorVerified,
+      kind = kind,
+      title = title,
+      body = body,
+      postId = postId,
+      commentId = commentId,
+      conversationId = conversationId,
+      isRead = isRead,
+      createdAtMs = createdAtMs,
+    )
+  }
+
+  // Feeds (Reels) & Reusable Search Viewer handlers
   fun selectFeedTab(tab: FeedTab) {
     _uiState.update {
       it.copy(feedsState = it.feedsState.copy(activeTab = tab))
@@ -1388,7 +1889,7 @@ class TelefamViewModel(
     if (!_uiState.value.isAuthenticated) return
     viewModelScope.launch {
       _uiState.update { it.copy(feedsState = it.feedsState.copy(isLoading = true)) }
-      val res = repository.loadFeedPage(tab = tab, page = 1, pageSize = 15)
+      val res = repository.loadReelsFeedPage(tab = tab, page = 1, pageSize = 15)
       _uiState.update { cur ->
         cur.copy(
           feedsState = if (tab == FeedTab.FOLLOWING) {
@@ -1417,7 +1918,7 @@ class TelefamViewModel(
     val nextPage = (if (tab == FeedTab.FOLLOWING) fs.followingPage else fs.forYouPage) + 1
     viewModelScope.launch {
       _uiState.update { it.copy(feedsState = it.feedsState.copy(isLoadingMore = true)) }
-      val res = repository.loadFeedPage(tab = tab, page = nextPage, pageSize = 15)
+      val res = repository.loadReelsFeedPage(tab = tab, page = nextPage, pageSize = 15)
       _uiState.update { cur ->
         cur.copy(
           feedsState = if (tab == FeedTab.FOLLOWING) {
@@ -1450,7 +1951,9 @@ class TelefamViewModel(
   }
 
   fun onDoubleTapFeedLike(postId: String) {
-    val item = (_uiState.value.feedsState.activeItems + _uiState.value.feedsState.searchResults)
+    val item = (_uiState.value.feedsState.activeItems +
+      _uiState.value.homeFeedState.activeItems +
+      _uiState.value.feedsState.searchResults)
       .firstOrNull { it.postId == postId }
     if (item != null && !item.isLiked) {
       onToggleFeedLike(postId, currentlyLiked = false)
@@ -1645,19 +2148,23 @@ class TelefamViewModel(
     }
   }
 
-  fun openFeedSearch(initialQuery: String = "") {
+  fun openFeedSearch(
+    initialQuery: String = "",
+    modeGroup: FeedModeGroup = FeedModeGroup.ALL,
+  ) {
     val cleanInit = TelefamProfileSanitizer.sanitizePlainText(initialQuery, 80, singleLine = true)
     _uiState.update {
       it.copy(
         feedsState = it.feedsState.copy(
           isSearchOpen = true,
           searchQuery = cleanInit,
+          searchModeGroup = modeGroup,
           searchViewerItems = null,
         ),
       )
     }
-    triggerFeedSearch(cleanInit, _uiState.value.feedsState.activeShortcut)
-    logClientAction("feed_search_opened")
+    triggerFeedSearch(cleanInit, _uiState.value.feedsState.activeShortcut, modeGroup)
+    logClientAction("feed_search_opened_${modeGroup.apiParam}")
   }
 
   fun closeFeedSearch() {
@@ -1680,7 +2187,7 @@ class TelefamViewModel(
     feedSearchJob?.cancel()
     feedSearchJob = viewModelScope.launch {
       delay(260L)
-      triggerFeedSearch(clean, _uiState.value.feedsState.activeShortcut)
+      triggerFeedSearch(clean, _uiState.value.feedsState.activeShortcut, _uiState.value.feedsState.searchModeGroup)
     }
   }
 
@@ -1689,7 +2196,11 @@ class TelefamViewModel(
     _uiState.update {
       it.copy(feedsState = it.feedsState.copy(activeShortcut = next))
     }
-    triggerFeedSearch(_uiState.value.feedsState.searchQuery, next)
+    triggerFeedSearch(
+      _uiState.value.feedsState.searchQuery,
+      next,
+      _uiState.value.feedsState.searchModeGroup,
+    )
   }
 
   fun openSearchResultViewer(index: Int) {
@@ -1780,11 +2291,21 @@ class TelefamViewModel(
     logClientAction("post_edit_opened_${item.postId}")
   }
 
-  private fun triggerFeedSearch(query: String, shortcut: String) {
+  private fun triggerFeedSearch(
+    query: String,
+    shortcut: String,
+    modeGroup: FeedModeGroup = _uiState.value.feedsState.searchModeGroup,
+  ) {
     viewModelScope.launch {
       _uiState.update { it.copy(feedsState = it.feedsState.copy(isSearching = true)) }
       val tier = _uiState.value.networkTier
-      val res = repository.searchFeeds(query = query, shortcut = shortcut, page = 1, pageSize = 24)
+      val res = repository.searchFeedsWithModeGroup(
+        query = query,
+        shortcut = shortcut,
+        modeGroup = modeGroup,
+        page = 1,
+        pageSize = 24,
+      )
       val uiResults = res.items.map { mapFeedEntityToUi(it, tier) }
       _uiState.update { cur ->
         cur.copy(
@@ -1804,6 +2325,10 @@ class TelefamViewModel(
         feedsState = s.feedsState.copy(
           searchResults = s.feedsState.searchResults.map { if (it.postId == postId) transform(it) else it },
           searchViewerItems = s.feedsState.searchViewerItems?.map { if (it.postId == postId) transform(it) else it },
+        ),
+        homeFeedState = s.homeFeedState.copy(
+          forYouItems = s.homeFeedState.forYouItems.map { if (it.postId == postId) transform(it) else it },
+          followingItems = s.homeFeedState.followingItems.map { if (it.postId == postId) transform(it) else it },
         ),
         profileViewerItems = s.profileViewerItems?.map { if (it.postId == postId) transform(it) else it },
         profileBackStack = s.profileBackStack.map { p ->
@@ -1827,11 +2352,16 @@ class TelefamViewModel(
   }
 
   private fun removeFromSearchLists(postId: String) {
+    preloadedHomePages.clear()
     _uiState.update { s ->
       s.copy(
         feedsState = s.feedsState.copy(
           searchResults = s.feedsState.searchResults.filterNot { it.postId == postId },
           searchViewerItems = s.feedsState.searchViewerItems?.filterNot { it.postId == postId },
+        ),
+        homeFeedState = s.homeFeedState.copy(
+          forYouItems = s.homeFeedState.forYouItems.filterNot { it.postId == postId },
+          followingItems = s.homeFeedState.followingItems.filterNot { it.postId == postId },
         ),
       )
     }
@@ -1852,6 +2382,8 @@ class TelefamViewModel(
     } else {
       streamUrl
     }
+    val photoSizes = repository.parsePhotoSizes(entity.photoSizesJson)
+      .map { it.copy(url = AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it.url)) }
     return FeedUiItem(
       postId = entity.postId,
       authorUserId = entity.authorUserId,
@@ -1860,6 +2392,7 @@ class TelefamViewModel(
       authorAvatarUrl = entity.authorAvatarUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
         AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
       },
+      isVerifiedAuthor = entity.isVerifiedAuthor,
       isFollowingAuthor = entity.isFollowingAuthor,
       isOwner = entity.isOwner,
       privacy = PostPrivacy.fromApi(entity.privacy),
@@ -1872,6 +2405,7 @@ class TelefamViewModel(
       hashtags = repository.parseStringList(entity.hashtagsJson),
       photoUrls = repository.parseStringList(entity.photoUrlsJson)
         .map { AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it) },
+      photoSizes = photoSizes,
       primaryStreamUrl = streamUrl,
       rawDownloadUrl = rawDownload,
       thumbnailUrl = AdaptiveStreamSelector.resolveMediaUrl(baseUrl, entity.thumbnailUrl),
@@ -2077,7 +2611,8 @@ class TelefamViewModel(
   }
 
   fun onPostTextChanged(value: String) {
-    val limited = value.take(TelefamPostRules.MAX_TEXT_POST_CHARS)
+    val limit = TelefamPostRules.maxCharsForTheme(_uiState.value.postComposer.selectedThemeId)
+    val limited = value.take(limit)
     _uiState.update {
       it.copy(postComposer = it.postComposer.copy(textContent = limited, errorMessage = null))
     }
@@ -2091,8 +2626,15 @@ class TelefamViewModel(
   }
 
   fun onPostThemeSelected(themeId: String) {
+    val limit = TelefamPostRules.maxCharsForTheme(themeId)
     _uiState.update {
-      it.copy(postComposer = it.postComposer.copy(selectedThemeId = themeId))
+      it.copy(
+        postComposer = it.postComposer.copy(
+          selectedThemeId = themeId,
+          textContent = it.postComposer.textContent.take(limit),
+          errorMessage = null,
+        ),
+      )
     }
   }
 
@@ -2504,7 +3046,7 @@ class TelefamViewModel(
                 feedsState = s.feedsState.copy(toastMessage = "Updated"),
               )
             }
-            refreshFeeds()
+            if (post.mode == PostMode.VIDEO) refreshFeeds() else refreshHomeFeed()
           }
           is PostPublishResult.Rejected -> {
             _uiState.update { s ->
@@ -2578,6 +3120,7 @@ class TelefamViewModel(
               comingSoonMessage = "Uploaded",
             )
           }
+          if (post.mode == PostMode.VIDEO) refreshFeeds() else refreshHomeFeed()
         }
 
         is PostPublishResult.QueuedOffline -> {
@@ -2776,7 +3319,9 @@ class TelefamViewModel(
 
     // Seed initial preview immediately from contacts or feed items while loading fresh server/cached data
     val contactSeed = _uiState.value.contactsState.items.firstOrNull { it.userId == cleanId }
-    val feedSeed = (_uiState.value.feedsState.activeItems + _uiState.value.feedsState.searchResults)
+    val feedSeed = (_uiState.value.feedsState.activeItems +
+      _uiState.value.homeFeedState.activeItems +
+      _uiState.value.feedsState.searchResults)
       .firstOrNull { it.authorUserId == cleanId }
     val seedProfile = UserProfileScreenState(
       userId = cleanId,
@@ -3848,8 +4393,10 @@ class TelefamViewModel(
     if (result.profileCompleted) {
       viewModelScope.launch {
         loadOwnProfile()
+        refreshHomeFeed()
         refreshFeeds()
         refreshContacts()
+        refreshNotificationsUnreadCount()
         refreshAllSettingsFromServer()
         repository.captureAndSyncDeviceContext(force = true)
       }

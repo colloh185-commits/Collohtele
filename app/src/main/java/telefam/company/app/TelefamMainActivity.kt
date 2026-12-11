@@ -34,9 +34,11 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.DisposableEffect
 import telefam.company.core.ChatPrivacyRoute
+import telefam.company.core.FeedModeGroup
 import telefam.company.ui.components.EditBackgroundsBottomSheet
 import telefam.company.ui.components.EditProfileModalSheet
 import telefam.company.ui.components.TelefamAnimatedSplashOverlay
@@ -50,7 +52,9 @@ import telefam.company.ui.screens.TelefamCallOverlayScreen
 import telefam.company.ui.screens.TelefamChatPrivacyHostScreen
 import telefam.company.ui.screens.TelefamCommentsOverlaySheet
 import telefam.company.ui.screens.TelefamHomeScreen
+import telefam.company.ui.screens.TelefamNotificationsSheet
 import telefam.company.ui.screens.TelefamOneOnOneChatScreen
+import telefam.company.ui.screens.TelefamPhotoGalleryViewer
 import telefam.company.ui.screens.TelefamPostScreen
 import telefam.company.ui.screens.TelefamProfileMenuScreen
 import telefam.company.ui.screens.TelefamProfileSetupScreen
@@ -112,6 +116,8 @@ class TelefamMainActivity : ComponentActivity() {
         route,
         uiState.authStep,
         uiState.activeHomeTab,
+        uiState.homeFeedState.photoGallery != null,
+        uiState.notificationsState.isOpen,
         uiState.feedsState.isSearchOpen,
         uiState.feedsState.searchViewerItems != null,
         uiState.activeUserProfile != null,
@@ -131,6 +137,7 @@ class TelefamMainActivity : ComponentActivity() {
         val statusBarIsDark = when {
           isApprovalOverlayVisible || isWaitScreenVisible -> true
           uiState.postComposer.isOpen -> true
+          route == AppRootRoute.HOME && uiState.homeFeedState.photoGallery != null -> true
           route == AppRootRoute.HOME && uiState.starsState.currentRoute != null -> {
             if (uiState.starsState.currentRoute == StarScreenRoute.STARS_HUB) useDarkBars else true
           }
@@ -151,6 +158,8 @@ class TelefamMainActivity : ComponentActivity() {
           route == AppRootRoute.HOME && uiState.feedsState.isSearchOpen -> {
             if (uiState.feedsState.searchViewerItems != null) true else useDarkBars
           }
+          route == AppRootRoute.HOME && uiState.notificationsState.isOpen -> useDarkBars
+          route == AppRootRoute.HOME && uiState.activeHomeTab == HomeTab.HOME -> useDarkBars
           route == AppRootRoute.HOME && uiState.activeHomeTab == HomeTab.FEEDS -> true
           route == AppRootRoute.HOME && uiState.activeHomeTab == HomeTab.PROFILE -> true
           route == AppRootRoute.AUTH -> useDarkBars
@@ -158,7 +167,8 @@ class TelefamMainActivity : ComponentActivity() {
         }
         val navBarIsDark = useDarkBars || isApprovalOverlayVisible || isWaitScreenVisible || (
           route == AppRootRoute.HOME && (
-            uiState.profileViewerItems != null ||
+            uiState.homeFeedState.photoGallery != null ||
+              uiState.profileViewerItems != null ||
               (uiState.activeHomeTab == HomeTab.FEEDS && !uiState.feedsState.isSearchOpen && uiState.activeUserProfile == null)
           )
         )
@@ -313,6 +323,17 @@ class TelefamMainActivity : ComponentActivity() {
               }
 
               AppRootRoute.HOME -> {
+                BackHandler(
+                  enabled = uiState.activeHomeTab == HomeTab.CONTACTS &&
+                    !uiState.feedsState.isSearchOpen &&
+                    uiState.activeUserProfile == null &&
+                    !uiState.postComposer.isOpen &&
+                    uiState.activeSettingsDestination == null &&
+                    !uiState.notificationsState.isOpen &&
+                    uiState.homeFeedState.photoGallery == null,
+                ) {
+                  viewModel.selectHomeTab(HomeTab.HOME)
+                }
                 TelefamHomeScreen(
                   uiState = uiState,
                   onSelectTab = viewModel::selectHomeTab,
@@ -326,7 +347,7 @@ class TelefamMainActivity : ComponentActivity() {
                   onContactsScrollVisibilityChanged = viewModel::onContactsScrollVisibilityChanged,
                   onDismissContactsToast = viewModel::dismissContactsToast,
                   onSelectFeedTab = viewModel::selectFeedTab,
-                  onOpenFeedSearch = { viewModel.openFeedSearch("") },
+                  onOpenFeedSearch = { viewModel.openFeedSearch("", FeedModeGroup.REELS) },
                   onLoadNextFeedPage = { viewModel.loadNextFeedPage() },
                   onRefreshFeeds = { viewModel.refreshFeeds() },
                   onToggleFeedAuthorFollow = viewModel::onToggleFeedAuthorFollow,
@@ -381,6 +402,15 @@ class TelefamMainActivity : ComponentActivity() {
                   onBatchChatAction = viewModel.chatController::performBatchConversationAction,
                   onUndoChatBatch = viewModel.chatController::undoLastBatchAction,
                   onDismissChatBatchUndo = viewModel.chatController::dismissUndoBatch,
+                  onSelectHomeFeedTab = viewModel::selectHomeFeedTab,
+                  onRefreshHomeFeed = { viewModel.refreshHomeFeed() },
+                  onLoadNextHomeFeedPage = { viewModel.loadNextHomeFeedPage() },
+                  onToggleHomeReadMore = viewModel::toggleHomeReadMore,
+                  onTranslateHomePost = viewModel::translateHomePost,
+                  onOpenPhotoGallery = viewModel::openPhotoGallery,
+                  onDismissHomeFeedToast = viewModel::dismissHomeFeedToast,
+                  onOpenNotifications = viewModel::openNotifications,
+                  onOpenHomePostSearch = { viewModel.openFeedSearch("", FeedModeGroup.HOME) },
                   embeddedSplitChatContent = {
                     val splitConv = uiState.chatState.activeConversation
                     if (splitConv != null) {
@@ -558,6 +588,21 @@ class TelefamMainActivity : ComponentActivity() {
               captionsEnabled = uiState.settings.contentPreferences.captionsEnabled,
               reducedMotion = uiState.settings.contentPreferences.reducedMotion,
               onShowToast = viewModel::showFeedToast,
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.notificationsState.isOpen,
+            enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+          ) {
+            TelefamNotificationsSheet(
+              state = uiState.notificationsState,
+              onBack = viewModel::dismissNotifications,
+              onRefresh = viewModel::refreshNotifications,
+              onLoadMore = viewModel::loadMoreNotifications,
+              onMarkAllRead = viewModel::markAllNotificationsRead,
+              onClickNotification = viewModel::onNotificationClicked,
             )
           }
 
@@ -787,6 +832,20 @@ class TelefamMainActivity : ComponentActivity() {
               controller = viewModel.commentsController,
               onOpenAuthorProfile = { uid -> viewModel.openUserProfile(uid) },
             )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.homeFeedState.photoGallery != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+          ) {
+            val gallery = uiState.homeFeedState.photoGallery
+            if (gallery != null) {
+              TelefamPhotoGalleryViewer(
+                gallery = gallery,
+                onClose = viewModel::closePhotoGallery,
+              )
+            }
           }
 
           AnimatedVisibility(

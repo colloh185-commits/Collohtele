@@ -70,6 +70,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.telefam.company.app.R
 import telefam.company.core.AdaptiveStreamSelector
+import telefam.company.core.FeedModeGroup
 import telefam.company.core.NetworkTier
 import telefam.company.core.PostMode
 import telefam.company.core.PostPrivacy
@@ -233,7 +234,11 @@ fun TelefamSearchScreen(
               Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (feedsState.searchQuery.isEmpty()) {
                   Text(
-                    text = stringResource(R.string.feed_search_hint),
+                    text = if (feedsState.searchModeGroup == FeedModeGroup.HOME) {
+                      stringResource(R.string.home_feed_search_hint)
+                    } else {
+                      stringResource(R.string.feed_search_hint)
+                    },
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -491,16 +496,37 @@ private fun SearchMutedAutoplayCard(
         }
 
         PostMode.TEXT -> {
-          val theme = TelefamPostRules.findTheme(item.themeId)
-          val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
-          PostThemeCanvasBox(theme = theme, modifier = Modifier.fillMaxSize()) {
-            Text(
-              text = item.textContent,
-              style = postCardTextStyle(item.fontOption, ink).copy(fontSize = 15.sp, lineHeight = 20.sp),
-              maxLines = 5,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.align(Alignment.Center).padding(12.dp),
-            )
+          if (TelefamPostRules.isPlainTheme(item.themeId)) {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = item.textContent,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                  fontSize = 14.sp,
+                  lineHeight = 20.sp,
+                  color = MaterialTheme.colorScheme.onSurface,
+                ),
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+          } else {
+            val theme = TelefamPostRules.findTheme(item.themeId)
+            val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
+            PostThemeCanvasBox(theme = theme, modifier = Modifier.fillMaxSize()) {
+              Text(
+                text = item.textContent,
+                style = postCardTextStyle(item.fontOption, ink).copy(fontSize = 15.sp, lineHeight = 20.sp),
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).padding(12.dp),
+              )
+            }
           }
         }
       }

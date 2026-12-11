@@ -156,6 +156,16 @@ func (h *Handler) handleSendStars(w http.ResponseWriter, r *http.Request) {
 		writeStarsErr(w, err)
 		return
 	}
+	h.emitUserNotification(
+		req.RecipientUserID,
+		claims.UserID,
+		"star",
+		"Stars received",
+		"sent you Stars",
+		req.CommentID,
+		req.CommentID,
+		req.ConversationID,
+	)
 	writeJSON(w, http.StatusOK, resp)
 }
 

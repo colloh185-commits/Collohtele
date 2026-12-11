@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -99,6 +100,7 @@ fun ContactsTopHeader(
   onSearchChanged: (String) -> Unit,
   onFilterSelected: (ContactFilterTab) -> Unit,
   onToggleTheme: () -> Unit,
+  onBackClick: (() -> Unit)? = null,
 ) {
   val isDark = LocalTelefamDarkTheme.current
   val focusManager = LocalFocusManager.current
@@ -118,9 +120,21 @@ fun ContactsTopHeader(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp),
+        .padding(start = if (onBackClick != null) 4.dp else 14.dp, end = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      if (onBackClick != null) {
+        IconButton(
+          onClick = onBackClick,
+          modifier = Modifier.testTag("contacts_back_button"),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = stringResource(R.string.cd_back),
+            tint = TelefamPureWhite,
+          )
+        }
+      }
       Surface(
         modifier = Modifier
           .weight(1f)

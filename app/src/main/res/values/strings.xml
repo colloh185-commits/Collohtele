@@ -57,10 +57,11 @@
     <string name="home_start_conversation">Start a conversation</string>
     <string name="home_start_conversation_desc">Tap the button below to chat with your friends, family or groups</string>
     <string name="home_start_chat">Start chat</string>
+    <string name="nav_home">Home</string>
     <string name="nav_chats">Chats</string>
     <string name="nav_contacts">Contacts</string>
     <string name="nav_post">Post</string>
-    <string name="nav_feeds">Feeds</string>
+    <string name="nav_feeds">Reels</string>
     <string name="nav_profile">Profile</string>
     <string name="coming_soon_title">Coming soon</string>
     <string name="coming_soon_subtitle">This feature is on the way in an upcoming Telefam update.</string>
@@ -155,6 +156,8 @@
     <string name="feed_action_block">Block</string>
     <string name="feed_action_edit_video">Edit video</string>
     <string name="feed_action_delete_video">Delete video</string>
+    <string name="feed_action_edit_post">Edit post</string>
+    <string name="feed_action_delete_post">Delete post</string>
     <string name="feed_downloaded_toast">Saved to Downloads</string>
     <string name="feed_download_failed">Download unavailable</string>
     <string name="feed_reported_toast">Report submitted</string>
@@ -168,10 +171,23 @@
     <string name="cd_feed_comment">Comments</string>
     <string name="cd_feed_share">Share</string>
     <string name="cd_feed_favourite">Save to favourites</string>
-    <string name="cd_feed_more">More video options</string>
+    <string name="cd_feed_more">More options</string>
     <string name="cd_feed_audio">Audio</string>
     <string name="feed_read_more">Read more</string>
     <string name="feed_read_less">Read less</string>
+    <string name="feed_translate">Translate</string>
+    <string name="feed_see_original">See original</string>
+    <string name="feed_translating">Translating...</string>
+    <string name="home_feed_empty_title">No posts yet</string>
+    <string name="home_feed_empty_subtitle">Follow people or share a post.</string>
+    <string name="home_feed_search_hint">Search posts, hashtags, people...</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_mark_all_read">Mark all read</string>
+    <string name="notifications_empty">No notifications yet</string>
+    <string name="post_plain_label">Aa</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_photo_gallery_close">Close photo viewer</string>
+    <string name="cd_verified_badge">Verified</string>
 
     <!-- User Profile Screen -->
     <string name="profile_stat_following">Following</string>

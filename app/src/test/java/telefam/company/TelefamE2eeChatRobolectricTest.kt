@@ -103,6 +103,7 @@ class TelefamE2eeChatRobolectricTest {
     )
     networkMonitor = NetworkQualityMonitor(context)
     fakeApi = FakeChatFlowApiService()
+    setNetworkOnline(true)
     repository = TelefamRepository(
       appContext = context,
       dao = db.telefamDao(),
@@ -619,6 +620,7 @@ class TelefamE2eeChatRobolectricTest {
     val shadowCm = shadowOf(cm)
     val activeInfo: android.net.NetworkInfo? = cm.activeNetworkInfo
     if (!online) {
+      if (::fakeApi.isInitialized) fakeApi.isOffline = true
       shadowCm.setDefaultNetworkActive(false)
       val emptyCaps = ShadowNetworkCapabilities.newInstance()
       shadowCm.setNetworkCapabilities(cm.activeNetwork, emptyCaps)
@@ -626,6 +628,7 @@ class TelefamE2eeChatRobolectricTest {
         shadowOf(activeInfo).setConnectionStatus(android.net.NetworkInfo.State.DISCONNECTED)
       }
     } else {
+      if (::fakeApi.isInitialized) fakeApi.isOffline = false
       val caps = ShadowNetworkCapabilities.newInstance()
       shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
       shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
@@ -640,6 +643,7 @@ class TelefamE2eeChatRobolectricTest {
 }
 
 private class FakeChatFlowApiService : AbstractTestChatApiStub() {
+  var isOffline = false
   var peerBundle: telefam.company.chat.SignalPublicBundleSnapshot? = null
   val conversations = linkedMapOf<String, ChatConversationDto>()
   val sentMessages = mutableListOf<SendChatMessageRequestDto>()
@@ -653,6 +657,7 @@ private class FakeChatFlowApiService : AbstractTestChatApiStub() {
     deviceFingerprint: String,
     userId: String,
   ): Response<E2eeKeyBundleResponseDto> {
+    if (isOffline) throw java.io.IOException("Offline")
     val b = peerBundle
     return if (b != null) {
       Response.success(
@@ -689,6 +694,7 @@ private class FakeChatFlowApiService : AbstractTestChatApiStub() {
     deviceFingerprint: String,
     userId: String,
   ): Response<OpenDirectConversationResponseDto> {
+    if (isOffline) throw java.io.IOException("Offline")
     val conv = conversations.values.firstOrNull { it.peerUserId == userId }
       ?: ChatConversationDto(conversationId = "conv_$userId", peerUserId = userId, peerFullName = userId)
     conversations[conv.conversationId] = conv
@@ -701,6 +707,7 @@ private class FakeChatFlowApiService : AbstractTestChatApiStub() {
     conversationId: String,
     body: SendChatMessageRequestDto,
   ): Response<ChatMessageSingleResponseDto> {
+    if (isOffline) throw java.io.IOException("Offline")
     sentMessages.add(body)
     return Response.success(
       ChatMessageSingleResponseDto(

@@ -780,9 +780,9 @@ private struct HomePostCardView: View {
                             fallbackInitials: "",
                             contentMode: .fill
                         )
-                        if idx == 3 {
+                        if idx == 3 && count > 4 {
                             Color.black.opacity(0.56)
-                            Text("+\(count - 3)")
+                            Text("+\(count - 4)")
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundColor(.white)
                         }

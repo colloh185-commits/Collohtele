@@ -235,6 +235,8 @@ data class CachedFeedPostEntity(
   val isHiddenByUser: Boolean,
   val viewsCount: Long = 0L,
   val privacy: String = "public",
+  val isVerifiedAuthor: Boolean = false,
+  val photoSizesJson: String = "[]",
   val createdAtMs: Long,
   val cachedAtMs: Long,
 )

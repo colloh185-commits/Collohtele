@@ -32,6 +32,7 @@ import telefam.company.core.ContentPreferencesState
 import telefam.company.core.DiscoverabilityOption
 import telefam.company.core.FaqEntry
 import telefam.company.core.FeedInteractionAction
+import telefam.company.core.FeedModeGroup
 import telefam.company.core.FeedSearchShortcut
 import telefam.company.core.FeedTab
 import telefam.company.core.FeedVideoRendition
@@ -40,6 +41,7 @@ import telefam.company.core.LegalDocumentItem
 import telefam.company.core.NetworkTier
 import telefam.company.core.NotificationSettingsState
 import telefam.company.core.OfflineSyncStatusSnapshot
+import telefam.company.core.PhotoDimension
 import telefam.company.core.PostMode
 import telefam.company.core.PostPrivacy
 import telefam.company.core.PostSongTrack
@@ -98,10 +100,15 @@ import telefam.company.data.network.FeedItemDto
 import telefam.company.data.network.FeedVideoRenditionDto
 import telefam.company.data.network.LogoutRequestDto
 import telefam.company.data.network.ManualSyncRequestDto
+import telefam.company.data.network.MarkNotificationsReadRequestDto
 import telefam.company.data.network.NetworkQualityMonitor
+import telefam.company.data.network.NotificationItemDto
 import telefam.company.data.network.NotificationSettingsDto
 import telefam.company.data.network.OAuthDto
 import telefam.company.data.network.PendingLoginRequestItemDto
+import telefam.company.data.network.PhotoDimensionDto
+import telefam.company.data.network.PostTranslateRequestDto
+import telefam.company.data.network.PostTranslateResponseDto
 import telefam.company.data.network.PrivacySettingsDto
 import telefam.company.data.network.ProblemReportRequestDto
 import telefam.company.data.network.ProfileBackgroundItemDto
@@ -251,6 +258,15 @@ data class FeedPageFetchResult(
   val hasMore: Boolean,
   val fromCache: Boolean,
   val items: List<CachedFeedPostEntity>,
+  val networkUnreachable: Boolean = false,
+)
+
+data class NotificationsPageResult(
+  val items: List<NotificationItemDto>,
+  val page: Int,
+  val hasMore: Boolean,
+  val unreadCount: Int,
+  val networkUnreachable: Boolean = false,
 )
 
 data class FeedSearchFetchResult(
@@ -279,6 +295,9 @@ class TelefamRepository(
   )
   private val renditionsListAdapter = moshi.adapter<List<FeedVideoRenditionDto>>(
     Types.newParameterizedType(List::class.java, FeedVideoRenditionDto::class.java),
+  )
+  private val photoSizesListAdapter = moshi.adapter<List<PhotoDimensionDto>>(
+    Types.newParameterizedType(List::class.java, PhotoDimensionDto::class.java),
   )
   private val feedItemListAdapter = moshi.adapter<List<FeedItemDto>>(
     Types.newParameterizedType(List::class.java, FeedItemDto::class.java),
@@ -328,6 +347,9 @@ class TelefamRepository(
 
   fun observeFeedPosts(tab: FeedTab): Flow<List<CachedFeedPostEntity>> =
     dao.observeFeedPosts(tab.apiParam)
+
+  fun observeHomeFeedPosts(tab: FeedTab): Flow<List<CachedFeedPostEntity>> =
+    dao.observeHomeFeedPosts("home_${tab.apiParam}")
 
   fun observeAllVisibleFeedPosts(): Flow<List<CachedFeedPostEntity>> =
     dao.observeAllVisibleFeedPosts()
@@ -1828,7 +1850,8 @@ class TelefamRepository(
     input: PostSubmissionInput,
     onProgress: (Int) -> Unit = {},
   ): PostPublishResult {
-    val cleanText = TelefamProfileSanitizer.sanitizePlainText(input.textContent, TelefamPostRules.MAX_TEXT_POST_CHARS, singleLine = false)
+    val textLimit = TelefamPostRules.maxCharsForTheme(input.themeId)
+    val cleanText = TelefamProfileSanitizer.sanitizePlainText(input.textContent, textLimit, singleLine = false)
     val cleanCaption = TelefamProfileSanitizer.sanitizePlainText(input.caption, TelefamPostRules.MAX_CAPTION_CHARS, singleLine = false)
     val cleanHashtags = input.hashtags.mapNotNull { TelefamPostRules.sanitizeHashtag(it).ifBlank { null } }
       .distinct().take(TelefamPostRules.MAX_HASHTAGS)
@@ -2064,6 +2087,7 @@ class TelefamRepository(
 
     // Surface newly created post into local feed cache immediately
     val myProfile = dao.getProfileByUserId(userId)
+    val targetTabKey = if (entity.mode == PostMode.VIDEO.apiValue) FeedTab.FOR_YOU.apiParam else "home_for_you"
     dao.upsertFeedPosts(
       listOf(
         CachedFeedPostEntity(
@@ -2101,9 +2125,11 @@ class TelefamRepository(
           repostedByUsername = "",
           recommendationLabel = "",
           relevanceScore = 10.0,
-          tabKey = FeedTab.FOR_YOU.apiParam,
+          tabKey = targetTabKey,
           sortOrder = 0,
           isHiddenByUser = false,
+          isVerifiedAuthor = false,
+          photoSizesJson = "[]",
           createdAtMs = createBody.post.createdAtMs.takeIf { it > 0L } ?: nowMs,
           cachedAtMs = nowMs,
         ),
@@ -2171,9 +2197,153 @@ class TelefamRepository(
     )
   }
 
+  suspend fun loadHomeFeedPage(
+    tab: FeedTab,
+    page: Int,
+    pageSize: Int = 15,
+  ): FeedPageFetchResult {
+    val cleanPage = page.coerceAtLeast(1)
+    val cacheKey = "home_${tab.apiParam}"
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    val nowMs = System.currentTimeMillis()
+    var serverAttemptFailed = false
+
+    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
+      val deviceFp = buildDeviceFingerprint()
+      val resp = executeWithWeakNetworkRetry {
+        api.getFeedsWithModeGroup(
+          bearer = "Bearer $token",
+          deviceFingerprint = deviceFp,
+          tab = tab.apiParam,
+          page = cleanPage,
+          pageSize = pageSize,
+          modeGroup = FeedModeGroup.HOME.apiParam,
+        )
+      }
+      val body = if (resp != null && resp.isSuccessful) resp.body() else null
+      if (body != null && body.success) {
+        val entities = body.items
+          .filter { !it.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true) }
+          .mapIndexed { idx, dto ->
+            dto.toCachedEntity(
+              tabKey = cacheKey,
+              sortOrder = ((cleanPage - 1) * pageSize) + idx,
+              nowMs = nowMs,
+            )
+          }
+        if (entities.isNotEmpty()) {
+          dao.upsertFeedPosts(entities)
+        }
+        return FeedPageFetchResult(
+          page = body.page.coerceAtLeast(cleanPage),
+          hasMore = body.hasMore,
+          fromCache = false,
+          items = entities,
+          networkUnreachable = false,
+        )
+      } else {
+        serverAttemptFailed = true
+      }
+    } else if (networkTier.value == NetworkTier.OFFLINE) {
+      serverAttemptFailed = true
+    }
+
+    val cached = dao.observeHomeFeedPosts(cacheKey).first()
+    val offset = (cleanPage - 1) * pageSize
+    val slice = if (offset >= cached.size) emptyList() else cached.subList(offset, minOf(cached.size, offset + pageSize))
+    return FeedPageFetchResult(
+      page = cleanPage,
+      hasMore = offset + slice.size < cached.size,
+      fromCache = true,
+      items = slice,
+      networkUnreachable = serverAttemptFailed && cached.isEmpty(),
+    )
+  }
+
+  suspend fun loadReelsFeedPage(
+    tab: FeedTab,
+    page: Int,
+    pageSize: Int = 15,
+  ): FeedPageFetchResult {
+    val cleanPage = page.coerceAtLeast(1)
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    val nowMs = System.currentTimeMillis()
+    var serverAttemptFailed = false
+
+    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
+      val deviceFp = buildDeviceFingerprint()
+      val resp = executeWithWeakNetworkRetry {
+        api.getFeedsWithModeGroup(
+          bearer = "Bearer $token",
+          deviceFingerprint = deviceFp,
+          tab = tab.apiParam,
+          page = cleanPage,
+          pageSize = pageSize,
+          modeGroup = FeedModeGroup.REELS.apiParam,
+        )
+      }
+      val body = if (resp != null && resp.isSuccessful) resp.body() else null
+      if (body != null && body.success) {
+        val entities = body.items
+          .filter { it.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true) }
+          .mapIndexed { idx, dto ->
+            dto.toCachedEntity(
+              tabKey = tab.apiParam,
+              sortOrder = ((cleanPage - 1) * pageSize) + idx,
+              nowMs = nowMs,
+            )
+          }
+        if (entities.isNotEmpty()) {
+          dao.upsertFeedPosts(entities)
+        }
+        return FeedPageFetchResult(
+          page = body.page.coerceAtLeast(cleanPage),
+          hasMore = body.hasMore,
+          fromCache = false,
+          items = entities,
+          networkUnreachable = false,
+        )
+      } else {
+        serverAttemptFailed = true
+      }
+    } else if (networkTier.value == NetworkTier.OFFLINE) {
+      serverAttemptFailed = true
+    }
+
+    val cached = dao.observeFeedPosts(tab.apiParam).first()
+      .filter { it.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true) }
+    val offset = (cleanPage - 1) * pageSize
+    val slice = if (offset >= cached.size) emptyList() else cached.subList(offset, minOf(cached.size, offset + pageSize))
+    return FeedPageFetchResult(
+      page = cleanPage,
+      hasMore = offset + slice.size < cached.size,
+      fromCache = true,
+      items = slice,
+      networkUnreachable = serverAttemptFailed && cached.isEmpty(),
+    )
+  }
+
   suspend fun searchFeeds(
     query: String,
     shortcut: String,
+    page: Int = 1,
+    pageSize: Int = 24,
+  ): FeedSearchFetchResult = searchFeedsWithModeGroup(
+    query = query,
+    shortcut = shortcut,
+    modeGroup = FeedModeGroup.ALL,
+    page = page,
+    pageSize = pageSize,
+  )
+
+  suspend fun searchFeedsWithModeGroup(
+    query: String,
+    shortcut: String,
+    modeGroup: FeedModeGroup,
     page: Int = 1,
     pageSize: Int = 24,
   ): FeedSearchFetchResult {
@@ -2188,21 +2358,30 @@ class TelefamRepository(
     if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
       val deviceFp = buildDeviceFingerprint()
       val resp = executeWithWeakNetworkRetry {
-        api.searchFeeds(
+        api.searchFeedsWithModeGroup(
           bearer = "Bearer $token",
           deviceFingerprint = deviceFp,
           query = cleanQuery,
           shortcut = cleanShortcut,
           page = cleanPage,
           pageSize = pageSize,
+          modeGroup = modeGroup.apiParam,
         )
       }
       val body = if (resp != null && resp.isSuccessful) resp.body() else null
       if (body != null && body.success) {
         val shortcuts = body.shortcuts.map { FeedSearchShortcut(it.key, it.label, it.count) }
-        val entities = body.items.mapIndexed { idx, dto ->
+        val filteredDtos = body.items.filter { dto ->
+          when (modeGroup) {
+            FeedModeGroup.HOME -> !dto.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true)
+            FeedModeGroup.REELS -> dto.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true)
+            FeedModeGroup.ALL -> true
+          }
+        }
+        val cacheTab = if (modeGroup == FeedModeGroup.HOME) "home_search" else FeedTab.FOR_YOU.apiParam
+        val entities = filteredDtos.mapIndexed { idx, dto ->
           dto.toCachedEntity(
-            tabKey = FeedTab.FOR_YOU.apiParam,
+            tabKey = cacheTab,
             sortOrder = ((cleanPage - 1) * pageSize) + idx,
             nowMs = nowMs,
           )
@@ -2220,7 +2399,13 @@ class TelefamRepository(
     }
 
     // Local fallback across cached feed posts + hashtag counts
-    val cachedPosts = dao.observeAllVisibleFeedPosts().first()
+    val cachedPosts = dao.observeAllVisibleFeedPosts().first().filter { post ->
+      when (modeGroup) {
+        FeedModeGroup.HOME -> !post.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true)
+        FeedModeGroup.REELS -> post.mode.equals(PostMode.VIDEO.apiValue, ignoreCase = true)
+        FeedModeGroup.ALL -> true
+      }
+    }
     val qLower = cleanQuery.lowercase()
     val tagCounts = mutableMapOf<String, Long>()
     val matched = cachedPosts.filter { post ->
@@ -2248,6 +2433,89 @@ class TelefamRepository(
       shortcuts = shortcuts,
       items = slice,
     )
+  }
+
+  suspend fun translatePost(postId: String, targetLang: String): PostTranslateResponseDto? {
+    val cleanId = postId.trim()
+    val cleanLang = targetLang.trim().lowercase().take(16).ifBlank { "en" }
+    if (cleanId.isBlank() || networkTier.value == NetworkTier.OFFLINE) return null
+    val api = apiService ?: return null
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank()) return null
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.translatePost(
+        bearer = "Bearer $token",
+        deviceFingerprint = deviceFp,
+        postId = cleanId,
+        body = PostTranslateRequestDto(targetLang = cleanLang),
+      )
+    }
+    val body = if (resp != null && resp.isSuccessful) resp.body() else null
+    return body?.takeIf { it.success && it.translatedText.isNotBlank() }
+  }
+
+  suspend fun fetchNotifications(page: Int = 1, pageSize: Int = 25): NotificationsPageResult {
+    val cleanPage = page.coerceAtLeast(1)
+    val api = apiService
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      return NotificationsPageResult(
+        items = emptyList(),
+        page = cleanPage,
+        hasMore = false,
+        unreadCount = 0,
+        networkUnreachable = networkTier.value == NetworkTier.OFFLINE || (api != null && token.isNotBlank()),
+      )
+    }
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.getNotifications(
+        bearer = "Bearer $token",
+        deviceFingerprint = deviceFp,
+        page = cleanPage,
+        pageSize = pageSize,
+      )
+    }
+    val body = if (resp != null && resp.isSuccessful) resp.body() else null
+    if (body == null || !body.success) {
+      return NotificationsPageResult(
+        items = emptyList(),
+        page = cleanPage,
+        hasMore = false,
+        unreadCount = 0,
+        networkUnreachable = true,
+      )
+    }
+    return NotificationsPageResult(
+      items = body.items,
+      page = body.page.coerceAtLeast(cleanPage),
+      hasMore = body.hasMore,
+      unreadCount = body.unreadCount,
+      networkUnreachable = false,
+    )
+  }
+
+  suspend fun markNotificationsRead(
+    notificationIds: List<String> = emptyList(),
+    markAll: Boolean = false,
+  ): Int? {
+    val api = apiService ?: return null
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || networkTier.value == NetworkTier.OFFLINE) return null
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.markNotificationsRead(
+        bearer = "Bearer $token",
+        deviceFingerprint = deviceFp,
+        body = MarkNotificationsReadRequestDto(
+          notificationIds = notificationIds,
+          markAll = markAll,
+        ),
+      )
+    }
+    val body = if (resp != null && resp.isSuccessful) resp.body() else null
+    return if (body != null && body.success) body.unreadCount else null
   }
 
   suspend fun performFeedInteraction(
@@ -2435,7 +2703,8 @@ class TelefamRepository(
     hashtags: List<String>,
     muteOriginalAudio: Boolean,
   ): PostPublishResult {
-    val cleanText = TelefamProfileSanitizer.sanitizePlainText(textContent, TelefamPostRules.MAX_TEXT_POST_CHARS, singleLine = false)
+    val textLimit = TelefamPostRules.maxCharsForTheme(themeId)
+    val cleanText = TelefamProfileSanitizer.sanitizePlainText(textContent, textLimit, singleLine = false)
     val cleanCaption = TelefamProfileSanitizer.sanitizePlainText(caption, TelefamPostRules.MAX_CAPTION_CHARS, singleLine = false)
     val cleanTags = hashtags.mapNotNull { TelefamPostRules.sanitizeHashtag(it).ifBlank { null } }
       .distinct().take(TelefamPostRules.MAX_HASHTAGS)
@@ -2616,6 +2885,18 @@ class TelefamRepository(
     }
   }
 
+  fun parsePhotoSizes(json: String?): List<PhotoDimension> {
+    if (json.isNullOrBlank()) return emptyList()
+    val list = runCatching { photoSizesListAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    return list.map {
+      PhotoDimension(
+        url = it.url,
+        width = it.width,
+        height = it.height,
+      )
+    }
+  }
+
   private fun FeedItemDto.toCachedEntity(
     tabKey: String,
     sortOrder: Int,
@@ -2661,6 +2942,8 @@ class TelefamRepository(
       isHiddenByUser = false,
       viewsCount = viewsCount,
       privacy = privacy.ifBlank { "public" },
+      isVerifiedAuthor = isVerifiedAuthor,
+      photoSizesJson = photoSizesListAdapter.toJson(photoSizes),
       createdAtMs = createdAtMs,
       cachedAtMs = nowMs,
     )
@@ -2669,12 +2952,14 @@ class TelefamRepository(
   private fun CachedFeedPostEntity.toFeedItemDto(): FeedItemDto {
     val parsedSong = songJson?.let { runCatching { songAdapter.fromJson(it) }.getOrNull() }
     val parsedRenditions = runCatching { renditionsListAdapter.fromJson(renditionsJson).orEmpty() }.getOrDefault(emptyList())
+    val parsedPhotoSizes = runCatching { photoSizesListAdapter.fromJson(photoSizesJson).orEmpty() }.getOrDefault(emptyList())
     return FeedItemDto(
       postId = postId,
       authorUserId = authorUserId,
       authorUsername = authorUsername,
       authorFullName = authorFullName,
       authorAvatarUrl = authorAvatarUrl.orEmpty(),
+      isVerifiedAuthor = isVerifiedAuthor,
       isFollowingAuthor = isFollowingAuthor,
       isOwner = isOwner,
       privacy = privacy.ifBlank { "public" },
@@ -2686,6 +2971,7 @@ class TelefamRepository(
       song = parsedSong,
       hashtags = parseStringList(hashtagsJson),
       photoUrls = parseStringList(photoUrlsJson),
+      photoSizes = parsedPhotoSizes,
       videoUrl = videoUrl,
       thumbnailUrl = thumbnailUrl,
       renditions = parsedRenditions,

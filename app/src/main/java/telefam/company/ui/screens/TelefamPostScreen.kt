@@ -546,6 +546,65 @@ private fun TextComposerCard(
   fontOption: PostFontOption,
   onTextChanged: (String) -> Unit,
 ) {
+  val isPlain = TelefamPostRules.isPlainTheme(theme.id)
+  val maxChars = TelefamPostRules.maxCharsForTheme(theme.id)
+
+  if (isPlain) {
+    Surface(
+      shape = RoundedCornerShape(22.dp),
+      color = MaterialTheme.colorScheme.surface,
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 240.dp, max = 380.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(18.dp),
+      ) {
+        val plainStyle = MaterialTheme.typography.bodyLarge.copy(
+          fontFamily = postFontFamily(fontOption),
+          fontSize = 16.sp,
+          lineHeight = 23.sp,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 26.dp)
+            .verticalScroll(rememberScrollState()),
+        ) {
+          Box(modifier = Modifier.fillMaxWidth()) {
+            if (text.isEmpty()) {
+              Text(
+                text = stringResource(R.string.post_text_placeholder),
+                style = plainStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+              )
+            }
+            BasicTextField(
+              value = text,
+              onValueChange = onTextChanged,
+              textStyle = plainStyle,
+              cursorBrush = SolidColor(TelefamCrimson),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("post_text_input"),
+            )
+          }
+        }
+
+        Text(
+          text = "${text.length}/$maxChars",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.align(Alignment.BottomEnd),
+        )
+      }
+    }
+    return
+  }
+
   val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
   val cardStyle = postCardTextStyle(fontOption, ink).copy(textAlign = TextAlign.Center)
 
@@ -581,7 +640,7 @@ private fun TextComposerCard(
     }
 
     Text(
-      text = "${text.length}/${TelefamPostRules.MAX_TEXT_POST_CHARS}",
+      text = "${text.length}/$maxChars",
       style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
       color = ink.copy(alpha = 0.8f),
       modifier = Modifier
@@ -603,6 +662,31 @@ private fun ThemeSwatchesRow(
     horizontalArrangement = Arrangement.spacedBy(10.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
+    val isPlainSelected = TelefamPostRules.isPlainTheme(selectedThemeId)
+    Box(
+      modifier = Modifier
+        .size(40.dp)
+        .clip(CircleShape)
+        .border(
+          width = if (isPlainSelected) 2.5.dp else 1.dp,
+          color = if (isPlainSelected) TelefamCrimson else MaterialTheme.colorScheme.outlineVariant,
+          shape = CircleShape,
+        )
+        .background(MaterialTheme.colorScheme.surface)
+        .clickable { onSelectTheme(TelefamPostRules.PLAIN_THEME_ID) }
+        .testTag("post_theme_${TelefamPostRules.PLAIN_THEME_ID}"),
+      contentAlignment = Alignment.Center,
+    ) {
+      Text(
+        text = stringResource(R.string.post_plain_label),
+        style = MaterialTheme.typography.labelMedium.copy(
+          fontSize = 13.sp,
+          fontWeight = FontWeight.Bold,
+        ),
+        color = if (isPlainSelected) TelefamCrimson else MaterialTheme.colorScheme.onSurface,
+      )
+    }
+
     TelefamPostRules.backgroundThemes.forEach { theme ->
       val selected = theme.id == selectedThemeId
       Box(

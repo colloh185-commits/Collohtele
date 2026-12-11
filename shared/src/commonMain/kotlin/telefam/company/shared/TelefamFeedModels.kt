@@ -7,6 +7,18 @@ enum class SharedFeedTab(val apiParam: String, val label: String) {
   FOR_YOU("for_you", "For You"),
 }
 
+enum class SharedFeedModeGroup(val apiParam: String) {
+  ALL("all"),
+  HOME("home"),
+  REELS("reels"),
+}
+
+data class SharedPhotoDimension(
+  val url: String = "",
+  val width: Int = 0,
+  val height: Int = 0,
+)
+
 enum class SharedFeedAction(val apiValue: String) {
   LIKE("like"),
   UNLIKE("unlike"),
@@ -115,5 +127,23 @@ object SharedFeedMath {
       if (digitCount % 3 == 0 && i > 0) sb.append(',')
     }
     return sb.reverse().toString()
+  }
+
+  fun computeAdaptivePhotoRatio(width: Int, height: Int, fallback: Float = 1.45f): Float {
+    if (width <= 0 || height <= 0) return fallback
+    val raw = width.toFloat() / height.toFloat()
+    return raw.coerceIn(0.65f, 2.15f)
+  }
+
+  fun formatRelativeTime(createdAtMs: Long, nowMs: Long): String {
+    if (createdAtMs <= 0L) return ""
+    val diffSec = ((nowMs - createdAtMs).coerceAtLeast(0L)) / 1000L
+    return when {
+      diffSec < 60L -> "Just now"
+      diffSec < 3_600L -> "${diffSec / 60L}m ago"
+      diffSec < 86_400L -> "${diffSec / 3_600L}h ago"
+      diffSec < 604_800L -> "${diffSec / 86_400L}d ago"
+      else -> "${diffSec / 604_800L}w ago"
+    }
   }
 }

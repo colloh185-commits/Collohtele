@@ -2,8 +2,10 @@ package telefam.company.desktop
 
 import telefam.company.shared.ContactFilterTab
 import telefam.company.shared.SharedFeedAction
+import telefam.company.shared.SharedFeedModeGroup
 import telefam.company.shared.SharedFeedTab
 import telefam.company.shared.SharedHashtagItem
+import telefam.company.shared.SharedPhotoDimension
 import telefam.company.shared.SharedPostFont
 import telefam.company.shared.SharedPostMode
 import telefam.company.shared.SharedSongTrack
@@ -373,6 +375,36 @@ data class DesktopFeedSearchPage(
   val shortcuts: List<DesktopSearchShortcut>,
   val items: List<DesktopFeedPost>,
   val hasMore: Boolean,
+)
+
+data class DesktopFeedTranslation(
+  val translatedText: String,
+  val detectedLanguage: String,
+  val targetLanguage: String,
+)
+
+data class DesktopNotificationItem(
+  val notificationId: String,
+  val kind: String,
+  val actorUserId: String,
+  val actorUsername: String,
+  val actorFullName: String,
+  val actorAvatarUrl: String,
+  val actorVerified: Boolean,
+  val postId: String,
+  val commentId: String,
+  val conversationId: String,
+  val title: String,
+  val body: String,
+  val isRead: Boolean,
+  val createdAtMs: Long,
+)
+
+data class DesktopNotificationsPage(
+  val items: List<DesktopNotificationItem>,
+  val page: Int,
+  val hasMore: Boolean,
+  val unreadCount: Long,
 )
 
 data class DesktopProfileBackgroundItem(
@@ -1224,8 +1256,14 @@ class DesktopApiClient(
     return DesktopApiOutcome.Ok(true)
   }
 
-  fun getFeeds(tab: SharedFeedTab, page: Int, pageSize: Int = 15): DesktopApiOutcome<DesktopFeedPage> {
-    val resp = executeRaw("GET", "/v1/feeds?tab=${tab.apiParam}&page=$page&page_size=$pageSize", null, auth = true)
+  fun getFeeds(
+    tab: SharedFeedTab,
+    page: Int,
+    pageSize: Int = 15,
+    modeGroup: SharedFeedModeGroup = SharedFeedModeGroup.ALL,
+  ): DesktopApiOutcome<DesktopFeedPage> {
+    val mg = URLEncoder.encode(modeGroup.apiParam, StandardCharsets.UTF_8)
+    val resp = executeRaw("GET", "/v1/feeds?tab=${tab.apiParam}&page=$page&page_size=$pageSize&mode_group=$mg", null, auth = true)
       ?: return DesktopApiOutcome.Fail(0, "Offline")
     if (resp.first !in 200..299) {
       return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
@@ -1240,10 +1278,17 @@ class DesktopApiClient(
     )
   }
 
-  fun searchFeeds(query: String, shortcut: String, page: Int, pageSize: Int = 24): DesktopApiOutcome<DesktopFeedSearchPage> {
+  fun searchFeeds(
+    query: String,
+    shortcut: String,
+    page: Int,
+    pageSize: Int = 24,
+    modeGroup: SharedFeedModeGroup = SharedFeedModeGroup.ALL,
+  ): DesktopApiOutcome<DesktopFeedSearchPage> {
     val q = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8)
     val sc = URLEncoder.encode(shortcut.trim(), StandardCharsets.UTF_8)
-    val resp = executeRaw("GET", "/v1/feeds/search?q=$q&shortcut=$sc&page=$page&page_size=$pageSize", null, auth = true)
+    val mg = URLEncoder.encode(modeGroup.apiParam, StandardCharsets.UTF_8)
+    val resp = executeRaw("GET", "/v1/feeds/search?q=$q&shortcut=$sc&page=$page&page_size=$pageSize&mode_group=$mg", null, auth = true)
       ?: return DesktopApiOutcome.Fail(0, "Offline")
     if (resp.first !in 200..299) {
       return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
@@ -1263,6 +1308,85 @@ class DesktopApiClient(
         hasMore = DesktopJson.bool(map, "has_more"),
       ),
     )
+  }
+
+  fun translatePost(postId: String, targetLanguage: String): DesktopApiOutcome<DesktopFeedTranslation> {
+    val cleanId = postId.trim()
+    val cleanLang = targetLanguage.trim().ifBlank { "en" }
+    val body = "{\"target_language\":\"${DesktopJson.escape(cleanLang)}\"}"
+    val resp = executeRaw(
+      method = "POST",
+      path = "/v1/posts/${URLEncoder.encode(cleanId, StandardCharsets.UTF_8)}/translate",
+      body = body.toByteArray(StandardCharsets.UTF_8),
+      auth = true,
+    ) ?: return DesktopApiOutcome.Fail(0, "Offline")
+    if (resp.first !in 200..299) {
+      return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
+    }
+    val map = DesktopJson.parseObject(resp.second)
+    return DesktopApiOutcome.Ok(
+      DesktopFeedTranslation(
+        translatedText = DesktopJson.str(map, "translated_text"),
+        detectedLanguage = DesktopJson.str(map, "detected_language"),
+        targetLanguage = DesktopJson.str(map, "target_language").ifBlank { cleanLang },
+      ),
+    )
+  }
+
+  fun getNotifications(page: Int = 1, pageSize: Int = 25): DesktopApiOutcome<DesktopNotificationsPage> {
+    val resp = executeRaw("GET", "/v1/notifications?page=$page&page_size=$pageSize", null, auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Offline")
+    if (resp.first !in 200..299) {
+      return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
+    }
+    val map = DesktopJson.parseObject(resp.second)
+    val items = DesktopJson.objList(map, "items").mapNotNull { m ->
+      val id = DesktopJson.str(m, "notification_id")
+      if (id.isBlank()) return@mapNotNull null
+      DesktopNotificationItem(
+        notificationId = id,
+        kind = DesktopJson.str(m, "kind"),
+        actorUserId = DesktopJson.str(m, "actor_user_id"),
+        actorUsername = DesktopJson.str(m, "actor_username"),
+        actorFullName = DesktopJson.str(m, "actor_full_name"),
+        actorAvatarUrl = DesktopJson.str(m, "actor_avatar_url"),
+        actorVerified = DesktopJson.bool(m, "actor_verified"),
+        postId = DesktopJson.str(m, "post_id"),
+        commentId = DesktopJson.str(m, "comment_id"),
+        conversationId = DesktopJson.str(m, "conversation_id"),
+        title = DesktopJson.str(m, "title"),
+        body = DesktopJson.str(m, "body"),
+        isRead = DesktopJson.bool(m, "is_read"),
+        createdAtMs = DesktopJson.long(m, "created_at_ms", 0L),
+      )
+    }
+    return DesktopApiOutcome.Ok(
+      DesktopNotificationsPage(
+        items = items,
+        page = DesktopJson.long(map, "page", page.toLong()).toInt(),
+        hasMore = DesktopJson.bool(map, "has_more"),
+        unreadCount = DesktopJson.long(map, "unread_count", 0L),
+      ),
+    )
+  }
+
+  fun markNotificationsRead(
+    notificationIds: List<String> = emptyList(),
+    markAll: Boolean = false,
+  ): DesktopApiOutcome<Long> {
+    val body = buildString {
+      append('{')
+      append("\"notification_ids\":[").append(notificationIds.joinToString(",") { "\"${DesktopJson.escape(it)}\"" }).append("],")
+      append("\"mark_all\":").append(markAll)
+      append('}')
+    }
+    val resp = executeRaw("POST", "/v1/notifications/read", body.toByteArray(StandardCharsets.UTF_8), auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Offline")
+    if (resp.first !in 200..299) {
+      return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
+    }
+    val map = DesktopJson.parseObject(resp.second)
+    return DesktopApiOutcome.Ok(DesktopJson.long(map, "unread_count", 0L))
   }
 
   fun interactFeed(
@@ -2281,12 +2405,20 @@ class DesktopApiClient(
       )
     }
     val rawLabel = DesktopJson.str(map, "recommendation_label")
+    val photoSizes = DesktopJson.objList(map, "photo_sizes").map { ps ->
+      SharedPhotoDimension(
+        url = DesktopJson.str(ps, "url"),
+        width = DesktopJson.long(ps, "width", 0L).toInt(),
+        height = DesktopJson.long(ps, "height", 0L).toInt(),
+      )
+    }
     return DesktopFeedPost(
       postId = DesktopJson.str(map, "post_id"),
       authorUserId = DesktopJson.str(map, "author_user_id"),
       authorUsername = DesktopJson.str(map, "author_username"),
       authorFullName = DesktopJson.str(map, "author_full_name"),
       authorAvatarUrl = DesktopJson.str(map, "author_avatar_url"),
+      isVerifiedAuthor = DesktopJson.bool(map, "is_verified_author"),
       isFollowingAuthor = DesktopJson.bool(map, "is_following_author"),
       isOwner = DesktopJson.bool(map, "is_owner"),
       privacy = DesktopJson.str(map, "privacy").ifBlank { "public" },
@@ -2298,6 +2430,7 @@ class DesktopApiClient(
       song = song,
       hashtags = DesktopJson.stringList(map, "hashtags"),
       photoUrls = DesktopJson.stringList(map, "photo_urls"),
+      photoSizes = photoSizes,
       videoUrl = DesktopJson.str(map, "video_url"),
       thumbnailUrl = DesktopJson.str(map, "thumbnail_url"),
       mediaWidth = DesktopJson.long(map, "width", 1080L).toInt().coerceAtLeast(1),

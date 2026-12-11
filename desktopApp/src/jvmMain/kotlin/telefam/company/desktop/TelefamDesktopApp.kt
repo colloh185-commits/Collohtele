@@ -127,9 +127,11 @@ import telefam.company.shared.ContactFilterTab
 import telefam.company.shared.ContactRelationshipState
 import telefam.company.shared.SharedFeedAction
 import telefam.company.shared.SharedFeedMath
+import telefam.company.shared.SharedFeedModeGroup
 import telefam.company.shared.SharedFeedTab
 import telefam.company.shared.SharedHashtagItem
 import telefam.company.shared.SharedOwnerProfileTab
+import telefam.company.shared.SharedPhotoDimension
 import telefam.company.shared.SharedPostFont
 import telefam.company.shared.SharedPostMode
 import telefam.company.shared.SharedPostPrivacy
@@ -211,6 +213,7 @@ data class DesktopFeedPost(
   val authorUsername: String,
   val authorFullName: String,
   val authorAvatarUrl: String = "",
+  val isVerifiedAuthor: Boolean = false,
   val isFollowingAuthor: Boolean,
   val isOwner: Boolean,
   val privacy: String = "public",
@@ -222,6 +225,7 @@ data class DesktopFeedPost(
   val song: SharedSongTrack?,
   val hashtags: List<String>,
   val photoUrls: List<String> = emptyList(),
+  val photoSizes: List<SharedPhotoDimension> = emptyList(),
   val videoUrl: String = "",
   val thumbnailUrl: String = "",
   val mediaWidth: Int = 1080,
@@ -266,10 +270,12 @@ fun main() = application {
 
   val scope = rememberCoroutineScope()
   var splashVisible by remember { mutableStateOf(true) }
-  var activeTab by remember { mutableStateOf("contacts") }
+  var activeTab by remember { mutableStateOf("home") }
   var postLaunchTarget by remember { mutableStateOf<DesktopPostLaunchTarget?>(null) }
   var showFeedSearch by remember { mutableStateOf(false) }
+  var feedSearchModeGroup by remember { mutableStateOf(SharedFeedModeGroup.HOME) }
   var activeFeedTab by remember { mutableStateOf(SharedFeedTab.FOR_YOU) }
+  var activeHomeFeedTab by remember { mutableStateOf(SharedFeedTab.FOR_YOU) }
   var feedSearchQuery by remember { mutableStateOf("") }
   var feedActiveShortcut by remember { mutableStateOf("") }
   var feedSearchShortcuts by remember { mutableStateOf<List<DesktopSearchShortcut>>(emptyList()) }
@@ -282,8 +288,21 @@ fun main() = application {
   var feedPage by remember { mutableStateOf(1) }
   var feedHasMore by remember { mutableStateOf(false) }
 
+  var homeFeedPage by remember { mutableIntStateOf(1) }
+  var homeFeedHasMore by remember { mutableStateOf(false) }
+  var homeFeedLoading by remember { mutableStateOf(false) }
+  var homeFeedLoadingMore by remember { mutableStateOf(false) }
+  var homeFeedNetworkError by remember { mutableStateOf<String?>(null) }
+  var homeRefreshNonce by remember { mutableIntStateOf(0) }
+  var preloadedHomePage by remember { mutableStateOf<Pair<Int, DesktopFeedPage>?>(null) }
+
+  var showNotificationsModal by remember { mutableStateOf(false) }
+  var notificationUnreadCount by remember { mutableStateOf(0L) }
+  var photoGalleryState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+
   val contacts = remember { mutableStateListOf<DesktopContactItem>() }
   val pendingContactOps = remember { mutableStateListOf<DesktopPendingContactOp>() }
+  val homeFeedPosts = remember { mutableStateListOf<DesktopFeedPost>() }
   val feedPosts = remember { mutableStateListOf<DesktopFeedPost>() }
   val knownHashtags = remember { mutableStateListOf<SharedHashtagItem>() }
   val recentActionEpochsMs = remember { mutableStateListOf<Long>() }
@@ -303,6 +322,9 @@ fun main() = application {
   val starsState by starsController.state.collectAsState()
   val commentsController = remember {
     DesktopCommentsController(apiClient, starsController) { pid, total ->
+      for (i in homeFeedPosts.indices) {
+        if (homeFeedPosts[i].postId == pid) homeFeedPosts[i] = homeFeedPosts[i].copy(commentsCount = total)
+      }
       for (i in feedPosts.indices) {
         if (feedPosts[i].postId == pid) feedPosts[i] = feedPosts[i].copy(commentsCount = total)
       }
@@ -429,11 +451,58 @@ fun main() = application {
     }
   }
 
-  // Load Feeds from Go backend whenever authenticated + tab changes
+  // Refresh unread notifications badge count periodically while authenticated
+  LaunchedEffect(session.isAuthenticated, session.profileCompleted) {
+    if (!session.isAuthenticated || !session.profileCompleted) return@LaunchedEffect
+    while (isActive) {
+      val notifRes = withContext(Dispatchers.IO) { apiClient.getNotifications(page = 1, pageSize = 10) }
+      if (notifRes is DesktopApiOutcome.Ok) {
+        notificationUnreadCount = notifRes.data.unreadCount
+      }
+      delay(15_000L)
+    }
+  }
+
+  // Load Home Feed (mode_group=home) with pagination + next-page preloading
+  LaunchedEffect(session.isAuthenticated, session.profileCompleted, activeTab, activeHomeFeedTab, homeRefreshNonce) {
+    if (!session.isAuthenticated || !session.profileCompleted || activeTab != "home") return@LaunchedEffect
+    homeFeedLoading = true
+    homeFeedNetworkError = null
+    preloadedHomePage = null
+    homeFeedPage = 1
+    val res = withContext(Dispatchers.IO) {
+      apiClient.getFeeds(activeHomeFeedTab, page = 1, pageSize = 15, modeGroup = SharedFeedModeGroup.HOME)
+    }
+    homeFeedLoading = false
+    when (res) {
+      is DesktopApiOutcome.Ok -> {
+        homeFeedPosts.clear()
+        homeFeedPosts.addAll(res.data.items)
+        homeFeedHasMore = res.data.hasMore
+        if (res.data.hasMore) {
+          val nextPre = withContext(Dispatchers.IO) {
+            apiClient.getFeeds(activeHomeFeedTab, page = 2, pageSize = 15, modeGroup = SharedFeedModeGroup.HOME)
+          }
+          if (nextPre is DesktopApiOutcome.Ok) {
+            preloadedHomePage = 2 to nextPre.data
+          }
+        }
+      }
+      is DesktopApiOutcome.Fail -> {
+        if (homeFeedPosts.isEmpty()) {
+          homeFeedNetworkError = res.message
+        }
+      }
+    }
+  }
+
+  // Load Reels Feeds from Go backend (mode_group=reels) whenever authenticated + tab changes
   LaunchedEffect(session.isAuthenticated, session.profileCompleted, activeTab, activeFeedTab) {
     if (!session.isAuthenticated || !session.profileCompleted || activeTab != "feeds") return@LaunchedEffect
     feedPage = 1
-    val res = withContext(Dispatchers.IO) { apiClient.getFeeds(activeFeedTab, 1) }
+    val res = withContext(Dispatchers.IO) {
+      apiClient.getFeeds(activeFeedTab, page = 1, pageSize = 15, modeGroup = SharedFeedModeGroup.REELS)
+    }
     if (res is DesktopApiOutcome.Ok) {
       feedPosts.clear()
       feedPosts.addAll(res.data.items)
@@ -441,12 +510,12 @@ fun main() = application {
     }
   }
 
-  // Search Feeds from Go backend when search overlay is open
-  LaunchedEffect(showFeedSearch, feedSearchQuery, feedActiveShortcut) {
+  // Search Feeds from Go backend when search overlay is open (filtered by feedSearchModeGroup)
+  LaunchedEffect(showFeedSearch, feedSearchQuery, feedActiveShortcut, feedSearchModeGroup) {
     if (!showFeedSearch) return@LaunchedEffect
     delay(220L)
     val res = withContext(Dispatchers.IO) {
-      apiClient.searchFeeds(feedSearchQuery, feedActiveShortcut, 1)
+      apiClient.searchFeeds(feedSearchQuery, feedActiveShortcut, 1, modeGroup = feedSearchModeGroup)
     }
     if (res is DesktopApiOutcome.Ok) {
       feedSearchShortcuts = res.data.shortcuts
@@ -454,15 +523,22 @@ fun main() = application {
     } else {
       val q = feedSearchQuery.trim().lowercase()
       val sc = feedActiveShortcut.trim().lowercase()
-      feedSearchResults = feedPosts.filter { post ->
+      val pool = if (feedSearchModeGroup == SharedFeedModeGroup.HOME) homeFeedPosts else feedPosts
+      feedSearchResults = pool.filter { post ->
+        val matchMode = when (feedSearchModeGroup) {
+          SharedFeedModeGroup.HOME -> post.mode != SharedPostMode.VIDEO
+          SharedFeedModeGroup.REELS -> post.mode == SharedPostMode.VIDEO
+          SharedFeedModeGroup.ALL -> true
+        }
         val matchQ = q.isEmpty() ||
           post.caption.lowercase().contains(q) ||
           post.textContent.lowercase().contains(q) ||
           post.authorUsername.lowercase().contains(q) ||
+          post.authorFullName.lowercase().contains(q) ||
           post.hashtags.any { it.lowercase().contains(q) } ||
           (post.song?.title?.lowercase()?.contains(q) == true)
         val matchSc = sc.isEmpty() || post.hashtags.any { it.lowercase() == sc }
-        matchQ && matchSc
+        matchMode && matchQ && matchSc
       }
     }
   }
@@ -513,6 +589,14 @@ fun main() = application {
     onPreviewKeyEvent = { ev ->
       if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
         when {
+          photoGalleryState != null -> {
+            photoGalleryState = null
+            true
+          }
+          showNotificationsModal -> {
+            showNotificationsModal = false
+            true
+          }
           starsState.currentRoute != null -> starsController.navigateBack()
           commentsState.fullScreenMediaUrl != null -> {
             commentsController.closeFullScreenMedia()
@@ -526,12 +610,20 @@ fun main() = application {
             commentsController.close()
             true
           }
+          showFeedSearch -> {
+            showFeedSearch = false
+            true
+          }
           chatPrivacyStack.isNotEmpty() -> {
             chatPrivacyStack.removeAt(chatPrivacyStack.lastIndex)
             true
           }
           showSettingsScreen -> {
             showSettingsScreen = false
+            true
+          }
+          activeTab == "contacts" -> {
+            activeTab = "home"
             true
           }
           else -> false
@@ -564,101 +656,131 @@ fun main() = application {
           DesktopProfileSetupScreen(
             apiClient = apiClient,
             isDark = isDark,
-            onCompleted = { activeTab = "contacts" },
+            onCompleted = { activeTab = "home" },
             onSignOut = { apiClient.signOut() },
             onToast = { toastMessage = it },
           )
         } else {
           Column(modifier = Modifier.fillMaxSize()) {
-            // Top Crimson Header matching mobile/tablet (hidden during fullscreen Feeds & Profile)
-            if (activeTab != "feeds" && activeTab != "profile") {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .background(DesktopCrimson)
-                  .padding(horizontal = 20.dp, vertical = 12.dp),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  verticalAlignment = Alignment.CenterVertically,
+            when (activeTab) {
+              "home" -> {
+                DesktopHomeBrandTopHeader(
+                  isDark = isDark,
+                  unreadNotificationsCount = notificationUnreadCount,
+                  themeLabel = session.themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
+                  onSearchClick = {
+                    feedSearchModeGroup = SharedFeedModeGroup.HOME
+                    feedActiveShortcut = ""
+                    showFeedSearch = true
+                  },
+                  onNotificationsClick = { showNotificationsModal = true },
+                  onContactsClick = { activeTab = "contacts" },
+                  onToggleTheme = toggleTheme,
+                )
+              }
+
+              "contacts", "chats" -> {
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .background(DesktopCrimson)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 ) {
-                  Surface(
-                    modifier = Modifier.weight(1f).height(42.dp),
-                    shape = RoundedCornerShape(21.dp),
-                    color = if (isDark) DesktopDarkSearch else Color.White,
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Row(
-                      modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      DesktopSvgIcon(DesktopIconKind.SEARCH, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp)
-                      Spacer(modifier = Modifier.width(10.dp))
-                      Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        val hint = if (activeTab == "contacts") "Search by name or username" else "Search chats, people, groups"
-                        if (searchQuery.isEmpty()) {
-                          Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    if (activeTab == "contacts") {
+                      Surface(
+                        onClick = { activeTab = "home" },
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier.size(38.dp),
+                      ) {
+                        Box(contentAlignment = Alignment.Center) {
+                          DesktopSvgIcon(DesktopIconKind.BACK_ARROW, Color.White, 19.dp)
                         }
-                        BasicTextField(
-                          value = searchQuery,
-                          onValueChange = { searchQuery = it.take(64) },
-                          singleLine = true,
-                          textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 14.sp,
-                          ),
-                          cursorBrush = SolidColor(DesktopCrimson),
-                          modifier = Modifier.fillMaxWidth(),
-                        )
+                      }
+                      Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Surface(
+                      modifier = Modifier.weight(1f).height(42.dp),
+                      shape = RoundedCornerShape(21.dp),
+                      color = if (isDark) DesktopDarkSearch else Color.White,
+                    ) {
+                      Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        DesktopSvgIcon(DesktopIconKind.SEARCH, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                          val hint = if (activeTab == "contacts") "Search by name or username" else "Search chats, people, groups"
+                          if (searchQuery.isEmpty()) {
+                            Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                          }
+                          BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it.take(64) },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                              color = MaterialTheme.colorScheme.onSurface,
+                              fontSize = 14.sp,
+                            ),
+                            cursorBrush = SolidColor(DesktopCrimson),
+                            modifier = Modifier.fillMaxWidth(),
+                          )
+                        }
+                      }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Surface(
+                      onClick = toggleTheme,
+                      shape = RoundedCornerShape(18.dp),
+                      color = Color.White.copy(alpha = 0.2f),
+                    ) {
+                      Text(
+                        text = session.themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                      )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                      onClick = { chatPrivacyStack.add(DesktopChatPrivacyRoute.PRIVACY) },
+                      shape = CircleShape,
+                      color = Color.White.copy(alpha = 0.2f),
+                      modifier = Modifier.size(38.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        DesktopSvgIcon(DesktopIconKind.MORE_VERT, Color.White, 19.dp)
                       }
                     }
                   }
-                  Spacer(modifier = Modifier.width(12.dp))
-                  Surface(
-                    onClick = toggleTheme,
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color.White.copy(alpha = 0.2f),
-                  ) {
-                    Text(
-                      text = session.themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
-                      color = Color.White,
-                      fontSize = 12.sp,
-                      fontWeight = FontWeight.SemiBold,
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Surface(
-                    onClick = { chatPrivacyStack.add(DesktopChatPrivacyRoute.PRIVACY) },
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.2f),
-                    modifier = Modifier.size(38.dp),
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      DesktopSvgIcon(DesktopIconKind.MORE_VERT, Color.White, 19.dp)
-                    }
-                  }
-                }
 
-                if (activeTab == "contacts") {
-                  Spacer(modifier = Modifier.height(10.dp))
-                  Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                  ) {
-                    ContactFilterTab.entries.forEach { tab ->
-                      val selected = tab == filter
-                      Surface(
-                        onClick = { filter = tab },
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (selected) Color.White else Color.Transparent,
-                      ) {
-                        Text(
-                          text = tab.label,
-                          color = if (selected) DesktopCrimson else Color.White,
-                          fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                          fontSize = 14.sp,
-                          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
+                  if (activeTab == "contacts") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                      ContactFilterTab.entries.forEach { tab ->
+                        val selected = tab == filter
+                        Surface(
+                          onClick = { filter = tab },
+                          shape = RoundedCornerShape(20.dp),
+                          color = if (selected) Color.White else Color.Transparent,
+                        ) {
+                          Text(
+                            text = tab.label,
+                            color = if (selected) DesktopCrimson else Color.White,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                          )
+                        }
                       }
                     }
                   }
@@ -682,11 +804,8 @@ fun main() = application {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                   ) {
-                    DesktopRailButton("Chats", DesktopIconKind.CHATS, activeTab == "chats") { activeTab = "chats" }
-                    DesktopRailButton("Contacts", DesktopIconKind.CONTACTS, activeTab == "contacts") {
-                      activeTab = "contacts"
-                      showChatsRail = true
-                    }
+                    DesktopRailButton("Home", DesktopIconKind.HOME, activeTab == "home") { activeTab = "home" }
+                    DesktopRailButton("Reels", DesktopIconKind.FEEDS, activeTab == "feeds") { activeTab = "feeds" }
 
                     // Center Crimson + Post FAB matching mobile & tablet
                     Column(
@@ -706,8 +825,13 @@ fun main() = application {
                       Text("Post", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DesktopCrimson)
                     }
 
-                    DesktopRailButton("Feeds", DesktopIconKind.FEEDS, activeTab == "feeds") { activeTab = "feeds" }
-                    DesktopRailButton("Profile", DesktopIconKind.PROFILE, activeTab == "profile") { activeTab = "profile" }
+                    DesktopRailButton("Chats", DesktopIconKind.CHATS, activeTab == "chats") { activeTab = "chats" }
+                    DesktopRailButton(
+                      label = "Profile",
+                      icon = DesktopIconKind.PROFILE,
+                      selected = activeTab == "profile",
+                      showDot = notificationUnreadCount > 0L,
+                    ) { activeTab = "profile" }
                   }
                   HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
                 }
@@ -822,6 +946,176 @@ fun main() = application {
                     }
                   }
 
+                  "home" -> {
+                    val onInteractHome: (String, SharedFeedAction, String) -> Unit = { pid, act, reason ->
+                      scope.launch {
+                        withContext(Dispatchers.IO) {
+                          apiClient.interactFeed(postId = pid, action = act, reason = reason)
+                        }
+                      }
+                    }
+                    val notInterestedTopics = settingsBundle.contentPreferences.notInterestedTopics
+                    val filteredHomePosts = remember(homeFeedPosts.toList(), notInterestedTopics) {
+                      if (notInterestedTopics.isEmpty()) {
+                        homeFeedPosts.toList()
+                      } else {
+                        val blocked = notInterestedTopics.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                        homeFeedPosts.filter { p ->
+                          p.isOwner || blocked.none { t ->
+                            p.hashtags.any { it.lowercase() == t } ||
+                              p.caption.lowercase().contains(t) ||
+                              p.textContent.lowercase().contains(t)
+                          }
+                        }
+                      }
+                    }
+
+                    DesktopHomeFeedScreen(
+                      apiClient = apiClient,
+                      isDark = isDark,
+                      items = filteredHomePosts,
+                      activeTab = activeHomeFeedTab,
+                      isLoading = homeFeedLoading,
+                      isLoadingMore = homeFeedLoadingMore,
+                      networkError = homeFeedNetworkError,
+                      onSelectTab = { activeHomeFeedTab = it },
+                      onRefresh = { homeRefreshNonce++ },
+                      onLoadMore = {
+                        if (homeFeedHasMore && !homeFeedLoadingMore) {
+                          homeFeedLoadingMore = true
+                          scope.launch {
+                            val nextP = homeFeedPage + 1
+                            val cached = preloadedHomePage?.takeIf { it.first == nextP }?.second
+                            val res = if (cached != null) {
+                              preloadedHomePage = null
+                              DesktopApiOutcome.Ok(cached)
+                            } else {
+                              withContext(Dispatchers.IO) {
+                                apiClient.getFeeds(activeHomeFeedTab, nextP, 15, SharedFeedModeGroup.HOME)
+                              }
+                            }
+                            homeFeedLoadingMore = false
+                            if (res is DesktopApiOutcome.Ok) {
+                              homeFeedPage = nextP
+                              res.data.items.forEach { item ->
+                                if (homeFeedPosts.none { it.postId == item.postId }) homeFeedPosts.add(item)
+                              }
+                              homeFeedHasMore = res.data.hasMore
+                              if (res.data.hasMore) {
+                                val preloadP = nextP + 1
+                                val nextPre = withContext(Dispatchers.IO) {
+                                  apiClient.getFeeds(activeHomeFeedTab, preloadP, 15, SharedFeedModeGroup.HOME)
+                                }
+                                if (nextPre is DesktopApiOutcome.Ok) {
+                                  preloadedHomePage = preloadP to nextPre.data
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      onCreatePost = { postLaunchTarget = DesktopPostLaunchTarget.CreateNew },
+                      onOpenAuthorProfile = { uid -> openUserProfile(uid) },
+                      onOpenGallery = { urls, idx -> photoGalleryState = urls to idx },
+                      onCommentClick = { post -> commentsController.openForPost(post) },
+                      onToggleLike = { pid ->
+                        val idx = homeFeedPosts.indexOfFirst { it.postId == pid }
+                        if (idx >= 0) {
+                          val cur = homeFeedPosts[idx]
+                          val next = !cur.isLiked
+                          homeFeedPosts[idx] = cur.copy(
+                            isLiked = next,
+                            likesCount = if (next) cur.likesCount + 1 else (cur.likesCount - 1).coerceAtLeast(0),
+                          )
+                          onInteractHome(pid, if (next) SharedFeedAction.LIKE else SharedFeedAction.UNLIKE, "")
+                        }
+                      },
+                      onToggleFavourite = { pid ->
+                        val idx = homeFeedPosts.indexOfFirst { it.postId == pid }
+                        if (idx >= 0) {
+                          val cur = homeFeedPosts[idx]
+                          val next = !cur.isFavourited
+                          homeFeedPosts[idx] = cur.copy(
+                            isFavourited = next,
+                            favouritesCount = if (next) cur.favouritesCount + 1 else (cur.favouritesCount - 1).coerceAtLeast(0),
+                          )
+                          onInteractHome(pid, if (next) SharedFeedAction.FAVOURITE else SharedFeedAction.UNFAVOURITE, "")
+                        }
+                      },
+                      onToggleRepost = { pid ->
+                        val idx = homeFeedPosts.indexOfFirst { it.postId == pid }
+                        if (idx >= 0) {
+                          val cur = homeFeedPosts[idx]
+                          val next = !cur.isReposted
+                          homeFeedPosts[idx] = cur.copy(
+                            isReposted = next,
+                            repostsCount = if (next) cur.repostsCount + 1 else (cur.repostsCount - 1).coerceAtLeast(0),
+                          )
+                          onInteractHome(pid, if (next) SharedFeedAction.REPOST else SharedFeedAction.UNREPOST, "")
+                          if (next) toastMessage = "Reposted"
+                        }
+                      },
+                      onCopyShareLink = { post ->
+                        val url = apiClient.shareUrlForPost(post.postId)
+                        runCatching {
+                          Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(url), null)
+                        }
+                        val idx = homeFeedPosts.indexOfFirst { it.postId == post.postId }
+                        if (idx >= 0) {
+                          val cur = homeFeedPosts[idx]
+                          homeFeedPosts[idx] = cur.copy(sharesCount = cur.sharesCount + 1)
+                        }
+                        onInteractHome(post.postId, SharedFeedAction.SHARE, "")
+                        toastMessage = "Link copied"
+                      },
+                      onNotInterested = { pid ->
+                        homeFeedPosts.removeAll { it.postId == pid }
+                        onInteractHome(pid, SharedFeedAction.NOT_INTERESTED, "")
+                      },
+                      onReport = { pid, reason ->
+                        onInteractHome(pid, SharedFeedAction.REPORT, reason)
+                        toastMessage = "Report submitted"
+                      },
+                      onMuteAuthor = { _, uid ->
+                        homeFeedPosts.removeAll { it.authorUserId == uid }
+                        scope.launch {
+                          withContext(Dispatchers.IO) { apiClient.muteUser(uid) }
+                          toastMessage = "Account muted"
+                        }
+                      },
+                      onBlockAuthor = { pid, uid ->
+                        homeFeedPosts.removeAll { it.authorUserId == uid }
+                        onInteractHome(pid, SharedFeedAction.BLOCK, "")
+                      },
+                      onEditOwnerPost = { item -> postLaunchTarget = DesktopPostLaunchTarget.EditPost(item) },
+                      onChangePostPrivacy = { pid, priv ->
+                        for (i in homeFeedPosts.indices) {
+                          if (homeFeedPosts[i].postId == pid) {
+                            if (priv == SharedPostPrivacy.PRIVATE.apiValue) {
+                              homeFeedPosts.removeAt(i)
+                              break
+                            } else {
+                              homeFeedPosts[i] = homeFeedPosts[i].copy(privacy = priv)
+                            }
+                          }
+                        }
+                        scope.launch {
+                          val res = withContext(Dispatchers.IO) { apiClient.updatePostPrivacy(pid, priv) }
+                          toastMessage = when (res) {
+                            is DesktopApiOutcome.Ok -> if (priv == "private") "Moved to Locked" else "Privacy updated to ${SharedPostPrivacy.fromApi(priv).label}"
+                            is DesktopApiOutcome.Fail -> res.message
+                          }
+                        }
+                      },
+                      onDeleteOwnerPost = { pid ->
+                        homeFeedPosts.removeAll { it.postId == pid }
+                        scope.launch { withContext(Dispatchers.IO) { apiClient.deletePost(pid) } }
+                      },
+                      onTapHashtag = { tag, mode -> postLaunchTarget = DesktopPostLaunchTarget.PrefillHashtag(tag, mode) },
+                      onTapAudio = { song, mode -> postLaunchTarget = DesktopPostLaunchTarget.PrefillSong(song, mode) },
+                    )
+                  }
+
                   "feeds" -> {
                     val onInteractFeed: (String, SharedFeedAction, String) -> Unit = { pid, act, reason ->
                       scope.launch {
@@ -866,11 +1160,15 @@ fun main() = application {
                       initialIndex = 0,
                       activeTab = activeFeedTab,
                       isStandaloneViewer = false,
-                      isHostActive = !showFeedSearch && profileBackStack.isEmpty() && profileViewerState == null && postLaunchTarget == null && !showSettingsScreen && chatPrivacyStack.isEmpty() && commentsState.activePost == null,
+                      isHostActive = !showFeedSearch && !showNotificationsModal && photoGalleryState == null && profileBackStack.isEmpty() && profileViewerState == null && postLaunchTarget == null && !showSettingsScreen && chatPrivacyStack.isEmpty() && commentsState.activePost == null,
                       contentPreferences = settingsBundle.contentPreferences,
                       onSelectTab = { activeFeedTab = it },
                       onLiveClick = { toastMessage = "LIVE — Coming soon" },
-                      onSearchClick = { showFeedSearch = true },
+                      onSearchClick = {
+                        feedSearchModeGroup = SharedFeedModeGroup.REELS
+                        feedActiveShortcut = ""
+                        showFeedSearch = true
+                      },
                       onBackClick = {},
                       onCommentClick = { post -> commentsController.openForPost(post) },
                       onToggleAuthorFollow = { authorId, currentlyFollowing ->
@@ -982,7 +1280,9 @@ fun main() = application {
                         if (feedHasMore) {
                           scope.launch {
                             val nextP = feedPage + 1
-                            val res = withContext(Dispatchers.IO) { apiClient.getFeeds(activeFeedTab, nextP) }
+                            val res = withContext(Dispatchers.IO) {
+                              apiClient.getFeeds(activeFeedTab, nextP, 15, SharedFeedModeGroup.REELS)
+                            }
                             if (res is DesktopApiOutcome.Ok) {
                               feedPage = nextP
                               res.data.items.forEach { item ->
@@ -1070,6 +1370,7 @@ fun main() = application {
               shortcuts = feedSearchShortcuts,
               query = feedSearchQuery,
               activeShortcut = feedActiveShortcut,
+              modeGroup = feedSearchModeGroup,
               contentPreferences = settingsBundle.contentPreferences,
               onQueryChanged = { feedSearchQuery = it },
               onShortcutSelected = { sc -> feedActiveShortcut = if (feedActiveShortcut == sc) "" else sc },
@@ -1377,11 +1678,15 @@ fun main() = application {
               launchTarget = currentTarget,
               onDismiss = { postLaunchTarget = null },
               onPublished = { publishedPost ->
-                val existingIdx = feedPosts.indexOfFirst { it.postId == publishedPost.postId }
+                val targetList = if (publishedPost.mode == SharedPostMode.VIDEO) feedPosts else homeFeedPosts
+                val existingIdx = targetList.indexOfFirst { it.postId == publishedPost.postId }
                 if (existingIdx >= 0) {
-                  feedPosts[existingIdx] = publishedPost
+                  targetList[existingIdx] = publishedPost
                 } else {
-                  feedPosts.add(0, publishedPost)
+                  targetList.add(0, publishedPost)
+                }
+                if (publishedPost.mode != SharedPostMode.VIDEO) {
+                  homeRefreshNonce++
                 }
                 scope.launch {
                   delay(450L)
@@ -1389,6 +1694,61 @@ fun main() = application {
                 }
               },
               onToast = { msg -> toastMessage = msg },
+            )
+          }
+
+          if (showNotificationsModal) {
+            DesktopNotificationsModal(
+              apiClient = apiClient,
+              isDark = isDark,
+              onDismiss = { showNotificationsModal = false },
+              onUnreadCountChanged = { cnt -> notificationUnreadCount = cnt },
+              onNotificationSelected = { n ->
+                showNotificationsModal = false
+                when {
+                  n.conversationId.isNotBlank() -> {
+                    if (n.actorUserId.isNotBlank()) {
+                      chatController.openDirectConversationByUser(
+                        peerUserId = n.actorUserId,
+                        peerName = n.actorFullName.ifBlank { n.actorUsername },
+                        peerUsername = n.actorUsername,
+                        peerAvatar = n.actorAvatarUrl,
+                      ) {
+                        activeTab = "chats"
+                      }
+                    } else {
+                      activeTab = "chats"
+                    }
+                  }
+                  n.postId.isNotBlank() -> {
+                    val existing = homeFeedPosts.firstOrNull { it.postId == n.postId }
+                      ?: feedPosts.firstOrNull { it.postId == n.postId }
+                    if (existing != null) {
+                      if (existing.mode == SharedPostMode.VIDEO) {
+                        activeTab = "feeds"
+                      } else {
+                        activeTab = "home"
+                      }
+                      if (n.commentId.isNotBlank()) {
+                        commentsController.openForPost(existing)
+                      }
+                    } else if (n.actorUserId.isNotBlank()) {
+                      openUserProfile(n.actorUserId)
+                    }
+                  }
+                  n.actorUserId.isNotBlank() -> openUserProfile(n.actorUserId)
+                }
+              },
+            )
+          }
+
+          val gallery = photoGalleryState
+          if (gallery != null) {
+            DesktopPhotoGalleryModal(
+              apiClient = apiClient,
+              photoUrls = gallery.first,
+              initialIndex = gallery.second,
+              onDismiss = { photoGalleryState = null },
             )
           }
 
@@ -1600,10 +1960,11 @@ fun main() = application {
 }
 
 @Composable
-private fun DesktopRailButton(
+internal fun DesktopRailButton(
   label: String,
   icon: DesktopIconKind,
   selected: Boolean,
+  showDot: Boolean = false,
   onClick: () -> Unit,
 ) {
   val tint = if (selected) DesktopCrimson else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1615,7 +1976,18 @@ private fun DesktopRailButton(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    DesktopSvgIcon(icon, tint, 21.dp)
+    Box(modifier = Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+      DesktopSvgIcon(icon, tint, 21.dp)
+      if (showDot) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFE31B23)),
+        )
+      }
+    }
     Text(
       text = label,
       fontSize = 12.sp,
@@ -1625,17 +1997,18 @@ private fun DesktopRailButton(
   }
 }
 
-private enum class DesktopIconKind {
+internal enum class DesktopIconKind {
   CLOSE, PLUS, TEXT_MODE, PHOTOS_MODE, VIDEO_MODE, MUSIC, TAG_PEOPLE, HASHTAG,
   MUTE, UNMUTE, CHECK, CHEVRON_RIGHT, HEART, HEART_FILLED, COMMENT, SHARE_ARROW,
   BOOKMARK, BOOKMARK_FILLED, MORE_DOTS, MORE_VERT, CHEVRON_UP, CHEVRON_DOWN, BACK_ARROW,
   SEARCH, LIVE_TV, SPARKLE, CHATS, CONTACTS, FEEDS, PROFILE,
   INVITE_T_BADGE, LOCATION_PIN, GRID_2X2, FILTER_SLIDERS, PLAY_OUTLINE, CROWN, PERSON_ADD,
-  GEAR, THREE_DASHES, CAMERA, EDIT_PENCIL, SHARE_NODES, LOCK, REPOST, FRIENDS_GROUP
+  GEAR, THREE_DASHES, CAMERA, EDIT_PENCIL, SHARE_NODES, LOCK, REPOST, FRIENDS_GROUP,
+  HOME, BELL, GLOBE
 }
 
 @Composable
-private fun DesktopSvgIcon(
+internal fun DesktopSvgIcon(
   kind: DesktopIconKind,
   tint: Color,
   size: Dp = 18.dp,
@@ -2024,12 +2397,45 @@ private fun DesktopSvgIcon(
         }
         drawPath(leftArc, tint, style = stroke)
       }
+      DesktopIconKind.HOME -> {
+        val house = Path().apply {
+          moveTo(w * 0.16f, h * 0.48f)
+          lineTo(w * 0.50f, h * 0.16f)
+          lineTo(w * 0.84f, h * 0.48f)
+          lineTo(w * 0.84f, h * 0.84f)
+          lineTo(w * 0.60f, h * 0.84f)
+          lineTo(w * 0.60f, h * 0.58f)
+          lineTo(w * 0.40f, h * 0.58f)
+          lineTo(w * 0.40f, h * 0.84f)
+          lineTo(w * 0.16f, h * 0.84f)
+          close()
+        }
+        drawPath(house, tint, style = stroke)
+      }
+      DesktopIconKind.BELL -> {
+        val bell = Path().apply {
+          moveTo(w * 0.24f, h * 0.68f)
+          lineTo(w * 0.24f, h * 0.44f)
+          cubicTo(w * 0.24f, h * 0.22f, w * 0.76f, h * 0.22f, w * 0.76f, h * 0.44f)
+          lineTo(w * 0.76f, h * 0.68f)
+          lineTo(w * 0.84f, h * 0.74f)
+          lineTo(w * 0.16f, h * 0.74f)
+          close()
+        }
+        drawPath(bell, tint, style = stroke)
+        drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.84f))
+      }
+      DesktopIconKind.GLOBE -> {
+        drawCircle(tint, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+        drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), stroke.width * 0.85f)
+        drawOval(tint, topLeft = Offset(w * 0.34f, h * 0.14f), size = Size(w * 0.32f, h * 0.72f), style = Stroke(width = stroke.width * 0.85f))
+      }
     }
   }
 }
 
 @Composable
-private fun DesktopPostThemeCanvas(
+internal fun DesktopPostThemeCanvas(
   theme: SharedPostTheme,
   modifier: Modifier = Modifier,
   content: @Composable () -> Unit = {},
@@ -2120,7 +2526,7 @@ private fun DesktopPostThemeCanvas(
   }
 }
 
-private fun desktopPostTextStyle(font: SharedPostFont, ink: Color): TextStyle = when (font) {
+internal fun desktopPostTextStyle(font: SharedPostFont, ink: Color): TextStyle = when (font) {
   SharedPostFont.CLASSIC -> TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = ink)
   SharedPostFont.SERIF -> TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 27.sp, color = ink)
   SharedPostFont.HAND -> TextStyle(fontFamily = FontFamily.Cursive, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = ink)
@@ -2443,29 +2849,65 @@ private fun DesktopPostComposerOverlay(
         Column(modifier = Modifier.weight(1.05f).verticalScroll(rememberScrollState())) {
           when (mode) {
             SharedPostMode.TEXT -> {
-              val ink = if (activeTheme.isLightInk) Color.White else Color(0xFF1C1F26)
-              val cardStyle = desktopPostTextStyle(selectedFont, ink).copy(textAlign = TextAlign.Center)
-              DesktopPostThemeCanvas(
-                theme = activeTheme,
-                modifier = Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(22.dp)),
-              ) {
-                Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-                  if (textContent.isEmpty()) {
-                    Text("What's on your mind?", style = cardStyle.copy(color = ink.copy(alpha = 0.72f)), textAlign = TextAlign.Center)
+              val isPlain = SharedPostRules.isPlainTheme(selectedThemeId)
+              val maxChars = SharedPostRules.maxCharsForTheme(selectedThemeId)
+              if (isPlain) {
+                Surface(
+                  shape = RoundedCornerShape(22.dp),
+                  color = MaterialTheme.colorScheme.surface,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  modifier = Modifier.fillMaxWidth().height(360.dp),
+                ) {
+                  val plainInk = MaterialTheme.colorScheme.onSurface
+                  val plainStyle = desktopPostTextStyle(selectedFont, plainInk).copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                    textAlign = TextAlign.Start,
+                  )
+                  Box(modifier = Modifier.fillMaxSize().padding(22.dp)) {
+                    if (textContent.isEmpty()) {
+                      Text("What's on your mind?", style = plainStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant))
+                    }
+                    BasicTextField(
+                      value = textContent,
+                      onValueChange = { if (it.length <= maxChars) textContent = it },
+                      textStyle = plainStyle,
+                      cursorBrush = SolidColor(DesktopCrimson),
+                      modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp).verticalScroll(rememberScrollState()),
+                    )
+                    Text(
+                      text = "${textContent.length}/$maxChars",
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      fontSize = 12.sp,
+                      modifier = Modifier.align(Alignment.BottomEnd),
+                    )
                   }
-                  BasicTextField(
-                    value = textContent,
-                    onValueChange = { if (it.length <= SharedPostRules.MAX_TEXT_CHARS) textContent = it },
-                    textStyle = cardStyle,
-                    cursorBrush = SolidColor(ink),
-                    modifier = Modifier.fillMaxWidth(),
-                  )
-                  Text(
-                    text = "${textContent.length}/${SharedPostRules.MAX_TEXT_CHARS}",
-                    color = ink.copy(alpha = 0.8f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                  )
+                }
+              } else {
+                val ink = if (activeTheme.isLightInk) Color.White else Color(0xFF1C1F26)
+                val cardStyle = desktopPostTextStyle(selectedFont, ink).copy(textAlign = TextAlign.Center)
+                DesktopPostThemeCanvas(
+                  theme = activeTheme,
+                  modifier = Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(22.dp)),
+                ) {
+                  Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                    if (textContent.isEmpty()) {
+                      Text("What's on your mind?", style = cardStyle.copy(color = ink.copy(alpha = 0.72f)), textAlign = TextAlign.Center)
+                    }
+                    BasicTextField(
+                      value = textContent,
+                      onValueChange = { if (it.length <= maxChars) textContent = it },
+                      textStyle = cardStyle,
+                      cursorBrush = SolidColor(ink),
+                      modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                      text = "${textContent.length}/$maxChars",
+                      color = ink.copy(alpha = 0.8f),
+                      fontSize = 12.sp,
+                      modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                  }
                 }
               }
             }
@@ -2724,6 +3166,27 @@ private fun DesktopPostComposerOverlay(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+              val plainSelected = SharedPostRules.isPlainTheme(selectedThemeId)
+              Box(
+                modifier = Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .border(
+                    if (plainSelected) 2.5.dp else 1.dp,
+                    if (plainSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outlineVariant,
+                    CircleShape,
+                  )
+                  .background(MaterialTheme.colorScheme.surface)
+                  .clickable { selectedThemeId = SharedPostRules.PLAIN_THEME_ID },
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "Aa",
+                  fontSize = 13.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
               SharedPostRules.themes.forEach { t ->
                 val selected = t.id == selectedThemeId
                 Box(
@@ -2733,7 +3196,12 @@ private fun DesktopPostComposerOverlay(
                     .border(if (selected) 2.5.dp else 1.dp, if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outlineVariant, CircleShape)
                     .padding(if (selected) 3.dp else 0.dp)
                     .clip(CircleShape)
-                    .clickable { selectedThemeId = t.id },
+                    .clickable {
+                      selectedThemeId = t.id
+                      if (textContent.length > SharedPostRules.MAX_TEXT_CHARS) {
+                        textContent = textContent.take(SharedPostRules.MAX_TEXT_CHARS)
+                      }
+                    },
                 ) {
                   DesktopPostThemeCanvas(theme = t, modifier = Modifier.fillMaxSize()) {
                     if (selected) {
@@ -3152,7 +3620,7 @@ private fun DesktopContactCard(
 }
 
 @Composable
-private fun DesktopTricolorSpinner(size: Dp = 42.dp) {
+internal fun DesktopTricolorSpinner(size: Dp = 42.dp) {
   val trans = rememberInfiniteTransition()
   val deg by trans.animateFloat(
     initialValue = 0f,
@@ -3638,17 +4106,35 @@ private fun DesktopReusableFeedStage(
         }
 
         SharedPostMode.TEXT -> {
-          val theme = SharedPostRules.themes.firstOrNull { it.id == current.themeId } ?: SharedPostRules.themes.first()
-          DesktopPostThemeCanvas(
-            theme = theme,
-            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().height(360.dp).align(Alignment.Center).clip(RoundedCornerShape(22.dp)),
-          ) {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-              val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
-              Text(
-                text = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } },
-                style = desktopPostTextStyle(current.fontOption, ink).copy(textAlign = TextAlign.Center),
-              )
+          if (SharedPostRules.isPlainTheme(current.themeId)) {
+            Surface(
+              shape = RoundedCornerShape(22.dp),
+              color = MaterialTheme.colorScheme.surface,
+              modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 240.dp, max = 420.dp).align(Alignment.Center),
+            ) {
+              Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.CenterStart) {
+                Text(
+                  text = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } },
+                  color = MaterialTheme.colorScheme.onSurface,
+                  fontSize = 18.sp,
+                  lineHeight = 26.sp,
+                  modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+              }
+            }
+          } else {
+            val theme = SharedPostRules.themes.firstOrNull { it.id == current.themeId } ?: SharedPostRules.themes.first()
+            DesktopPostThemeCanvas(
+              theme = theme,
+              modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().height(360.dp).align(Alignment.Center).clip(RoundedCornerShape(22.dp)),
+            ) {
+              Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
+                Text(
+                  text = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } },
+                  style = desktopPostTextStyle(current.fontOption, ink).copy(textAlign = TextAlign.Center),
+                )
+              }
             }
           }
         }
@@ -3966,7 +4452,7 @@ private fun DesktopFeedSvgRailAction(
 }
 
 @Composable
-private fun DesktopDialogButton(label: String, onClick: () -> Unit) {
+internal fun DesktopDialogButton(label: String, onClick: () -> Unit) {
   Surface(
     onClick = onClick,
     shape = RoundedCornerShape(12.dp),
@@ -3985,6 +4471,7 @@ private fun DesktopFeedSearchOverlay(
   shortcuts: List<DesktopSearchShortcut>,
   query: String,
   activeShortcut: String,
+  modeGroup: SharedFeedModeGroup = SharedFeedModeGroup.REELS,
   contentPreferences: DesktopContentPreferences = DesktopContentPreferences(),
   onQueryChanged: (String) -> Unit,
   onShortcutSelected: (String) -> Unit,
@@ -4072,7 +4559,8 @@ private fun DesktopFeedSearchOverlay(
               DesktopSvgIcon(DesktopIconKind.SEARCH, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp)
               Spacer(modifier = Modifier.width(8.dp))
               Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) Text("Search videos, hashtags, audio...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                val hint = if (modeGroup == SharedFeedModeGroup.HOME) "Search posts, hashtags, people..." else "Search videos, hashtags, audio..."
+                if (query.isEmpty()) Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 BasicTextField(
                   value = query,
                   onValueChange = { onQueryChanged(it.take(80)) },
@@ -4104,7 +4592,8 @@ private fun DesktopFeedSearchOverlay(
       HorizontalDivider()
       if (results.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          Text("No videos found", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+          val emptyMsg = if (modeGroup == SharedFeedModeGroup.HOME) "No posts found" else "No videos found"
+          Text(emptyMsg, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
         }
       } else {
         LazyVerticalGrid(
@@ -4140,6 +4629,19 @@ private fun DesktopFeedSearchOverlay(
                     contentScale = ContentScale.Fit,
                     fallback = {},
                   )
+                } else if (SharedPostRules.isPlainTheme(item.themeId)) {
+                  Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                      Text(
+                        text = item.textContent.ifBlank { item.caption },
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.Center),
+                      )
+                    }
+                  }
                 } else {
                   DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
                     val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
@@ -4234,7 +4736,7 @@ private fun formatDesktopProfileCount(count: Long): String {
 }
 
 @Composable
-private fun DesktopRemoteCachedImage(
+internal fun DesktopRemoteCachedImage(
   apiClient: DesktopApiClient,
   pathOrUrl: String,
   modifier: Modifier = Modifier,
@@ -5051,18 +5553,38 @@ private fun DesktopUserProfileScreen(
                     .clickable { onOpenPostAtIndex(filteredPosts, idx) },
                 ) {
                   if (post.mode == SharedPostMode.TEXT) {
-                    DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
-                      Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
-                        val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
-                        Text(
-                          text = post.textContent.ifBlank { post.caption },
-                          color = ink,
-                          fontSize = 12.sp,
-                          fontWeight = FontWeight.Bold,
-                          textAlign = TextAlign.Center,
-                          maxLines = 4,
-                          overflow = TextOverflow.Ellipsis,
-                        )
+                    if (SharedPostRules.isPlainTheme(post.themeId)) {
+                      Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxSize(),
+                      ) {
+                        Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                          Text(
+                            text = post.textContent.ifBlank { post.caption },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                        }
+                      }
+                    } else {
+                      DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                          val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
+                          Text(
+                            text = post.textContent.ifBlank { post.caption },
+                            color = ink,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                        }
                       }
                     }
                   } else {

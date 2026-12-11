@@ -637,6 +637,10 @@ class FeedCommentsController(
         } else {
           s.commentsState
         },
+        homeFeedState = s.homeFeedState.copy(
+          forYouItems = s.homeFeedState.forYouItems.map { if (it.postId == postId) it.copy(commentsCount = clean) else it },
+          followingItems = s.homeFeedState.followingItems.map { if (it.postId == postId) it.copy(commentsCount = clean) else it },
+        ),
         feedsState = s.feedsState.copy(
           searchResults = s.feedsState.searchResults.map { if (it.postId == postId) it.copy(commentsCount = clean) else it },
           searchViewerItems = s.feedsState.searchViewerItems?.map { if (it.postId == postId) it.copy(commentsCount = clean) else it },

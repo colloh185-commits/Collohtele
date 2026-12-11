@@ -636,27 +636,57 @@ fun ReusableVideoFeedScreen(
               }
 
               PostMode.TEXT -> {
-                val theme = TelefamPostRules.findTheme(item.themeId)
-                val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
-                PostThemeCanvasBox(
-                  theme = theme,
-                  modifier = Modifier
-                    .padding(horizontal = 20.dp)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .clip(RoundedCornerShape(24.dp)),
-                ) {
-                  Box(
+                if (TelefamPostRules.isPlainTheme(item.themeId)) {
+                  Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
-                      .fillMaxSize()
-                      .padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                      .padding(horizontal = 20.dp)
+                      .widthIn(max = 520.dp)
+                      .fillMaxWidth()
+                      .heightIn(min = 240.dp, max = 420.dp),
                   ) {
-                    Text(
-                      text = item.textContent,
-                      style = postCardTextStyle(item.fontOption, ink).copy(textAlign = TextAlign.Center),
-                    )
+                    Column(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp)
+                        .verticalScroll(rememberScrollState()),
+                      verticalArrangement = Arrangement.Center,
+                    ) {
+                      Text(
+                        text = item.textContent,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                          fontSize = 16.sp,
+                          lineHeight = 24.sp,
+                          color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                      )
+                    }
+                  }
+                } else {
+                  val theme = TelefamPostRules.findTheme(item.themeId)
+                  val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
+                  PostThemeCanvasBox(
+                    theme = theme,
+                    modifier = Modifier
+                      .padding(horizontal = 20.dp)
+                      .widthIn(max = 520.dp)
+                      .fillMaxWidth()
+                      .height(340.dp)
+                      .clip(RoundedCornerShape(24.dp)),
+                  ) {
+                    Box(
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = item.textContent,
+                        style = postCardTextStyle(item.fontOption, ink).copy(textAlign = TextAlign.Center),
+                      )
+                    }
                   }
                 }
               }

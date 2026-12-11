@@ -186,6 +186,16 @@ func (h *Handler) handleCreatePostComment(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if ctx.Post != nil && ctx.Post.AuthorUserID != claims.UserID {
+		kind := "comment"
+		title := "New comment"
+		if resp.Comment.ParentCommentID != "" {
+			kind = "reply"
+			title = "New reply"
+		}
+		h.emitUserNotification(ctx.Post.AuthorUserID, claims.UserID, kind, title, resp.Comment.Text, postID, resp.Comment.CommentID, "")
+	}
+
 	h.audit.Record(claims.UserID, "post_comment_created", deviceFP, ipFP, map[string]string{
 		"post_id":    postID,
 		"comment_id": resp.Comment.CommentID,

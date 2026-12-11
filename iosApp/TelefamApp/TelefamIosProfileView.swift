@@ -832,6 +832,9 @@ struct TelefamIosProfileView: View {
     @ObservedObject var contactsStore: TelefamContactsStore
     @ObservedObject var feedStore: TelefamIosFeedStore
     @ObservedObject var settingsStore: TelefamIosSettingsStore
+    @ObservedObject var commentsStore: TelefamIosCommentsStore
+    @ObservedObject var chatStore: TelefamIosChatStore
+    @ObservedObject var starsStore: TelefamIosStarsStore
     @StateObject private var profileStore: TelefamIosProfileStore
 
     let isEmbeddedOwnProfileTab: Bool
@@ -870,6 +873,9 @@ struct TelefamIosProfileView: View {
         contactsStore: TelefamContactsStore,
         feedStore: TelefamIosFeedStore,
         settingsStore: TelefamIosSettingsStore,
+        commentsStore: TelefamIosCommentsStore,
+        chatStore: TelefamIosChatStore,
+        starsStore: TelefamIosStarsStore,
         themeMode: Binding<TelefamThemeMode>,
         onBack: @escaping () -> Void,
         onOpenUserProfile: @escaping (String) -> Void,
@@ -885,6 +891,9 @@ struct TelefamIosProfileView: View {
         self.contactsStore = contactsStore
         self.feedStore = feedStore
         self.settingsStore = settingsStore
+        self.commentsStore = commentsStore
+        self.chatStore = chatStore
+        self.starsStore = starsStore
         self._themeMode = themeMode
         self.onBack = onBack
         self.onOpenUserProfile = onOpenUserProfile
@@ -1223,35 +1232,49 @@ struct TelefamIosProfileView: View {
         }
         .fullScreenCover(isPresented: Binding(get: { viewerPosts != nil }, set: { if !$0 { viewerPosts = nil } })) {
             if let vPosts = viewerPosts {
-                TelefamIosFeedView(
-                    store: feedStore,
-                    contactsStore: contactsStore,
-                    settingsStore: settingsStore,
-                    items: vPosts,
-                    initialIndex: viewerStartIndex,
-                    isStandaloneViewer: true,
-                    bottomChromePadding: 0,
-                    onLiveClick: {},
-                    onSearchClick: { viewerPosts = nil },
-                    onBackClick: { viewerPosts = nil },
-                    onCommentClick: { profileStore.showToast("Comments — Coming soon") },
-                    onEditOwnerPost: { item in
-                        viewerPosts = nil
-                        onEditOwnerPost(item)
-                    },
-                    onTapHashtag: { tag, mode in
-                        viewerPosts = nil
-                        onTapHashtag(tag, mode)
-                    },
-                    onTapAudio: { song, mode in
-                        viewerPosts = nil
-                        onTapAudio(song, mode)
-                    },
-                    onOpenAuthorProfile: { uid in
-                        viewerPosts = nil
-                        onOpenUserProfile(uid)
+                ZStack {
+                    TelefamIosFeedView(
+                        store: feedStore,
+                        contactsStore: contactsStore,
+                        settingsStore: settingsStore,
+                        items: vPosts,
+                        initialIndex: viewerStartIndex,
+                        isStandaloneViewer: true,
+                        bottomChromePadding: 0,
+                        onLiveClick: {},
+                        onSearchClick: { viewerPosts = nil },
+                        onBackClick: { viewerPosts = nil },
+                        onCommentClick: { item in commentsStore.open(post: item) },
+                        onEditOwnerPost: { item in
+                            viewerPosts = nil
+                            onEditOwnerPost(item)
+                        },
+                        onTapHashtag: { tag, mode in
+                            viewerPosts = nil
+                            onTapHashtag(tag, mode)
+                        },
+                        onTapAudio: { song, mode in
+                            viewerPosts = nil
+                            onTapAudio(song, mode)
+                        },
+                        onOpenAuthorProfile: { uid in
+                            viewerPosts = nil
+                            onOpenUserProfile(uid)
+                        }
+                    )
+                    if commentsStore.activePost != nil {
+                        TelefamIosCommentsOverlayView(
+                            commentsStore: commentsStore,
+                            chatStore: chatStore,
+                            starsStore: starsStore,
+                            handleStarsModalInline: true,
+                            onOpenProfile: { uid in
+                                viewerPosts = nil
+                                onOpenUserProfile(uid)
+                            }
+                        )
                     }
-                )
+                }
                 .preferredColorScheme(themeMode.preferredColorScheme)
             }
         }
