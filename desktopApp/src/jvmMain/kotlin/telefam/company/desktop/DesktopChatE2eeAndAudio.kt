@@ -61,9 +61,31 @@ data class DesktopEncryptedEnvelope(
   val encryptionScheme: String = "telefam_ecdh_v1",
 )
 
-private object DesktopLocalVaultCrypto {
+internal object DesktopLocalVaultCrypto {
   private val appDir = File(System.getProperty("user.home"), ".telefam").apply {
     if (!exists()) mkdirs()
+  }
+
+  fun purgeAllChatCaches() {
+    runCatching {
+      appDir.listFiles()?.forEach { f ->
+        if (f.isFile && (f.name.startsWith("chat_cache_") || f.name.startsWith("e2ee_keys_"))) {
+          f.delete()
+        }
+      }
+      File(appDir, "voices").listFiles()?.forEach { it.delete() }
+    }
+  }
+
+  fun purgeCachesNotOwnedBy(userId: String) {
+    val suffix = "${userId.ifBlank { "anon" }}.dat"
+    runCatching {
+      appDir.listFiles()?.forEach { f ->
+        if (f.isFile && (f.name.startsWith("chat_cache_") || f.name.startsWith("e2ee_keys_")) && !f.name.endsWith(suffix)) {
+          f.delete()
+        }
+      }
+    }
   }
 
   private fun deriveLocalKey(tag: String): SecretKey {
@@ -142,8 +164,6 @@ class DesktopE2eeEngine(private val ownerUserId: String) {
     val idPubB64 = b64(withSignalPrefix(identityPubRaw32))
     val spkPubB64 = b64(withSignalPrefix(spkPubRaw32))
     val spkSigB64 = b64(hmacSha256(identityPubRaw32, withSignalPrefix(spkPubRaw32)))
-    val kyberFakePub = ByteArray(32).also { rng.nextBytes(it) }
-    val kyberSig = hmacSha256(identityPubRaw32, kyberFakePub)
     buildString {
       append('{')
       append("\"registration_id\":").append(registrationId).append(',')
@@ -151,9 +171,6 @@ class DesktopE2eeEngine(private val ownerUserId: String) {
       append("\"signed_prekey_id\":").append(signedPreKeyId).append(',')
       append("\"signed_prekey_pub_b64\":\"").append(spkPubB64).append("\",")
       append("\"signed_prekey_sig_b64\":\"").append(spkSigB64).append("\",")
-      append("\"kyber_prekey_id\":1,")
-      append("\"kyber_prekey_pub_b64\":\"").append(b64(kyberFakePub)).append("\",")
-      append("\"kyber_prekey_sig_b64\":\"").append(b64(kyberSig)).append("\",")
       append("\"one_time_prekeys\":[")
       preKeys.entries.forEachIndexed { index, (id, pair) ->
         if (index > 0) append(',')
@@ -581,6 +598,7 @@ class DesktopChatLocalStore(private val ownerUserId: String) {
     append("\"star_gift_tx_id\":\"").append(DesktopJson.escape(m.starGiftTxId)).append("\",")
     append("\"star_gift_verified\":").append(m.starGiftVerified).append(',')
     append("\"edited_at_ms\":").append(m.editedAtMs).append(',')
+    append("\"receipt_updated_at_ms\":").append(m.receiptUpdatedAtMs).append(',')
     append("\"created_at_ms\":").append(m.createdAtMs)
     append('}')
   }
@@ -612,6 +630,7 @@ class DesktopChatLocalStore(private val ownerUserId: String) {
     starGiftTxId = DesktopJson.str(m, "star_gift_tx_id"),
     starGiftVerified = DesktopJson.bool(m, "star_gift_verified"),
     editedAtMs = DesktopJson.long(m, "edited_at_ms", 0L),
+    receiptUpdatedAtMs = DesktopJson.long(m, "receipt_updated_at_ms", 0L),
     createdAtMs = DesktopJson.long(m, "created_at_ms", 0L),
   )
 
@@ -943,6 +962,7 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
 
   @Volatile private var socket: WebSocket? = null
   private var job: Job? = null
+  private val connectEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
   fun isConnected(): Boolean = socket != null
 
@@ -954,6 +974,8 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
     if (job?.isActive == true && socket != null) return
 
     disconnect()
+    val epoch = connectEpoch.incrementAndGet()
+    val expectedUserId = session.userId
     val wsBase = when {
       base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
       base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
@@ -962,20 +984,26 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
 
     job = scope.launch {
       var attempt = 0
-      while (isActive) {
+      while (isActive && connectEpoch.get() == epoch) {
         val currentSession = apiClient.currentSessionSnapshot()
-        if (!currentSession.isAuthenticated || currentSession.accessToken.isBlank()) break
+        if (!currentSession.isAuthenticated || currentSession.accessToken.isBlank() || currentSession.userId != expectedUserId) break
 
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
         val listener = object : WebSocket.Listener {
           private val sb = StringBuilder()
           override fun onOpen(webSocket: WebSocket) {
+            if (connectEpoch.get() != epoch) {
+              runCatching { webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "stale") }
+              done.complete(Unit)
+              return
+            }
             attempt = 0
             socket = webSocket
             webSocket.request(1)
           }
 
           override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+            if (connectEpoch.get() != epoch) return null
             sb.append(data)
             if (last) {
               parseWs(sb.toString())?.let { _events.tryEmit(it) }
@@ -1008,13 +1036,16 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
         }
 
         val pinger = launch {
-          while (isActive && !done.isCompleted) {
+          while (isActive && !done.isCompleted && connectEpoch.get() == epoch) {
             delay(25_000L)
-            socket?.sendText("""{"event":"ping"}""", true)
+            if (connectEpoch.get() == epoch) {
+              socket?.sendText("""{"event":"ping"}""", true)
+            }
           }
         }
         done.await()
         pinger.cancel()
+        if (connectEpoch.get() != epoch) break
         attempt++
         delay((1500L shl attempt.coerceAtMost(4)).coerceAtMost(24_000L))
       }
@@ -1057,6 +1088,7 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
   }
 
   fun disconnect() {
+    connectEpoch.incrementAndGet()
     job?.cancel()
     job = null
     runCatching { socket?.sendClose(WebSocket.NORMAL_CLOSURE, "signout") }
@@ -1072,6 +1104,7 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
       conversationId = DesktopJson.str(m, "conversation_id"),
       userId = DesktopJson.str(m, "user_id"),
       messageId = DesktopJson.str(m, "message_id"),
+      clientOpId = DesktopJson.str(m, "client_op_id"),
       status = DesktopJson.str(m, "status"),
       typingMode = DesktopJson.str(m, "typing_mode"),
       isOnline = DesktopJson.bool(m, "is_online"),
@@ -1088,6 +1121,7 @@ class DesktopChatWebSocketClient(private val apiClient: DesktopApiClient) {
       mediaB64 = DesktopJson.str(m, "media_b64").ifBlank { DesktopJson.str(m, "data_b64") },
       videoWidth = DesktopJson.long(m, "video_width", DesktopJson.long(m, "width", 0L)).toInt(),
       videoHeight = DesktopJson.long(m, "video_height", DesktopJson.long(m, "height", 0L)).toInt(),
+      receiptUpdatedAtMs = DesktopJson.long(m, "receipt_updated_at_ms", 0L),
       timestampMs = DesktopJson.long(m, "timestamp_ms", System.currentTimeMillis()),
     )
   }.getOrNull()

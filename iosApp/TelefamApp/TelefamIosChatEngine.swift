@@ -147,11 +147,6 @@ final class TelefamIosE2eeManager {
             for: spkPubWire,
             using: SymmetricKey(data: identityPriv.publicKey.rawRepresentation)
         )
-        let kyberRandom = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let kyberSig = HMAC<SHA256>.authenticationCode(
-            for: kyberRandom,
-            using: SymmetricKey(data: identityPriv.publicKey.rawRepresentation)
-        )
         let otks: [[String: Any]] = preKeys.keys.sorted().compactMap { id in
             guard let kp = preKeys[id] else { return nil }
             let wire = Data([0x05]) + kp.publicKey.rawRepresentation
@@ -163,9 +158,6 @@ final class TelefamIosE2eeManager {
             "signed_prekey_id": 1,
             "signed_prekey_pub_b64": spkPubWire.base64EncodedString(),
             "signed_prekey_sig_b64": Data(sigMac).base64EncodedString(),
-            "kyber_prekey_id": 1,
-            "kyber_prekey_pub_b64": kyberRandom.base64EncodedString(),
-            "kyber_prekey_sig_b64": Data(kyberSig).base64EncodedString(),
             "one_time_prekeys": otks
         ]
     }
@@ -271,13 +263,20 @@ final class TelefamIosE2eeManager {
     }
 }
 
-private enum TelefamIosChatVault {
+enum TelefamIosChatVault {
     private static func dir() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let folder = base.appendingPathComponent("TelefamChatVault", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+
+    static func purgeAll() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let folder = base.appendingPathComponent("TelefamChatVault", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private static func key(uid: String) -> SymmetricKey {
@@ -397,6 +396,7 @@ struct TelefamIosChatMessage: Codable, Identifiable, Equatable {
     var starGiftAmount: Int64 = 0
     var starGiftTxId: String = ""
     var starGiftVerified: Bool = false
+    var receiptUpdatedAtMs: Int64 = 0
     var editedAtMs: Int64 = 0
     var createdAtMs: Int64 = 0
 
@@ -426,6 +426,7 @@ struct TelefamIosChatMessage: Codable, Identifiable, Equatable {
         starGiftAmount: Int64 = 0,
         starGiftTxId: String = "",
         starGiftVerified: Bool = false,
+        receiptUpdatedAtMs: Int64 = 0,
         editedAtMs: Int64 = 0,
         createdAtMs: Int64 = 0
     ) {
@@ -454,6 +455,7 @@ struct TelefamIosChatMessage: Codable, Identifiable, Equatable {
         self.starGiftAmount = starGiftAmount
         self.starGiftTxId = starGiftTxId
         self.starGiftVerified = starGiftVerified
+        self.receiptUpdatedAtMs = receiptUpdatedAtMs
         self.editedAtMs = editedAtMs
         self.createdAtMs = createdAtMs
     }
@@ -485,6 +487,7 @@ struct TelefamIosChatMessage: Codable, Identifiable, Equatable {
         starGiftAmount = (try? c.decodeIfPresent(Int64.self, forKey: .starGiftAmount)) ?? 0
         starGiftTxId = (try? c.decodeIfPresent(String.self, forKey: .starGiftTxId)) ?? ""
         starGiftVerified = (try? c.decodeIfPresent(Bool.self, forKey: .starGiftVerified)) ?? false
+        receiptUpdatedAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .receiptUpdatedAtMs)) ?? 0
         editedAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .editedAtMs)) ?? 0
         createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? 0
     }
@@ -994,6 +997,7 @@ final class TelefamIosChatStore: ObservableObject {
     private let tokenProvider: () -> String
     private let deviceFingerprint: String
     private let soundsEnabledProvider: () -> Bool
+    private let typingEnabledProvider: () -> Bool
 
     var currentUserId: String { attachedUserId }
     var authBearerToken: String { tokenProvider() }
@@ -1019,6 +1023,8 @@ final class TelefamIosChatStore: ObservableObject {
     private var peerKeys: [String: String] = [:]
     private var keysUploadedThisSession: Bool = false
     private var isWsConnected: Bool = false
+    private var wsEpoch: Int = 0
+    private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
 
     private var wsTask: URLSessionWebSocketTask?
     private var maintenanceTask: Task<Void, Never>?
@@ -1039,13 +1045,15 @@ final class TelefamIosChatStore: ObservableObject {
         userIdProvider: @escaping () -> String,
         tokenProvider: @escaping () -> String,
         deviceFingerprint: String,
-        soundsEnabledProvider: @escaping () -> Bool
+        soundsEnabledProvider: @escaping () -> Bool,
+        typingEnabledProvider: @escaping () -> Bool = { true }
     ) {
         self.baseURL = baseURL
         self.userIdProvider = userIdProvider
         self.tokenProvider = tokenProvider
         self.deviceFingerprint = deviceFingerprint
         self.soundsEnabledProvider = soundsEnabledProvider
+        self.typingEnabledProvider = typingEnabledProvider
 
         screenshotObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.userDidTakeScreenshotNotification,
@@ -1065,13 +1073,59 @@ final class TelefamIosChatStore: ObservableObject {
         burnTask?.cancel()
         callPollTask?.cancel()
         callTimerTask?.cancel()
+        typingExpiryTasks.values.forEach { $0.cancel() }
         callMedia.stopAll()
+    }
+
+    func detachForSignOut() {
+        wsEpoch += 1
+        isWsConnected = false
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+        burnTask?.cancel()
+        burnTask = nil
+        callPollTask?.cancel()
+        callPollTask = nil
+        callTimerTask?.cancel()
+        callTimerTask = nil
+        typingExpiryTasks.values.forEach { $0.cancel() }
+        typingExpiryTasks.removeAll()
+        audio.stopPlayback()
+        _ = audio.stopRecording(discard: true)
+        callMedia.stopAll()
+        attachedUserId = ""
+        e2ee = nil
+        keysUploadedThisSession = false
+        allConvs = [:]
+        allMsgs = [:]
+        allFlags = [:]
+        pendingOps = [:]
+        peerKeys = [:]
+        typingModeByConv = [:]
+        conversations = []
+        archivedConversations = []
+        activeConversationId = nil
+        activeMessages = []
+        activeSecurityFlags = []
+        greetingSticker = nil
+        searchConvs = []
+        searchMessages = []
+        searchPeople = []
+        undoBanner = nil
+        dissolvingIds = []
+        playingMessageId = nil
+        activeViewOnceMsg = nil
+        viewOnceRemainingSec = 0
+        activeCall = nil
     }
 
     func attachIfNeeded() {
         let uid = userIdProvider().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !uid.isEmpty else { return }
+        guard !uid.isEmpty, !tokenProvider().isEmpty else { return }
         guard uid != attachedUserId || e2ee == nil else { return }
+        detachForSignOut()
         attachedUserId = uid
         keysUploadedThisSession = false
         e2ee = TelefamIosE2eeManager(ownerUserId: uid)
@@ -1330,11 +1384,20 @@ final class TelefamIosChatStore: ObservableObject {
         let persisted = parseMessage(mObj, fallbackPlain: msg.plainText, localPath: msg.mediaLocalPath)
         guard !persisted.messageId.isEmpty else { return false }
         allMsgs.removeValue(forKey: msg.messageId)
+        if !msg.clientOpId.isEmpty {
+            pendingOps.removeValue(forKey: msg.clientOpId)
+            for (k, existing) in allMsgs where existing.clientOpId == msg.clientOpId && k != persisted.messageId {
+                allMsgs.removeValue(forKey: k)
+            }
+        }
         allMsgs[persisted.messageId] = persisted
         if var c = allConvs[targetConvId] {
             c.lastMessageId = persisted.messageId
+            c.lastSenderId = persisted.senderUserId
+            c.lastMessageType = persisted.messageType
             c.lastDeliveryStatus = persisted.deliveryStatus
             c.lastMessagePreviewPlain = previewText(for: persisted)
+            c.lastMessageAtMs = persisted.createdAtMs
             c.updatedAtMs = persisted.createdAtMs
             allConvs[targetConvId] = c
         }
@@ -1713,12 +1776,13 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     func sendTypingWs(convId: String, mode: String) {
-        guard !convId.hasPrefix("local_direct_") else { return }
-        if let conv = allConvs[convId] {
-            if conv.permissions.isBlocked || !conv.permissions.showTypingIndicator { return }
-        }
+        guard !convId.hasPrefix("local_direct_"), !attachedUserId.isEmpty, !tokenProvider().isEmpty else { return }
+        let normalizedMode = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isStopping = normalizedMode.isEmpty || normalizedMode == "idle"
+        if !isStopping && !typingEnabledProvider() { return }
+        if let conv = allConvs[convId], conv.permissions.isBlocked { return }
         if isWsConnected,
-           let json = try? JSONSerialization.data(withJSONObject: ["event": "typing", "conversation_id": convId, "typing_mode": mode]),
+           let json = try? JSONSerialization.data(withJSONObject: ["event": "typing", "conversation_id": convId, "typing_mode": normalizedMode]),
            let str = String(data: json, encoding: .utf8) {
             wsTask?.send(.string(str)) { [weak self] err in
                 if err != nil {
@@ -1728,7 +1792,7 @@ final class TelefamIosChatStore: ObservableObject {
             return
         }
         Task {
-            guard let body = try? JSONSerialization.data(withJSONObject: ["typing_mode": mode]) else { return }
+            guard let body = try? JSONSerialization.data(withJSONObject: ["typing_mode": normalizedMode]) else { return }
             let cidEnc = convId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? convId
             let req = authorizedRequest(path: "v1/chat/conversations/\(cidEnc)/typing", method: "POST", body: body)
             _ = await perform(req)
@@ -1745,38 +1809,51 @@ final class TelefamIosChatStore: ObservableObject {
     private func connectWebSocket() {
         isWsConnected = false
         wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
+        let tok = tokenProvider()
+        guard !attachedUserId.isEmpty, !tok.isEmpty else { return }
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return }
         comps.scheme = (baseURL.scheme == "https") ? "wss" : "ws"
         comps.path = "/v1/chat/ws"
         guard let wsUrl = comps.url else { return }
+        wsEpoch += 1
+        let epoch = wsEpoch
         var req = URLRequest(url: wsUrl)
-        let tok = tokenProvider()
-        if !tok.isEmpty { req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization") }
+        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
         let task = URLSession.shared.webSocketTask(with: req)
         wsTask = task
         task.resume()
         task.sendPing { [weak self] err in
-            Task { @MainActor in self?.isWsConnected = (err == nil) }
+            Task { @MainActor in
+                guard let self, self.wsEpoch == epoch, !self.attachedUserId.isEmpty else { return }
+                self.isWsConnected = (err == nil)
+            }
         }
-        receiveNextWsFrame(task)
+        receiveNextWsFrame(task, epoch: epoch)
     }
 
-    private func receiveNextWsFrame(_ task: URLSessionWebSocketTask) {
+    private func receiveNextWsFrame(_ task: URLSessionWebSocketTask, epoch: Int) {
         task.receive { [weak self] res in
             guard let self else { return }
             switch res {
             case .success(let msg):
-                Task { @MainActor in self.isWsConnected = true }
-                if case .string(let text) = msg, let data = text.data(using: .utf8),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    Task { @MainActor in await self.handleWsDict(obj) }
+                Task { @MainActor in
+                    guard self.wsEpoch == epoch, !self.attachedUserId.isEmpty else { return }
+                    self.isWsConnected = true
+                    if case .string(let text) = msg, let data = text.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        await self.handleWsDict(obj)
+                    }
+                    self.receiveNextWsFrame(task, epoch: epoch)
                 }
-                self.receiveNextWsFrame(task)
             case .failure:
-                Task { @MainActor in self.isWsConnected = false }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
-                    self?.connectWebSocket()
+                Task { @MainActor in
+                    guard self.wsEpoch == epoch, !self.attachedUserId.isEmpty, !self.tokenProvider().isEmpty else { return }
+                    self.isWsConnected = false
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    guard self.wsEpoch == epoch, !self.attachedUserId.isEmpty, !self.tokenProvider().isEmpty else { return }
+                    self.connectWebSocket()
                 }
             }
         }
@@ -1794,6 +1871,7 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     private func handleWsDict(_ obj: [String: Any]) async {
+        guard !attachedUserId.isEmpty, !tokenProvider().isEmpty else { return }
         let ev = obj["event"] as? String ?? ""
         let cid = obj["conversation_id"] as? String ?? ""
         let uid = obj["user_id"] as? String ?? ""
@@ -1801,15 +1879,25 @@ final class TelefamIosChatStore: ObservableObject {
         switch ev {
         case "typing":
             if !cid.isEmpty && uid != attachedUserId {
-                let mode = obj["typing_mode"] as? String ?? ""
-                typingModeByConv[cid] = mode
-                if mode == "typing" {
-                    let muted = allConvs[cid]?.isMuted == true
-                    audio.playTone(freqStart: 420, freqEnd: 480, durationMs: 32, gain: 0.08, enabled: soundsEnabledProvider() && !muted)
-                }
-                Task {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    if typingModeByConv[cid] == mode { typingModeByConv.removeValue(forKey: cid) }
+                let rawMode = (obj["typing_mode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                typingExpiryTasks[cid]?.cancel()
+                typingExpiryTasks.removeValue(forKey: cid)
+                if rawMode.isEmpty || rawMode == "idle" {
+                    typingModeByConv.removeValue(forKey: cid)
+                } else {
+                    typingModeByConv[cid] = rawMode
+                    if rawMode == "typing" {
+                        let muted = allConvs[cid]?.isMuted == true
+                        audio.playTone(freqStart: 420, freqEnd: 480, durationMs: 32, gain: 0.08, enabled: soundsEnabledProvider() && !muted)
+                    }
+                    typingExpiryTasks[cid] = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 4_500_000_000)
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            self?.typingModeByConv.removeValue(forKey: cid)
+                            self?.typingExpiryTasks.removeValue(forKey: cid)
+                        }
+                    }
                 }
             }
         case "presence":
@@ -1822,6 +1910,21 @@ final class TelefamIosChatStore: ObservableObject {
         case "new_message", "message_new", "message_edited":
             let starAmt = (obj["star_gift_amount"] as? NSNumber)?.int64Value ?? 0
             if starAmt > 0 { onStarWsEvent?(obj) }
+            if ev == "new_message" || ev == "message_new" {
+                let cOpId = obj["client_op_id"] as? String ?? ""
+                if !cOpId.isEmpty {
+                    pendingOps.removeValue(forKey: cOpId)
+                    for (k, existing) in allMsgs where existing.clientOpId == cOpId {
+                        allMsgs.removeValue(forKey: k)
+                    }
+                }
+                if !mid.isEmpty && !uid.isEmpty && uid != attachedUserId && activeConversationId != cid {
+                    if let body = try? JSONSerialization.data(withJSONObject: ["status": "delivered"]) {
+                        let mEnc = mid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? mid
+                        _ = await perform(authorizedRequest(path: "v1/chat/messages/\(mEnc)/receipt", method: "POST", body: body))
+                    }
+                }
+            }
             if !cid.isEmpty { await syncMessages(convId: cid) }
             await refreshConversations(archived: false)
         case "conversation_updated":
@@ -1845,8 +1948,17 @@ final class TelefamIosChatStore: ObservableObject {
             if activeConversationId == cid { publishActiveMessages(cid) }
         case "message_receipt":
             if var m = allMsgs[mid], let st = obj["status"] as? String {
+                let updatedAt = (obj["receipt_updated_at_ms"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970 * 1000)
                 m.deliveryStatus = st
+                m.receiptUpdatedAtMs = max(m.receiptUpdatedAtMs, updatedAt)
                 allMsgs[mid] = m
+                if st == "seen" && m.senderUserId == attachedUserId {
+                    for (k, var earlier) in allMsgs where earlier.conversationId == m.conversationId && earlier.senderUserId == attachedUserId && earlier.createdAtMs <= m.createdAtMs && earlier.deliveryStatus != "seen" {
+                        earlier.deliveryStatus = "seen"
+                        earlier.receiptUpdatedAtMs = max(earlier.receiptUpdatedAtMs, updatedAt)
+                        allMsgs[k] = earlier
+                    }
+                }
                 if var c = allConvs[m.conversationId], c.lastMessageId == mid {
                     c.lastDeliveryStatus = st
                     allConvs[m.conversationId] = c
@@ -2245,8 +2357,9 @@ final class TelefamIosChatStore: ObservableObject {
     }
 
     func syncMessages(convId: String) async {
+        guard !attachedUserId.isEmpty, !tokenProvider().isEmpty else { return }
         let sinceMs = allMsgs.values.filter { $0.conversationId == convId && $0.syncState == "synced" }
-            .map { max($0.createdAtMs, $0.editedAtMs) }.max() ?? 0
+            .map { max($0.createdAtMs, max($0.editedAtMs, $0.receiptUpdatedAtMs)) }.max() ?? 0
         let enc = convId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? convId
         let req = authorizedRequest(path: "v1/chat/conversations/\(enc)/messages", method: "GET", query: sinceMs > 0 ? "since_ms=\(sinceMs)" : nil)
         guard let (data, h) = await perform(req), (200...299).contains(h.statusCode),
@@ -2260,18 +2373,35 @@ final class TelefamIosChatStore: ObservableObject {
                 allConvs[parsed.conversationId] = parsed
             }
         }
+        let allowSeen = allConvs[convId]?.permissions.showReadReceipts ?? true
         var newIncoming = false
         for item in (root["messages"] as? [[String: Any]] ?? []) {
-            let existingPath = allMsgs[item["message_id"] as? String ?? ""]?.mediaLocalPath ?? ""
-            var msg = parseMessage(item, fallbackPlain: "", localPath: existingPath)
+            let midStr = item["message_id"] as? String ?? ""
+            let existing = allMsgs[midStr]
+            var msg = parseMessage(item, fallbackPlain: existing?.plainText ?? "", localPath: existing?.mediaLocalPath ?? "")
             if !msg.messageId.isEmpty {
-                if allMsgs[msg.messageId] == nil && msg.senderUserId != attachedUserId { newIncoming = true }
-                if msg.senderUserId != attachedUserId && msg.deliveryStatus != "seen" {
-                    let st = (activeConversationId == convId) ? "seen" : "delivered"
-                    msg.deliveryStatus = st
-                    if let body = try? JSONSerialization.data(withJSONObject: ["status": st]) {
-                        let mEnc = msg.messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? msg.messageId
-                        _ = await perform(authorizedRequest(path: "v1/chat/messages/\(mEnc)/receipt", method: "POST", body: body))
+                if !msg.clientOpId.isEmpty {
+                    pendingOps.removeValue(forKey: msg.clientOpId)
+                    for (k, stale) in allMsgs where stale.clientOpId == msg.clientOpId && k != msg.messageId {
+                        if msg.plainText == "[Encrypted message]" && !stale.plainText.isEmpty {
+                            msg.plainText = stale.plainText
+                        }
+                        allMsgs.removeValue(forKey: k)
+                    }
+                }
+                if existing == nil && msg.senderUserId != attachedUserId { newIncoming = true }
+                if msg.senderUserId != attachedUserId {
+                    let targetStatus: String? = if activeConversationId == convId && allowSeen {
+                        (msg.deliveryStatus != "seen") ? "seen" : nil
+                    } else {
+                        (msg.deliveryStatus == "sent") ? "delivered" : nil
+                    }
+                    if let st = targetStatus {
+                        msg.deliveryStatus = st
+                        if let body = try? JSONSerialization.data(withJSONObject: ["status": st]) {
+                            let mEnc = msg.messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? msg.messageId
+                            _ = await perform(authorizedRequest(path: "v1/chat/messages/\(mEnc)/receipt", method: "POST", body: body))
+                        }
                     }
                 }
                 allMsgs[msg.messageId] = msg
@@ -2381,13 +2511,22 @@ final class TelefamIosChatStore: ObservableObject {
         let cB64 = m["last_ciphertext_b64"] as? String ?? ""
         let sB64 = m["last_sender_ciphertext_b64"] as? String ?? ""
         let lastType = m["last_message_type"] as? String ?? ""
+        let lastMsgId = m["last_message_id"] as? String ?? ""
+        let lastCodec = (m["last_compression_codec"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "zlib"
         let lastStarAmt = (m["last_star_gift_amount"] as? NSNumber)?.int64Value ?? 0
         let plain: String = {
             if lastType == "star_gift" {
                 return lastStarAmt > 0 ? "\(IosStarsCatalog.formatComma(lastStarAmt)) Stars" : "Sent Stars"
             }
-            return e2ee?.decryptAndDecompress(isOwn: sender == attachedUserId, ciphertextB64: cB64, senderCiphertextB64: sB64, codec: "zlib")
-                ?? defaultTypeLabel(lastType)
+            if !lastMsgId.isEmpty, let cached = allMsgs[lastMsgId] {
+                let p = previewText(for: cached)
+                if !p.isEmpty && p != "[Encrypted message]" { return p }
+            }
+            if let dec = e2ee?.decryptAndDecompress(isOwn: sender == attachedUserId, ciphertextB64: cB64, senderCiphertextB64: sB64, codec: lastCodec),
+               !dec.isEmpty {
+                return dec
+            }
+            return defaultTypeLabel(lastType)
         }()
         var perms = TelefamIosChatCapabilities()
         if let pDict = m["permissions"] as? [String: Any],
@@ -2401,7 +2540,7 @@ final class TelefamIosChatStore: ObservableObject {
             peerFullName: m["peer_full_name"] as? String ?? "",
             peerUsername: m["peer_username"] as? String ?? "",
             peerAvatarUrl: m["peer_avatar_url"] as? String ?? "",
-            lastMessageId: m["last_message_id"] as? String ?? "",
+            lastMessageId: lastMsgId,
             lastMessageType: lastType,
             lastSenderId: sender,
             lastMessagePreviewPlain: plain,
@@ -2457,6 +2596,7 @@ final class TelefamIosChatStore: ObservableObject {
             starGiftAmount: starAmt,
             starGiftTxId: m["star_gift_tx_id"] as? String ?? "",
             starGiftVerified: m["star_gift_verified"] as? Bool ?? false,
+            receiptUpdatedAtMs: (m["receipt_updated_at_ms"] as? NSNumber)?.int64Value ?? 0,
             editedAtMs: (m["edited_at_ms"] as? NSNumber)?.int64Value ?? 0,
             createdAtMs: (m["created_at_ms"] as? NSNumber)?.int64Value ?? 0
         )

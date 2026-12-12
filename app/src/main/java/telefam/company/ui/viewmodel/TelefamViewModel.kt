@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import telefam.company.chat.ChatFeatureController
 import telefam.company.chat.TelefamChatUiState
+import telefam.company.moderation.ModerationFeatureController
+import telefam.company.moderation.ModerationUiState
 import telefam.company.stars.StarsFeatureController
 import telefam.company.stars.TelefamStarsUiState
 import telefam.company.core.AdaptiveStreamSelector
@@ -516,7 +518,11 @@ data class TelefamUiState(
   val chatState: TelefamChatUiState = TelefamChatUiState(),
   val starsState: TelefamStarsUiState = TelefamStarsUiState(),
   val commentsState: telefam.company.comments.FeedCommentsUiState = telefam.company.comments.FeedCommentsUiState(),
+  val moderationState: ModerationUiState = ModerationUiState(),
 ) {
+  val isModerationGateActive: Boolean
+    get() = isAuthenticated && moderationState.snapshot.requiresModerationGate
+
   val activeUserProfile: UserProfileScreenState?
     get() = profileBackStack.lastOrNull()
 
@@ -556,6 +562,7 @@ class TelefamViewModel(
   private var hashtagSearchJob: Job? = null
   private var previewPlayer: ExoPlayer? = null
   private var lastInitializedSettingsUid: String = ""
+  private var activeObservedUserId: String = ""
   private val profileMutationEpoch = mutableMapOf<String, Long>()
   private val preloadedHomePages = mutableMapOf<Pair<FeedTab, Int>, FeedPageFetchResult>()
   private val preloadingHomePageKeys = mutableSetOf<Pair<FeedTab, Int>>()
@@ -568,6 +575,7 @@ class TelefamViewModel(
     starsController,
     _uiState,
   )
+  val moderationController = ModerationFeatureController(viewModelScope, repository, _uiState)
 
   init {
     viewModelScope.launch {
@@ -597,31 +605,91 @@ class TelefamViewModel(
           "" to ""
         }
 
+        val userChanged = activeObservedUserId != userId
+        activeObservedUserId = userId
+
         _uiState.update { current ->
-          val shouldAutofill = isAuthenticated && !session.profileCompleted &&
-            current.profileForm.fullName.isBlank() && email.isNotBlank()
+          if (!isAuthenticated || userId.isBlank()) {
+            return@update current.copy(
+              isSessionInitialized = true,
+              isAuthenticated = false,
+              profileCompleted = false,
+              userId = "",
+              userEmail = "",
+              themeMode = session.themeMode,
+              networkTier = tier,
+              profileForm = if (userChanged || current.isAuthenticated) ProfileFormState() else current.profileForm,
+              savedAvatarLocalPath = null,
+              activeHomeTab = HomeTab.HOME,
+              homeFeedState = HomeFeedUiState(),
+              notificationsState = NotificationsUiState(),
+              contactsState = ContactsUiState(),
+              feedsState = FeedsUiState(),
+              postComposer = PostComposerUiState(),
+              profileBackStack = emptyList(),
+              ownProfileState = null,
+              profileViewerItems = null,
+              settings = SettingsSnapshot(),
+              chatPrivacy = ChatPrivacySettingsState(),
+              blockedAccounts = emptyList(),
+              mutedAccounts = emptyList(),
+              supportTickets = emptyList(),
+              showSettingsModal = false,
+              settingsBackStack = emptyList(),
+              chatPrivacyBackStack = emptyList(),
+              showLogoutConfirmDialog = false,
+            )
+          }
+
+          val baseForm = if (userChanged) ProfileFormState() else current.profileForm
+          val shouldAutofill = !session.profileCompleted &&
+            baseForm.fullName.isBlank() && email.isNotBlank()
           val updatedForm = if (shouldAutofill) {
             val (autoName, autoUsername) = TelefamProfileSanitizer.autofillFromEmail(email)
-            current.profileForm.copy(
+            baseForm.copy(
               fullName = autoName,
               username = autoUsername,
               isUsernameAvailable = true,
             )
           } else {
-            current.profileForm
+            baseForm
           }
 
-          current.copy(
+          val nextState = if (userChanged) {
+            current.copy(
+              activeHomeTab = HomeTab.HOME,
+              homeFeedState = HomeFeedUiState(),
+              notificationsState = NotificationsUiState(),
+              contactsState = ContactsUiState(),
+              feedsState = FeedsUiState(streamAccessToken = streamCreds.first, streamDeviceFp = streamCreds.second),
+              postComposer = PostComposerUiState(),
+              profileBackStack = emptyList(),
+              ownProfileState = null,
+              profileViewerItems = null,
+              settings = SettingsSnapshot(),
+              chatPrivacy = ChatPrivacySettingsState(),
+              blockedAccounts = emptyList(),
+              mutedAccounts = emptyList(),
+              supportTickets = emptyList(),
+              showSettingsModal = false,
+              settingsBackStack = emptyList(),
+              chatPrivacyBackStack = emptyList(),
+            )
+          } else {
+            current
+          }
+
+          nextState.copy(
             isSessionInitialized = true,
-            isAuthenticated = isAuthenticated,
+            isAuthenticated = true,
             profileCompleted = session.profileCompleted,
             userId = userId,
             userEmail = email,
             themeMode = session.themeMode,
             networkTier = tier,
             profileForm = updatedForm,
-            savedAvatarLocalPath = savedProfile?.avatarLocalPath ?: current.savedAvatarLocalPath,
-            feedsState = current.feedsState.copy(
+            savedAvatarLocalPath = savedProfile?.avatarLocalPath ?: if (!userChanged) current.savedAvatarLocalPath else null,
+            feedsState = nextState.feedsState.copy(
               streamAccessToken = streamCreds.first,
               streamDeviceFp = streamCreds.second,
             ),
@@ -659,6 +727,7 @@ class TelefamViewModel(
               mutedAccounts = cachedMuted,
             )
           }
+          launch { moderationController.loadOfflineAndSync(userId, tier != NetworkTier.OFFLINE) }
           if (tier != NetworkTier.OFFLINE) {
             launch { refreshAllSettingsFromServer() }
             launch { repository.captureAndSyncDeviceContext(force = true) }
@@ -679,6 +748,7 @@ class TelefamViewModel(
         }
 
         if (wasOffline && tier != NetworkTier.OFFLINE && isAuthenticated) {
+          moderationController.syncStatusInBackground(userId)
           val syncPrefs = _uiState.value.settings.syncPreferences
           val wifiOk = !syncPrefs.syncOverWifiOnly || repository.isWifiOrUnmetered()
           if (syncPrefs.autoSyncEnabled && wifiOk) {
@@ -3562,6 +3632,31 @@ class TelefamViewModel(
     }
   }
 
+  fun openModerationHelpSupport() {
+    _uiState.update {
+      it.copy(
+        showSettingsModal = true,
+        settingsBackStack = listOf(SettingsDestination.HELP_SUPPORT),
+        lastCreatedTicket = null,
+      )
+    }
+    refreshSupportTickets()
+    searchFaqs(_uiState.value.faqSearchQuery)
+    refreshSystemStatus()
+  }
+
+  fun openModerationTermsPolicies() {
+    _uiState.update {
+      it.copy(
+        showSettingsModal = true,
+        settingsBackStack = listOf(SettingsDestination.TERMS_POLICIES),
+        selectedLegalDocId = "terms",
+        lastCreatedTicket = null,
+      )
+    }
+    loadLegalDocuments()
+  }
+
   fun dismissOwnerSettingsModal() {
     _uiState.update {
       it.copy(
@@ -4352,7 +4447,19 @@ class TelefamViewModel(
     deviceApprovalPollJob?.cancel()
     incomingLoginPollerJob?.cancel()
     incomingCountdownJob?.cancel()
+    usernameCheckJob?.cancel()
+    contactsSearchJob?.cancel()
+    feedSearchJob?.cancel()
+    songSearchJob?.cancel()
+    hashtagSearchJob?.cancel()
     lastInitializedSettingsUid = ""
+    activeObservedUserId = ""
+    profileMutationEpoch.clear()
+    preloadedHomePages.clear()
+    preloadingHomePageKeys.clear()
+    commentsController.close()
+    chatController.resetForSignOut()
+    moderationController.resetForSignOut()
     viewModelScope.launch {
       repository.signOut(allDevices = allDevices)
       _uiState.update {
@@ -4389,6 +4496,9 @@ class TelefamViewModel(
           )
         },
       )
+    }
+    viewModelScope.launch {
+      moderationController.loadOfflineAndSync(result.userId, _uiState.value.networkTier != NetworkTier.OFFLINE)
     }
     if (result.profileCompleted) {
       viewModelScope.launch {

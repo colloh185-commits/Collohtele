@@ -68,6 +68,7 @@ data class DesktopChatMessage(
   val starGiftTxId: String = "",
   val starGiftVerified: Boolean = false,
   val editedAtMs: Long = 0L,
+  val receiptUpdatedAtMs: Long = 0L,
   val createdAtMs: Long = 0L,
 )
 
@@ -138,6 +139,7 @@ data class DesktopChatWsEvent(
   val conversationId: String = "",
   val userId: String = "",
   val messageId: String = "",
+  val clientOpId: String = "",
   val status: String = "",
   val typingMode: String = "",
   val isOnline: Boolean = false,
@@ -154,6 +156,7 @@ data class DesktopChatWsEvent(
   val mediaB64: String = "",
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,
+  val receiptUpdatedAtMs: Long = 0L,
   val timestampMs: Long = 0L,
 )
 

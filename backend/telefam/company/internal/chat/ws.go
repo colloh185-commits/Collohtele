@@ -20,6 +20,7 @@ const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 type wsClient struct {
 	userID   string
 	deviceFP string
+	familyID string
 	conn     net.Conn
 	rw       *bufio.ReadWriter
 	writeMu  sync.Mutex
@@ -167,6 +168,11 @@ func readWSFrame(r *bufio.Reader) (opcode byte, payload []byte, err error) {
 
 // ServeWebSocket upgrades and streams real-time chat events for an authenticated user.
 func (s *Service) ServeWebSocket(w http.ResponseWriter, r *http.Request, userID, deviceFP string) {
+	s.ServeWebSocketSession(w, r, userID, deviceFP, "")
+}
+
+// ServeWebSocketSession upgrades and binds the real-time stream to both device fingerprint and token family ID.
+func (s *Service) ServeWebSocketSession(w http.ResponseWriter, r *http.Request, userID, deviceFP, familyID string) {
 	conn, rw, err := upgradeWebSocket(w, r)
 	if err != nil {
 		http.Error(w, "websocket upgrade failed", http.StatusBadRequest)
@@ -175,6 +181,7 @@ func (s *Service) ServeWebSocket(w http.ResponseWriter, r *http.Request, userID,
 	client := &wsClient{
 		userID:   userID,
 		deviceFP: deviceFP,
+		familyID: familyID,
 		conn:     conn,
 		rw:       rw,
 	}

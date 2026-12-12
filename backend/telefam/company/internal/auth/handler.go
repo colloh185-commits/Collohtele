@@ -22,9 +22,11 @@ import (
 	"telefam.company/backend/internal/fingerprint"
 	"telefam.company/backend/internal/mailer"
 	"telefam.company/backend/internal/media"
+	"telefam.company/backend/internal/moderation"
 	"telefam.company/backend/internal/posts"
 	"telefam.company/backend/internal/ratelimit"
 	"telefam.company/backend/internal/security"
+	"telefam.company/backend/internal/sms"
 	"telefam.company/backend/internal/stars"
 )
 
@@ -77,6 +79,7 @@ type AuthSessionResponse struct {
 	SuggestedFullName   string `json:"suggested_full_name"`
 	SuggestedUsername   string `json:"suggested_username"`
 	ProfileCompleted    bool   `json:"profile_completed"`
+	ModerationStatus    string `json:"moderation_status,omitempty"`
 }
 
 type ProfileSetupPayload struct {
@@ -201,6 +204,7 @@ type Handler struct {
 	notifications       *feeds.NotificationEngine
 	chat                *chat.Service
 	stars               *stars.Service
+	moderation          *moderation.Service
 	mu                  sync.Mutex
 	profiles            map[string]storedProfile
 	usernames           map[string]string
@@ -277,6 +281,18 @@ func NewHandler(
 		}
 		return m.Width, m.Height
 	})
+	mod := h.ensureModerationService()
+	h.feeds.SetHiddenAuthorChecker(func(uid string) bool {
+		return mod.IsAccountRestricted(uid)
+	})
+	h.contacts.SetModerationHooks(
+		func(uid string) bool {
+			return mod.IsAccountRestricted(uid)
+		},
+		func(uid string, newScore float64) {
+			mod.SyncRiskFromScore(uid, newScore, "automated_abuse", "Excessive automated or spam activity")
+		},
+	)
 	return h
 }
 
@@ -401,6 +417,15 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/audit/event", h.handleAuditEvent)
 	mux.HandleFunc("POST /v1/sync/batch", h.handleSyncBatch)
 	mux.HandleFunc("POST /v1/sync/now", h.handleSyncNow)
+	mux.HandleFunc("GET /v1/account/moderation/status", h.handleGetModerationStatus)
+	mux.HandleFunc("POST /v1/account/moderation/ack-restored", h.handleAckRestored)
+	mux.HandleFunc("POST /v1/appeals/phone/request-otp", h.handleAppealPhoneRequestOtp)
+	mux.HandleFunc("POST /v1/appeals/phone/verify-otp", h.handleAppealPhoneVerifyOtp)
+	mux.HandleFunc("POST /v1/appeals/liveness/start", h.handleAppealLivenessStart)
+	mux.HandleFunc("POST /v1/appeals/liveness/step", h.handleAppealLivenessStep)
+	mux.HandleFunc("POST /v1/appeals/submit", h.handleAppealSubmit)
+	mux.HandleFunc("GET /v1/admin/appeals/pending", h.handleAdminListPendingAppeals)
+	mux.HandleFunc("POST /v1/admin/appeals/{appealId}/verdict", h.handleAdminAppealVerdict)
 	mux.HandleFunc("GET /healthz", h.handleHealth)
 }
 
@@ -1039,7 +1064,7 @@ func (h *Handler) handleDeleteProfileBackground(w http.ResponseWriter, r *http.R
 }
 
 func (h *Handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1304,6 +1329,10 @@ func (h *Handler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 
 	followingCount, followersCount := h.contacts.GetUserCounts(targetID)
 	isOwner := (claims.UserID == targetID)
+	if !isOwner && h.ensureModerationService().IsAccountRestricted(targetID) {
+		sanitizer.WriteSanitizedError(w, http.StatusNotFound, "user_unavailable", nil, "This profile is currently unavailable.")
+		return
+	}
 	isBlocked := !isOwner && h.feeds.IsBlocked(claims.UserID, targetID)
 
 	avatarURL := ""
@@ -1448,6 +1477,10 @@ func (h *Handler) writeUserConnectionsResponse(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if targetID != claims.UserID {
+		if h.ensureModerationService().IsAccountRestricted(targetID) {
+			writeJSON(w, http.StatusOK, contacts.ContactsPageResponse{Success: true, Page: 1, HasMore: false})
+			return
+		}
 		h.mu.Lock()
 		targetPrivacy := h.getUserPrivacyLocked(targetID)
 		h.mu.Unlock()
@@ -1481,7 +1514,7 @@ func (h *Handler) handleBlockUser(w http.ResponseWriter, r *http.Request) {
 	}
 	h.feeds.BlockUser(claims.UserID, targetID)
 	h.contacts.SetFollowing(claims.UserID, targetID, deviceFP, false)
-	h.contacts.AddRiskScore(targetID, 5.0)
+	h.recordModerationViolation(targetID, "user_block", "Blocked by another community member", 5.0, claims.UserID, "")
 	h.ensureChatService().NotifyBlockStateChanged(claims.UserID, targetID)
 	h.audit.Record(claims.UserID, "user_blocked", deviceFP, ipFP, map[string]string{
 		"target_user_id": targetID,
@@ -1536,7 +1569,8 @@ func (h *Handler) handleReportUser(w http.ResponseWriter, r *http.Request) {
 	}
 	details := security.SanitizeText(payload.Details, 400, true)
 	h.feeds.RecordUserReport(claims.UserID, targetID, reason, details)
-	risk := h.contacts.AddRiskScore(targetID, 15.0)
+	snap := h.recordModerationViolation(targetID, "community_report", "Reported for "+reason, 15.0, claims.UserID, "")
+	risk := snap.RiskScore
 	h.audit.Record(claims.UserID, "user_reported", deviceFP, ipFP, map[string]string{
 		"target_user_id": targetID,
 		"reason":         reason,
@@ -1611,7 +1645,7 @@ func (h *Handler) handleUnfollowContact(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleFollowMutation(w http.ResponseWriter, r *http.Request, wantFollow bool) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1652,7 +1686,7 @@ func (h *Handler) handleFollowMutation(w http.ResponseWriter, r *http.Request, w
 }
 
 func (h *Handler) handleSyncContacts(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1733,7 +1767,7 @@ func (h *Handler) handleSyncBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handlePostPhotoUpload(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1772,7 +1806,7 @@ func (h *Handler) handlePostPhotoUpload(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handlePostVideoUpload(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1903,7 +1937,7 @@ func (h *Handler) handleSearchHashtags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCreatePost(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -1946,7 +1980,7 @@ func (h *Handler) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -2041,7 +2075,7 @@ func (h *Handler) handleSearchFeeds(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleFeedInteract(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -2058,6 +2092,12 @@ func (h *Handler) handleFeedInteract(w http.ResponseWriter, r *http.Request) {
 			h.emitUserNotification(post.AuthorUserID, claims.UserID, "like", "Post liked", "liked your post", post.PostID, "", "")
 		case "repost":
 			h.emitUserNotification(post.AuthorUserID, claims.UserID, "repost", "Post reposted", "reposted your post", post.PostID, "", "")
+		case "report":
+			reason := security.SanitizeText(req.Reason, 80, false)
+			if reason == "" {
+				reason = "Community Guidelines violation"
+			}
+			h.recordModerationViolation(post.AuthorUserID, "post_report", "Post reported: "+reason, 12.0, claims.UserID, post.PostID)
 		}
 	}
 	h.audit.Record(claims.UserID, "feed_"+res.Action, deviceFP, ipFP, map[string]string{
@@ -2199,8 +2239,10 @@ func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Re
 	}
 	h.mu.Unlock()
 
+	h.ensureChatService().EvictOtherUsersOnDevice(userID, deviceFP)
 	h.audit.Record(userID, "auth_session_issued", deviceFP, ipFP, nil)
 
+	modStatus := string(h.ensureModerationService().GetAccountStatus(userID))
 	writeJSON(w, http.StatusOK, AuthSessionResponse{
 		Success:             true,
 		UserID:              userID,
@@ -2212,6 +2254,7 @@ func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Re
 		SuggestedFullName:   fullName,
 		SuggestedUsername:   username,
 		ProfileCompleted:    profileDone,
+		ModerationStatus:    modStatus,
 	})
 }
 

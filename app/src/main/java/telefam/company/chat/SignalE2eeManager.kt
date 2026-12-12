@@ -155,25 +155,37 @@ class SignalE2eeManager(
 
   fun initSessionWithPeer(input: PeerBundleInput) = synchronized(lock) {
     val addr = SignalProtocolAddress(input.peerUserId, input.deviceId)
-    val remoteIdentity = IdentityKey(ECPublicKey(unb64(input.identityPubB64)))
-    val spkPub = ECPublicKey(unb64(input.signedPreKeyPubB64))
-    val spkSig = unb64(input.signedPreKeySigB64)
-    val preKeyPub = if (input.preKeyPubB64.isNotBlank()) ECPublicKey(unb64(input.preKeyPubB64)) else null
+    val idBytes = runCatching { ensureWire33(unb64(input.identityPubB64)) }.getOrNull() ?: return@synchronized
+    val spkBytes = runCatching {
+      val raw = unb64(input.signedPreKeyPubB64)
+      if (raw.isNotEmpty()) ensureWire33(raw) else idBytes
+    }.getOrDefault(idBytes)
+    val remoteIdentity = IdentityKey(ECPublicKey(idBytes))
+    val spkPub = ECPublicKey(spkBytes)
+    val spkSig = runCatching { unb64(input.signedPreKeySigB64) }.getOrDefault(ByteArray(0))
+    val preKeyPub = if (input.preKeyPubB64.isNotBlank()) {
+      runCatching { ECPublicKey(ensureWire33(unb64(input.preKeyPubB64))) }.getOrNull()
+    } else {
+      null
+    }
     val preKeyId = if (preKeyPub != null && input.preKeyId > 0) input.preKeyId else PreKeyBundle.NULL_PRE_KEY_ID
 
-    val kyberPub = if (input.kyberPreKeyPubB64.isNotBlank()) {
-      runCatching { KEMPublicKey(unb64(input.kyberPreKeyPubB64)) }.getOrNull()
+    val kyberRaw = if (input.kyberPreKeyPubB64.isNotBlank()) runCatching { unb64(input.kyberPreKeyPubB64) }.getOrNull() else null
+    val kyberPub = if (kyberRaw != null && kyberRaw.size > 100) {
+      runCatching { KEMPublicKey(kyberRaw) }.getOrNull()
     } else {
       null
     }
 
     if (kyberPub == null) {
       // Cross-platform Desktop/iOS peer using telefam_ecdh_v1 X25519 bundle
+      runCatching { store.deleteSession(addr) }
+      sessionAddresses.remove(addr)
       peerFallbackPubKeysB64[input.peerUserId] = input.signedPreKeyPubB64.ifBlank { input.identityPubB64 }
       return@synchronized
     }
 
-    val kyberSig = if (input.kyberPreKeySigB64.isNotBlank()) unb64(input.kyberPreKeySigB64) else ByteArray(0)
+    val kyberSig = if (input.kyberPreKeySigB64.isNotBlank()) runCatching { unb64(input.kyberPreKeySigB64) }.getOrDefault(ByteArray(0)) else ByteArray(0)
 
     val bundle = PreKeyBundle(
       input.registrationId,
@@ -189,14 +201,21 @@ class SignalE2eeManager(
       kyberSig,
     )
     try {
-      SessionBuilder(store, addr).process(bundle)
-    } catch (_: org.signal.libsignal.protocol.UntrustedIdentityException) {
-      store.saveIdentity(addr, remoteIdentity)
-      store.deleteSession(addr)
-      SessionBuilder(store, addr).process(bundle)
+      try {
+        SessionBuilder(store, addr).process(bundle)
+      } catch (_: org.signal.libsignal.protocol.UntrustedIdentityException) {
+        store.saveIdentity(addr, remoteIdentity)
+        store.deleteSession(addr)
+        SessionBuilder(store, addr).process(bundle)
+      }
+      sessionAddresses.add(addr)
+      trustedIdentities[addressKey(addr)] = b64(remoteIdentity.serialize())
+      peerFallbackPubKeysB64.remove(input.peerUserId)
+    } catch (_: Throwable) {
+      runCatching { store.deleteSession(addr) }
+      sessionAddresses.remove(addr)
+      peerFallbackPubKeysB64[input.peerUserId] = input.signedPreKeyPubB64.ifBlank { input.identityPubB64 }
     }
-    sessionAddresses.add(addr)
-    trustedIdentities[addressKey(addr)] = b64(remoteIdentity.serialize())
   }
 
   fun invalidatePeerSession(peerUserId: String, deviceId: Int = 1) = synchronized(lock) {

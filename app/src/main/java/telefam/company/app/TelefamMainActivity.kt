@@ -63,7 +63,9 @@ import telefam.company.ui.screens.TelefamSettingsScreen
 import telefam.company.ui.screens.TelefamStarGiftCelebrationOverlay
 import telefam.company.ui.screens.TelefamStarsModalHost
 import telefam.company.ui.screens.TelefamUserProfileScreen
+import telefam.company.moderation.AppealFlowStep
 import telefam.company.stars.StarScreenRoute
+import telefam.company.ui.screens.TelefamModerationHostScreen
 import telefam.company.ui.theme.TelefamTheme
 import telefam.company.ui.theme.ThemeMode
 import telefam.company.ui.viewmodel.AuthStep
@@ -73,6 +75,7 @@ import telefam.company.ui.viewmodel.TelefamViewModel
 private enum class AppRootRoute {
   AUTH,
   PROFILE_SETUP,
+  MODERATION,
   HOME,
 }
 
@@ -108,6 +111,7 @@ class TelefamMainActivity : ComponentActivity() {
       val route = when {
         !uiState.isAuthenticated -> AppRootRoute.AUTH
         !uiState.profileCompleted -> AppRootRoute.PROFILE_SETUP
+        uiState.isModerationGateActive -> AppRootRoute.MODERATION
         else -> AppRootRoute.HOME
       }
 
@@ -115,6 +119,7 @@ class TelefamMainActivity : ComponentActivity() {
         useDarkBars,
         route,
         uiState.authStep,
+        uiState.moderationState.appealStep,
         uiState.activeHomeTab,
         uiState.homeFeedState.photoGallery != null,
         uiState.notificationsState.isOpen,
@@ -134,8 +139,12 @@ class TelefamMainActivity : ComponentActivity() {
           route == AppRootRoute.HOME && (uiState.incomingLoginRequest != null || uiState.loginApprovedOverlay != null)
         val isWaitScreenVisible =
           route == AppRootRoute.AUTH && (uiState.authStep == AuthStep.DEVICE_APPROVAL_WAIT || uiState.authStep == AuthStep.DEVICE_APPROVAL_DENIED)
+        val isModerationDarkCamera = route == AppRootRoute.MODERATION &&
+          (uiState.moderationState.appealStep == AppealFlowStep.LIVENESS_CAMERA ||
+            uiState.moderationState.appealStep == AppealFlowStep.LIVENESS_COMPLETE)
         val statusBarIsDark = when {
-          isApprovalOverlayVisible || isWaitScreenVisible -> true
+          isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera -> true
+          route == AppRootRoute.MODERATION -> useDarkBars
           uiState.postComposer.isOpen -> true
           route == AppRootRoute.HOME && uiState.homeFeedState.photoGallery != null -> true
           route == AppRootRoute.HOME && uiState.starsState.currentRoute != null -> {
@@ -165,7 +174,7 @@ class TelefamMainActivity : ComponentActivity() {
           route == AppRootRoute.AUTH -> useDarkBars
           else -> true
         }
-        val navBarIsDark = useDarkBars || isApprovalOverlayVisible || isWaitScreenVisible || (
+        val navBarIsDark = useDarkBars || isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera || (
           route == AppRootRoute.HOME && (
             uiState.homeFeedState.photoGallery != null ||
               uiState.profileViewerItems != null ||
@@ -222,10 +231,16 @@ class TelefamMainActivity : ComponentActivity() {
       }
 
       val activeChatConv = uiState.chatState.activeConversation
-      val shouldBlockScreenshots = route == AppRootRoute.HOME && (
-        uiState.chatState.activeViewOnceOverlay != null ||
-          (activeChatConv != null && (uiState.chatPrivacy.blocksScreenshots || !activeChatConv.canScreenshot)) ||
-          (uiState.chatPrivacy.blocksScreenshots && (uiState.activeHomeTab == HomeTab.CHATS || uiState.activeChatPrivacyRoute != null))
+      val shouldBlockScreenshots = (route == AppRootRoute.MODERATION && (
+        uiState.moderationState.appealStep == AppealFlowStep.LIVENESS_CAMERA ||
+          uiState.moderationState.appealStep == AppealFlowStep.DOC_SELECT ||
+          uiState.moderationState.appealStep == AppealFlowStep.DOC_CAMERA
+        )) || (
+        route == AppRootRoute.HOME && (
+          uiState.chatState.activeViewOnceOverlay != null ||
+            (activeChatConv != null && (uiState.chatPrivacy.blocksScreenshots || !activeChatConv.canScreenshot)) ||
+            (uiState.chatPrivacy.blocksScreenshots && (uiState.activeHomeTab == HomeTab.CHATS || uiState.activeChatPrivacyRoute != null))
+          )
         )
       DisposableEffect(shouldBlockScreenshots) {
         if (shouldBlockScreenshots) {
@@ -319,6 +334,48 @@ class TelefamMainActivity : ComponentActivity() {
                   onLocationChanged = viewModel::onProfileLocationChanged,
                   onBioChanged = viewModel::onProfileBioChanged,
                   onContinue = viewModel::submitProfileSetup,
+                )
+              }
+
+              AppRootRoute.MODERATION -> {
+                val modCtrl = viewModel.moderationController
+                val profName = uiState.ownProfileState?.fullName?.takeIf { it.isNotBlank() }
+                  ?: uiState.profileForm.fullName
+                val profUser = uiState.ownProfileState?.username?.takeIf { it.isNotBlank() }
+                  ?: uiState.profileForm.username
+                val profAvatar = uiState.ownProfileState?.avatarUrl?.takeIf { it.isNotBlank() }
+                  ?: uiState.savedAvatarLocalPath
+                TelefamModerationHostScreen(
+                  state = uiState.moderationState,
+                  fullName = profName,
+                  username = profUser,
+                  avatarLocalOrUrl = profAvatar,
+                  networkTier = uiState.networkTier,
+                  onToggleViolations = modCtrl::toggleViolationDetails,
+                  onStartAppeal = modCtrl::startAppealFlow,
+                  onAppealBack = modCtrl::navigateBackInAppeal,
+                  onSelectCountry = modCtrl::selectCountry,
+                  onCountrySearchChanged = modCtrl::onCountrySearchChanged,
+                  onPhoneDigitsChanged = modCtrl::onPhoneDigitsChanged,
+                  onPhoneOtpChanged = modCtrl::onPhoneOtpChanged,
+                  onRequestPhoneOtp = modCtrl::requestPhoneOtp,
+                  onVerifyPhoneOtp = modCtrl::verifyPhoneOtp,
+                  onBeginLiveness = modCtrl::beginLivenessChallenge,
+                  onSubmitLivenessStep = modCtrl::submitLivenessStepFrame,
+                  onContinueFromLivenessComplete = modCtrl::continueFromLivenessComplete,
+                  onSelectDocType = modCtrl::selectDocumentType,
+                  onDocExplanationChanged = modCtrl::onDocExplanationChanged,
+                  onOpenDocScanner = modCtrl::openDocumentScanner,
+                  onToggleDocFlash = modCtrl::toggleDocFlash,
+                  onFlipDocCamera = modCtrl::toggleDocCameraLens,
+                  onCapturedDocSide = modCtrl::onDocumentSideCaptured,
+                  onRetakeDocSide = modCtrl::retakeCurrentDocumentSide,
+                  onConfirmDocSide = modCtrl::confirmCurrentDocumentSide,
+                  onRefreshStatus = { modCtrl.syncStatusInBackground(uiState.userId) },
+                  onAcknowledgeRestored = modCtrl::acknowledgeRestoredAndEnterAccount,
+                  onOpenSupport = viewModel::openModerationHelpSupport,
+                  onOpenTerms = viewModel::openModerationTermsPolicies,
+                  onSignOut = viewModel::signOut,
                 )
               }
 
@@ -775,7 +832,7 @@ class TelefamMainActivity : ComponentActivity() {
           val activeOwnerProfileForModals = uiState.activeUserProfile?.takeIf { it.isOwner } ?: uiState.ownProfileState
 
           AnimatedVisibility(
-            visible = route == AppRootRoute.HOME && uiState.activeSettingsDestination != null,
+            visible = (route == AppRootRoute.HOME || route == AppRootRoute.MODERATION) && uiState.activeSettingsDestination != null,
             enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
           ) {

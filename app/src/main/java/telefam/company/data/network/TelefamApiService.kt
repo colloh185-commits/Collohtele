@@ -61,6 +61,114 @@ data class LoginApprovalStatusResponseDto(
   @Json(name = "suggested_full_name") val suggestedFullName: String = "",
   @Json(name = "suggested_username") val suggestedUsername: String = "",
   @Json(name = "profile_completed") val profileCompleted: Boolean = false,
+  @Json(name = "moderation_status") val moderationStatus: ModerationSnapshotDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ViolationRecordDto(
+  val id: String = "",
+  val category: String = "",
+  val reason: String = "",
+  @Json(name = "severity_weight") val severityWeight: Double = 0.0,
+  @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class ModerationSnapshotDto(
+  val success: Boolean = false,
+  @Json(name = "user_id") val userId: String = "",
+  val status: String = "active",
+  @Json(name = "risk_score") val riskScore: Double = 0.0,
+  val threshold: Double = 75.0,
+  @Json(name = "is_restricted") val isRestricted: Boolean = false,
+  @Json(name = "suspended_at_ms") val suspendedAtMs: Long = 0L,
+  @Json(name = "primary_reason") val primaryReason: String = "",
+  @Json(name = "violation_summary") val violationSummary: List<ViolationRecordDto> = emptyList(),
+  @Json(name = "appeals_used") val appealsUsed: Int = 0,
+  @Json(name = "max_appeals") val maxAppeals: Int = 2,
+  @Json(name = "can_appeal") val canAppeal: Boolean = false,
+  @Json(name = "can_retry_final") val canRetryFinal: Boolean = false,
+  @Json(name = "last_rejection_reason") val lastRejectionReason: String = "",
+  @Json(name = "active_appeal_id") val activeAppealId: String = "",
+  @Json(name = "appeal_submitted_at_ms") val appealSubmittedAtMs: Long = 0L,
+  @Json(name = "restored_at_ms") val restoredAtMs: Long = 0L,
+  @Json(name = "disabled_at_ms") val disabledAtMs: Long = 0L,
+  @Json(name = "show_restored_welcome") val showRestoredWelcome: Boolean = false,
+  val version: Long = 0L,
+  @Json(name = "updated_at_ms") val updatedAtMs: Long = 0L,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+  val signature: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class AppealPhoneOtpRequestDto(
+  @Json(name = "country_iso") val countryIso: String,
+  @Json(name = "phone_number") val phoneNumber: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppealPhoneOtpResponseDto(
+  val success: Boolean = false,
+  @Json(name = "cooldown_seconds") val cooldownSeconds: Long = 60L,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppealPhoneVerifyDto(
+  @Json(name = "country_iso") val countryIso: String,
+  @Json(name = "phone_number") val phoneNumber: String,
+  val code: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppealPhoneVerifyResponseDto(
+  val success: Boolean = false,
+  @Json(name = "phone_token") val phoneToken: String = "",
+  @Json(name = "country_iso") val countryIso: String = "",
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class LivenessStartRequestDto(
+  @Json(name = "phone_token") val phoneToken: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class LivenessChallengeStepDto(
+  @Json(name = "step_index") val stepIndex: Int = 0,
+  val pose: String = "",
+  @Json(name = "min_hold_ms") val minHoldMs: Long = 600L,
+  @Json(name = "min_yaw_deg") val minYawDeg: Double = 0.0,
+  @Json(name = "min_pitch_deg") val minPitchDeg: Double = 0.0,
+  val completed: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class LivenessChallengeResponseDto(
+  val success: Boolean = false,
+  @Json(name = "challenge_id") val challengeId: String = "",
+  val steps: List<LivenessChallengeStepDto> = emptyList(),
+  @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class LivenessStepResultDto(
+  val success: Boolean = false,
+  @Json(name = "challenge_id") val challengeId: String = "",
+  @Json(name = "step_index") val stepIndex: Int = 0,
+  @Json(name = "completed_steps") val completedSteps: Int = 0,
+  @Json(name = "total_steps") val totalSteps: Int = 3,
+  @Json(name = "all_completed") val allCompleted: Boolean = false,
+  @Json(name = "liveness_token") val livenessToken: String = "",
+  @Json(name = "next_pose") val nextPose: String? = null,
+  @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppealSubmitResponseDto(
+  val success: Boolean = false,
+  val moderation: ModerationSnapshotDto? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -1007,6 +1115,8 @@ data class ChatConversationDto(
   @Json(name = "last_ciphertext_b64") val lastCiphertextB64: String = "",
   @Json(name = "last_sender_ciphertext_b64") val lastSenderCiphertextB64: String = "",
   @Json(name = "last_signal_msg_type") val lastSignalMsgType: Int = 0,
+  @Json(name = "last_compression_codec") val lastCompressionCodec: String = "zlib",
+  @Json(name = "last_encryption_scheme") val lastEncryptionScheme: String = "libsignal_v1",
   @Json(name = "last_delivery_status") val lastDeliveryStatus: String = "sent",
   @Json(name = "last_message_at_ms") val lastMessageAtMs: Long = 0L,
   @Json(name = "unread_count") val unreadCount: Int = 0,
@@ -1056,6 +1166,7 @@ data class ChatMessageDto(
   @Json(name = "star_gift_tx_id") val starGiftTxId: String = "",
   @Json(name = "star_gift_verified") val starGiftVerified: Boolean = false,
   @Json(name = "delivery_status") val deliveryStatus: String = "sent",
+  @Json(name = "receipt_updated_at_ms") val receiptUpdatedAtMs: Long = 0L,
   @Json(name = "edited_at_ms") val editedAtMs: Long = 0L,
   @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
 )
@@ -2366,6 +2477,76 @@ interface TelefamApiService {
 
   @GET
   suspend fun downloadMedia(@Url url: String): Response<ResponseBody>
+
+  @GET("v1/account/moderation/status")
+  suspend fun getModerationStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<ModerationSnapshotDto>
+
+  @POST("v1/account/moderation/ack-restored")
+  suspend fun acknowledgeRestoredAccount(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<ModerationSnapshotDto>
+
+  @POST("v1/appeals/phone/request-otp")
+  suspend fun requestAppealPhoneOtp(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("X-Telefam-IP-FP") ipFingerprint: String,
+    @Body body: AppealPhoneOtpRequestDto,
+  ): Response<AppealPhoneOtpResponseDto>
+
+  @POST("v1/appeals/phone/verify-otp")
+  suspend fun verifyAppealPhoneOtp(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("X-Telefam-IP-FP") ipFingerprint: String,
+    @Body body: AppealPhoneVerifyDto,
+  ): Response<AppealPhoneVerifyResponseDto>
+
+  @POST("v1/appeals/liveness/start")
+  suspend fun startAppealLiveness(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body body: LivenessStartRequestDto,
+  ): Response<LivenessChallengeResponseDto>
+
+  @Multipart
+  @POST("v1/appeals/liveness/step")
+  suspend fun submitAppealLivenessStep(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Part("challenge_id") challengeId: RequestBody,
+    @Part("step_index") stepIndex: RequestBody,
+    @Part("pose") pose: RequestBody,
+    @Part("face_count") faceCount: RequestBody,
+    @Part("yaw_deg") yawDeg: RequestBody,
+    @Part("pitch_deg") pitchDeg: RequestBody,
+    @Part("roll_deg") rollDeg: RequestBody,
+    @Part("hold_ms") holdMs: RequestBody,
+    @Part("motion_delta_deg") motionDeltaDeg: RequestBody,
+    @Part("left_eye_open_prob") leftEyeOpenProb: RequestBody,
+    @Part("right_eye_open_prob") rightEyeOpenProb: RequestBody,
+    @Part("brightness") brightness: RequestBody,
+    @Part("client_capture_ms") clientCaptureMs: RequestBody,
+    @Part frame: MultipartBody.Part,
+  ): Response<LivenessStepResultDto>
+
+  @Multipart
+  @POST("v1/appeals/submit")
+  suspend fun submitAppealPackage(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Part("phone_token") phoneToken: RequestBody,
+    @Part("liveness_token") livenessToken: RequestBody,
+    @Part("challenge_id") challengeId: RequestBody,
+    @Part("document_type") documentType: RequestBody,
+    @Part("explanation") explanation: RequestBody,
+    @Part frontDocument: MultipartBody.Part,
+    @Part backDocument: MultipartBody.Part? = null,
+  ): Response<AppealSubmitResponseDto>
 
   companion object {
     fun isAllowedBaseUrl(baseUrl: String, enforceHttps: Boolean): Boolean {

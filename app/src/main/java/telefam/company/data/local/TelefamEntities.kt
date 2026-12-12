@@ -122,6 +122,32 @@ data class OfflineActionEntity(
   val nextRetryAtMs: Long,
 )
 
+@Entity(tableName = "cached_moderation_states")
+data class CachedModerationStateEntity(
+  @PrimaryKey val userId: String,
+  val status: String,
+  val riskScore: Double,
+  val threshold: Double,
+  val isRestricted: Boolean,
+  val suspendedAtMs: Long,
+  val primaryReason: String,
+  val violationSummaryJson: String,
+  val appealsUsed: Int,
+  val maxAppeals: Int,
+  val canAppeal: Boolean,
+  val canRetryFinal: Boolean,
+  val lastRejectionReason: String,
+  val activeAppealId: String,
+  val appealSubmittedAtMs: Long,
+  val restoredAtMs: Long,
+  val disabledAtMs: Long,
+  val showRestoredWelcome: Boolean,
+  val version: Long,
+  val updatedAtMs: Long,
+  val signature: String,
+)
+
+
 @Entity(
   tableName = "cached_contacts",
   indices = [Index(value = ["usernameLower"]), Index(value = ["fullName"])],

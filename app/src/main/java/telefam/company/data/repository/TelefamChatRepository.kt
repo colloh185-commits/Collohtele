@@ -138,6 +138,18 @@ class TelefamChatRepository(
     wsClient.disconnect()
   }
 
+  suspend fun resetAllStateOnSignOut() {
+    activeOpenConversationId = null
+    uploadedBundleUsersThisSession.clear()
+    wsClient.disconnect()
+    signalMutex.withLock {
+      signalManager = null
+      loadedOwnerId = ""
+    }
+    runCatching { File(appContext.cacheDir, "telefam_chat_voice").deleteRecursively() }
+    runCatching { File(appContext.cacheDir, "telefam_voice_notes").deleteRecursively() }
+  }
+
   fun sendTypingIndicator(conversationId: String, mode: String) {
     val cleanConvId = conversationId.trim()
     if (cleanConvId.isBlank()) return
@@ -393,16 +405,27 @@ class TelefamChatRepository(
       ensurePeerSignalSession(engine ?: return@withContext, ownerUid, convDto.peerUserId)
     }
 
-    val localById = dao.getMessagesForConversation(cleanId).associateBy { it.messageId }
+    val localMsgs = dao.getMessagesForConversation(cleanId)
+    val localById = localMsgs.associateBy { it.messageId }
+    val localByClientOpId = localMsgs.filter { it.clientOpId.isNotBlank() }.associateBy { it.clientOpId }
     val remoteIds = body.messages.map { it.messageId }.toSet()
-    // Preserve only unsynced pending local messages not yet committed to server
-    localById.values.filter { it.syncState == "synced" && !remoteIds.contains(it.messageId) }.forEach { removed ->
-      deleteLocalVoiceFileIfAny(removed.mediaLocalPath)
+    val remoteClientOpIds = body.messages.mapNotNull { it.clientOpId.takeIf { op -> op.isNotBlank() } }.toSet()
+    // Remove synced messages deleted remotely AND pending local stubs whose clientOpId is now confirmed on server
+    localMsgs.filter {
+      (it.syncState == "synced" && !remoteIds.contains(it.messageId)) ||
+        (it.syncState != "synced" && it.clientOpId.isNotBlank() && remoteClientOpIds.contains(it.clientOpId))
+    }.forEach { removed ->
+      if (removed.syncState == "synced") {
+        deleteLocalVoiceFileIfAny(removed.mediaLocalPath)
+      }
       dao.deleteChatMessagePermanently(removed.messageId)
+      if (removed.clientOpId.isNotBlank()) {
+        dao.deleteChatOp(removed.clientOpId)
+      }
     }
 
     val updatedMessages = body.messages.map { dto ->
-      val cached = localById[dto.messageId]
+      val cached = localById[dto.messageId] ?: dto.clientOpId.takeIf { it.isNotBlank() }?.let { localByClientOpId[it] }
       val plain = decryptOrReusePlaintext(engine, ownerUid, dto, cached)
       mapMessageDto(dto, plain, cached?.mediaLocalPath.orEmpty())
     }
@@ -614,7 +637,9 @@ class TelefamChatRepository(
         ),
       )
     }
-    return dao.getChatMessage(localMsg.messageId) ?: localMsg
+    return dao.getChatMessage(localMsg.messageId)
+      ?: dao.getChatMessageByClientOpId(clientOpId)
+      ?: localMsg
   }
 
   private suspend fun tryDeliverSingleMessage(localMsg: ChatMessageEntity): Boolean {
@@ -702,15 +727,22 @@ class TelefamChatRepository(
       val dto = sendResp?.body()?.message
       if (sendResp?.isSuccessful == true && sendResp.body()?.success == true && dto != null && dto.messageId.isNotBlank()) {
         dao.deleteChatMessagePermanently(localMsg.messageId)
+        if (localMsg.clientOpId.isNotBlank()) {
+          dao.deleteChatMessageByClientOpId(localMsg.clientOpId)
+          dao.deleteChatOp(localMsg.clientOpId)
+        }
         val persisted = mapMessageDto(dto, localMsg.plainText, localMsg.mediaLocalPath).copy(syncState = "synced")
         dao.upsertChatMessage(persisted)
         dao.getConversation(persisted.conversationId)?.let { conv ->
           dao.upsertConversation(
             conv.copy(
               lastMessageId = persisted.messageId,
+              lastSenderId = persisted.senderUserId,
+              lastMessageType = persisted.messageType,
               lastDeliveryStatus = persisted.deliveryStatus,
               lastMessagePreviewPlain = previewTextForMessage(persisted),
-              updatedAtMs = persisted.createdAtMs,
+              lastMessageAtMs = persisted.createdAtMs,
+              updatedAtMs = persisted.createdAtMs.coerceAtLeast(conv.updatedAtMs),
             ),
           )
         }
@@ -1170,7 +1202,9 @@ class TelefamChatRepository(
   }
 
   private suspend fun handleIncomingWsEvent(ev: ChatWsIncomingEvent) {
-    val ownerUid = identityStore.sessionFlow.first().userId.orEmpty()
+    val session = identityStore.sessionFlow.first()
+    val ownerUid = session.userId.orEmpty().trim()
+    if (ownerUid.isBlank() || session.accessToken.isNullOrBlank()) return
     when (ev.event) {
       "presence" -> {
         val conv = dao.getConversationByPeer(ev.userId) ?: return
@@ -1183,9 +1217,20 @@ class TelefamChatRepository(
         )
       }
       "new_message", "message_new", "message_edited" -> {
+        if (ev.clientOpId.isNotBlank()) {
+          dao.deleteChatMessageByClientOpId(ev.clientOpId)
+          dao.deleteChatOp(ev.clientOpId)
+        }
         refreshConversations()
         if (ev.conversationId.isNotBlank() && ev.conversationId == activeOpenConversationId) {
           loadConversationMessages(ev.conversationId)
+        } else if (ev.event != "message_edited" && ev.userId != ownerUid && ev.messageId.isNotBlank()) {
+          val api = apiService
+          val token = session.accessToken.orEmpty()
+          if (api != null && token.isNotBlank()) {
+            val fp = deviceFingerprintProvider()
+            runCatching { api.sendChatReceipt("Bearer $token", fp, ev.messageId, ChatReceiptRequestDto("delivered")) }
+          }
         }
       }
       "conversation_updated" -> {
@@ -1205,8 +1250,22 @@ class TelefamChatRepository(
       "message_receipt" -> {
         if (ev.messageId.isNotBlank() && ev.status.isNotBlank()) {
           dao.updateChatMessageDeliveryStatus(ev.messageId, ev.status)
+          if (ev.status == "seen" && ev.conversationId.isNotBlank()) {
+            val target = dao.getChatMessage(ev.messageId)
+            val targetTime = target?.createdAtMs ?: Long.MAX_VALUE
+            val targetSender = target?.senderUserId.orEmpty()
+            dao.getMessagesForConversation(ev.conversationId).filter { m ->
+              (targetSender.isBlank() || m.senderUserId == targetSender) &&
+                m.createdAtMs <= targetTime &&
+                m.deliveryStatus != "seen" &&
+                m.syncState == "synced"
+            }.forEach { earlier ->
+              dao.updateChatMessageDeliveryStatus(earlier.messageId, "seen")
+            }
+          }
           dao.getConversation(ev.conversationId)?.let { conv ->
-            if (conv.lastMessageId == ev.messageId) {
+            val lastSynced = dao.getMessagesForConversation(ev.conversationId).lastOrNull { !it.isPendingUnsend }
+            if (conv.lastMessageId == ev.messageId || (lastSynced != null && lastSynced.messageId == ev.messageId)) {
               dao.upsertConversation(conv.copy(lastDeliveryStatus = ev.status))
             }
           }
@@ -1252,14 +1311,18 @@ class TelefamChatRepository(
     )
   }
 
-  private fun decryptConversationPreview(
+  private suspend fun decryptConversationPreview(
     engine: SignalE2eeManager?,
     ownerUid: String,
     dto: ChatConversationDto,
     existing: ChatConversationEntity?,
   ): String {
     if (dto.lastMessageId.isBlank()) return ""
-    if (existing != null && existing.lastMessageId == dto.lastMessageId && existing.lastMessagePreviewPlain.isNotBlank()) {
+    if (existing != null &&
+      existing.lastMessageId == dto.lastMessageId &&
+      existing.lastMessagePreviewPlain.isNotBlank() &&
+      existing.lastMessagePreviewPlain != "Encrypted message"
+    ) {
       return existing.lastMessagePreviewPlain
     }
     return when (dto.lastMessageType) {
@@ -1270,15 +1333,50 @@ class TelefamChatRepository(
       "voice_once" -> "View-once voice message"
       "star_gift" -> "Telefam Stars gift"
       else -> {
+        val cachedMsg = dao.getChatMessage(dto.lastMessageId)
+        if (cachedMsg != null && cachedMsg.plainText.isNotBlank()) {
+          return previewTextForMessage(cachedMsg)
+        }
         val dec = engine?.decryptAndDecompress(
           peerUserId = dto.peerUserId,
           isOutgoingFromSelf = dto.lastSenderId == ownerUid,
           ciphertextB64 = dto.lastCiphertextB64,
           senderCiphertextB64 = dto.lastSenderCiphertextB64,
           signalMsgType = dto.lastSignalMsgType,
-          compressionCodec = "zlib",
+          compressionCodec = dto.lastCompressionCodec.ifBlank { "zlib" },
+          encryptionScheme = dto.lastEncryptionScheme,
         )
-        dec ?: existing?.lastMessagePreviewPlain?.takeIf { it.isNotBlank() } ?: "Encrypted message"
+        if (!dec.isNullOrBlank()) {
+          // Persist decrypted plaintext now so opening the thread later won't attempt to
+          // double-decrypt the same Signal Double Ratchet message key.
+          val recipientId = if (dto.lastSenderId == ownerUid) dto.peerUserId else ownerUid
+          val previewEntity = ChatMessageEntity(
+            messageId = dto.lastMessageId,
+            conversationId = dto.conversationId,
+            senderUserId = dto.lastSenderId,
+            recipientUserId = recipientId,
+            clientOpId = "",
+            messageType = dto.lastMessageType.ifBlank { "text" },
+            plainText = dec,
+            mediaUrl = "",
+            mediaLocalPath = "",
+            mediaId = "",
+            voiceDurationMs = 0L,
+            viewOnceTtlSec = 0,
+            viewOnceOpenedAtMs = 0L,
+            viewOnceExpiresAtMs = 0L,
+            forwardedFromUserId = "",
+            deliveryStatus = dto.lastDeliveryStatus.ifBlank { "sent" },
+            syncState = "synced",
+            editedAtMs = 0L,
+            isPendingUnsend = false,
+            createdAtMs = dto.lastMessageAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+          )
+          dao.upsertChatMessage(previewEntity)
+          previewTextForMessage(previewEntity)
+        } else {
+          existing?.lastMessagePreviewPlain?.takeIf { it.isNotBlank() } ?: "Encrypted message"
+        }
       }
     }
   }

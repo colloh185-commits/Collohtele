@@ -66,27 +66,29 @@ type storedKeyBundle struct {
 }
 
 type storedConversation struct {
-	ConversationID    string
-	UserA             string
-	UserB             string
-	LastMessageID     string
-	LastMessageType   string
-	LastSenderID      string
-	LastCiphertext    string
-	LastSenderCipher  string
-	LastSignalMsgType int
-	LastDelivery      string
-	LastMessageAtMs   int64
-	ArchivedA         bool
-	ArchivedB         bool
-	MutedA            bool
-	MutedB            bool
-	UnreadA           int
-	UnreadB           int
-	DeletedBeforeAMs  int64
-	DeletedBeforeBMs  int64
-	CreatedAtMs       int64
-	UpdatedAtMs       int64
+	ConversationID       string
+	UserA                string
+	UserB                string
+	LastMessageID        string
+	LastMessageType      string
+	LastSenderID         string
+	LastCompressionCodec string
+	LastEncryptionScheme string
+	LastCiphertext       string
+	LastSenderCipher     string
+	LastSignalMsgType    int
+	LastDelivery         string
+	LastMessageAtMs      int64
+	ArchivedA            bool
+	ArchivedB            bool
+	MutedA               bool
+	MutedB               bool
+	UnreadA              int
+	UnreadB              int
+	DeletedBeforeAMs     int64
+	DeletedBeforeBMs     int64
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
 }
 
 type storedMessage struct {
@@ -312,15 +314,40 @@ func (s *Service) OpenOrCreateDirectConversation(callerID, targetUserID string) 
 }
 
 func (s *Service) ListConversations(callerID string, includeArchived bool) []ConversationDTO {
+	now := s.nowMs()
+	type receiptPush struct {
+		senderID string
+		convID   string
+		msgID    string
+	}
+	pushes := make([]receiptPush, 0)
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lastSeenMs[callerID] = s.nowMs()
+	s.lastSeenMs[callerID] = now
 
 	out := make([]ConversationDTO, 0)
 	for _, c := range s.conversations {
 		if c.UserA != callerID && c.UserB != callerID {
 			continue
 		}
+		// Passive delivery confirmation: since caller's authenticated client is online fetching chats,
+		// any incoming 'sent' messages to caller have arrived on device as 'delivered'.
+		for _, m := range s.messages[c.ConversationID] {
+			if m.DTO.RecipientUserID == callerID && m.DTO.DeliveryStatus == "sent" {
+				m.DTO.DeliveryStatus = "delivered"
+				m.DTO.ReceiptUpdatedAtMs = now
+				if c.LastMessageID == m.DTO.MessageID {
+					c.LastDelivery = "delivered"
+				}
+				c.UpdatedAtMs = now
+				pushes = append(pushes, receiptPush{
+					senderID: m.DTO.SenderUserID,
+					convID:   c.ConversationID,
+					msgID:    m.DTO.MessageID,
+				})
+			}
+		}
+
 		dto := s.toConversationDTOLocked(callerID, c)
 		if dto.IsArchived && !includeArchived {
 			continue
@@ -337,6 +364,19 @@ func (s *Service) ListConversations(callerID string, includeArchived bool) []Con
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].UpdatedAtMs > out[j].UpdatedAtMs
 	})
+	s.mu.Unlock()
+
+	for _, p := range pushes {
+		s.pushWSEvent(p.senderID, WebSocketEvent{
+			Event:              "message_receipt",
+			ConversationID:     p.convID,
+			UserID:             callerID,
+			MessageID:          p.msgID,
+			Status:             "delivered",
+			ReceiptUpdatedAtMs: now,
+			TimestampMs:        now,
+		})
+	}
 	return out
 }
 
@@ -345,13 +385,21 @@ func (s *Service) ListMessages(callerID, convID string) ([]MessageDTO, Conversat
 }
 
 func (s *Service) ListMessagesDelta(callerID, convID string, sinceMs int64) ([]MessageDTO, ConversationDTO, error) {
+	now := s.nowMs()
+	type receiptPush struct {
+		senderID string
+		msgID    string
+	}
+	pushes := make([]receiptPush, 0)
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, ok := s.conversations[convID]
 	if !ok {
+		s.mu.Unlock()
 		return nil, ConversationDTO{}, ErrNotFound
 	}
 	if c.UserA != callerID && c.UserB != callerID {
+		s.mu.Unlock()
 		return nil, ConversationDTO{}, ErrForbidden
 	}
 
@@ -372,12 +420,38 @@ func (s *Service) ListMessagesDelta(callerID, convID string, sinceMs int64) ([]M
 		if (isA && m.DeletedForA) || (!isA && m.DeletedForB) {
 			continue
 		}
-		if sinceMs > 0 && m.DTO.CreatedAtMs <= sinceMs && m.DTO.EditedAtMs <= sinceMs {
+		if m.DTO.RecipientUserID == callerID && m.DTO.DeliveryStatus == "sent" {
+			m.DTO.DeliveryStatus = "delivered"
+			m.DTO.ReceiptUpdatedAtMs = now
+			if c.LastMessageID == m.DTO.MessageID {
+				c.LastDelivery = "delivered"
+			}
+			c.UpdatedAtMs = now
+			pushes = append(pushes, receiptPush{
+				senderID: m.DTO.SenderUserID,
+				msgID:    m.DTO.MessageID,
+			})
+		}
+		if sinceMs > 0 && m.DTO.CreatedAtMs <= sinceMs && m.DTO.EditedAtMs <= sinceMs && m.DTO.ReceiptUpdatedAtMs <= sinceMs {
 			continue
 		}
 		items = append(items, m.DTO)
 	}
-	return items, s.toConversationDTOLocked(callerID, c), nil
+	convDTO := s.toConversationDTOLocked(callerID, c)
+	s.mu.Unlock()
+
+	for _, p := range pushes {
+		s.pushWSEvent(p.senderID, WebSocketEvent{
+			Event:              "message_receipt",
+			ConversationID:     convID,
+			UserID:             callerID,
+			MessageID:          p.msgID,
+			Status:             "delivered",
+			ReceiptUpdatedAtMs: now,
+			TimestampMs:        now,
+		})
+	}
+	return items, convDTO, nil
 }
 
 func (s *Service) SendMessage(callerID, convID string, req SendMessagePayload) (MessageDTO, error) {
@@ -467,6 +541,8 @@ func (s *Service) SendMessage(callerID, convID string, req SendMessagePayload) (
 	c.LastMessageID = dto.MessageID
 	c.LastMessageType = dto.MessageType
 	c.LastSenderID = callerID
+	c.LastCompressionCodec = dto.CompressionCodec
+	c.LastEncryptionScheme = dto.EncryptionScheme
 	c.LastCiphertext = dto.CiphertextB64
 	c.LastSenderCipher = dto.SenderCiphertextB64
 	c.LastSignalMsgType = dto.SignalMsgType
@@ -488,6 +564,7 @@ func (s *Service) SendMessage(callerID, convID string, req SendMessagePayload) (
 		ConversationID: convID,
 		UserID:         callerID,
 		MessageID:      dto.MessageID,
+		ClientOpID:     dto.ClientOpID,
 		Message:        &dto,
 		TimestampMs:    now,
 	})
@@ -576,6 +653,8 @@ func (s *Service) CreateVerifiedStarGiftMessage(
 	c.LastMessageID = dto.MessageID
 	c.LastMessageType = dto.MessageType
 	c.LastSenderID = senderID
+	c.LastCompressionCodec = dto.CompressionCodec
+	c.LastEncryptionScheme = dto.EncryptionScheme
 	c.LastCiphertext = dto.CiphertextB64
 	c.LastSenderCipher = dto.SenderCiphertextB64
 	c.LastSignalMsgType = dto.SignalMsgType
@@ -733,6 +812,8 @@ func (s *Service) purgeMessageEverywhereLocked(m *storedMessage) {
 			c.LastMessageID = last.MessageID
 			c.LastMessageType = last.MessageType
 			c.LastSenderID = last.SenderUserID
+			c.LastCompressionCodec = last.CompressionCodec
+			c.LastEncryptionScheme = last.EncryptionScheme
 			c.LastCiphertext = last.CiphertextB64
 			c.LastSenderCipher = last.SenderCiphertextB64
 			c.LastSignalMsgType = last.SignalMsgType
@@ -742,6 +823,8 @@ func (s *Service) purgeMessageEverywhereLocked(m *storedMessage) {
 			c.LastMessageID = ""
 			c.LastMessageType = ""
 			c.LastSenderID = ""
+			c.LastCompressionCodec = ""
+			c.LastEncryptionScheme = ""
 			c.LastCiphertext = ""
 			c.LastSenderCipher = ""
 			c.LastSignalMsgType = 0
@@ -756,6 +839,15 @@ func (s *Service) UpdateMessageReceipt(callerID, messageID, status string) (Mess
 	if clean != "delivered" && clean != "seen" {
 		return MessageDTO{}, ErrBadRequest
 	}
+	now := s.nowMs()
+	type receiptNotify struct {
+		senderID string
+		convID   string
+		msgID    string
+		status   string
+	}
+	notifies := make([]receiptNotify, 0, 4)
+
 	s.mu.Lock()
 	m, ok := s.messageIndex[messageID]
 	if !ok {
@@ -776,7 +868,44 @@ func (s *Service) UpdateMessageReceipt(callerID, messageID, status string) (Mess
 	}
 
 	if effective == "seen" || (effective == "delivered" && m.DTO.DeliveryStatus == "sent") {
-		m.DTO.DeliveryStatus = effective
+		if m.DTO.DeliveryStatus != effective || m.DTO.ReceiptUpdatedAtMs == 0 {
+			m.DTO.DeliveryStatus = effective
+			m.DTO.ReceiptUpdatedAtMs = now
+			notifies = append(notifies, receiptNotify{
+				senderID: m.DTO.SenderUserID,
+				convID:   m.DTO.ConversationID,
+				msgID:    m.DTO.MessageID,
+				status:   m.DTO.DeliveryStatus,
+			})
+		}
+	}
+	// Cascade receipt progression cleanly to any earlier messages in the conversation so none stay stranded.
+	for _, earlier := range s.messages[m.DTO.ConversationID] {
+		if earlier.DTO.MessageID == m.DTO.MessageID || earlier.DTO.RecipientUserID != callerID {
+			continue
+		}
+		if earlier.DTO.CreatedAtMs > m.DTO.CreatedAtMs {
+			continue
+		}
+		if effective == "seen" && (earlier.DTO.DeliveryStatus == "sent" || earlier.DTO.DeliveryStatus == "delivered") {
+			earlier.DTO.DeliveryStatus = "seen"
+			earlier.DTO.ReceiptUpdatedAtMs = now
+			notifies = append(notifies, receiptNotify{
+				senderID: earlier.DTO.SenderUserID,
+				convID:   earlier.DTO.ConversationID,
+				msgID:    earlier.DTO.MessageID,
+				status:   "seen",
+			})
+		} else if effective == "delivered" && earlier.DTO.DeliveryStatus == "sent" {
+			earlier.DTO.DeliveryStatus = "delivered"
+			earlier.DTO.ReceiptUpdatedAtMs = now
+			notifies = append(notifies, receiptNotify{
+				senderID: earlier.DTO.SenderUserID,
+				convID:   earlier.DTO.ConversationID,
+				msgID:    earlier.DTO.MessageID,
+				status:   "delivered",
+			})
+		}
 	}
 	if c := s.conversations[m.DTO.ConversationID]; c != nil {
 		if callerID == c.UserA {
@@ -787,18 +916,22 @@ func (s *Service) UpdateMessageReceipt(callerID, messageID, status string) (Mess
 		if c.LastMessageID == m.DTO.MessageID {
 			c.LastDelivery = m.DTO.DeliveryStatus
 		}
+		c.UpdatedAtMs = now
 	}
 	dto := m.DTO
 	s.mu.Unlock()
 
-	s.pushWSEvent(dto.SenderUserID, WebSocketEvent{
-		Event:          "message_receipt",
-		ConversationID: dto.ConversationID,
-		UserID:         callerID,
-		MessageID:      dto.MessageID,
-		Status:         dto.DeliveryStatus,
-		TimestampMs:    s.nowMs(),
-	})
+	for _, n := range notifies {
+		s.pushWSEvent(n.senderID, WebSocketEvent{
+			Event:              "message_receipt",
+			ConversationID:     n.convID,
+			UserID:             callerID,
+			MessageID:          n.msgID,
+			Status:             n.status,
+			ReceiptUpdatedAtMs: now,
+			TimestampMs:        now,
+		})
+	}
 	return dto, nil
 }
 
@@ -1018,6 +1151,7 @@ func (s *Service) BatchConversationAction(callerID string, payload BatchConversa
 				if m.DTO.SenderUserID == peerID {
 					if m.DTO.DeliveryStatus == "seen" {
 						m.DTO.DeliveryStatus = "delivered"
+						m.DTO.ReceiptUpdatedAtMs = now
 						reverts = append(reverts, receiptRevert{
 							peerID:    peerID,
 							convID:    convID,
@@ -1054,12 +1188,13 @@ func (s *Service) BatchConversationAction(callerID string, payload BatchConversa
 
 	for _, rev := range reverts {
 		s.pushWSEvent(rev.peerID, WebSocketEvent{
-			Event:          "message_receipt",
-			ConversationID: rev.convID,
-			UserID:         callerID,
-			MessageID:      rev.messageID,
-			Status:         "delivered",
-			TimestampMs:    now,
+			Event:              "message_receipt",
+			ConversationID:     rev.convID,
+			UserID:             callerID,
+			MessageID:          rev.messageID,
+			Status:             "delivered",
+			ReceiptUpdatedAtMs: now,
+			TimestampMs:        now,
 		})
 	}
 	for _, n := range markUnreadPeers {
@@ -1299,7 +1434,33 @@ func (s *Service) HandleTypingSignal(callerID, convID, mode string) {
 
 func (s *Service) registerWSClient(c *wsClient) {
 	now := s.nowMs()
+	type receiptPush struct {
+		senderID string
+		convID   string
+		msgID    string
+	}
+	deliveredPushes := make([]receiptPush, 0)
+	evictClients := make([]*wsClient, 0)
+
 	s.mu.Lock()
+	// Evict lingering WebSocket sockets bound to the same physical device belonging to any different account.
+	if strings.TrimSpace(c.deviceFP) != "" {
+		for uid, set := range s.wsClients {
+			if uid == c.userID {
+				continue
+			}
+			for existing := range set {
+				if existing.deviceFP == c.deviceFP {
+					delete(set, existing)
+					evictClients = append(evictClients, existing)
+				}
+			}
+			if len(set) == 0 {
+				delete(s.wsClients, uid)
+			}
+		}
+	}
+
 	set := s.wsClients[c.userID]
 	if set == nil {
 		set = make(map[*wsClient]struct{})
@@ -1307,15 +1468,49 @@ func (s *Service) registerWSClient(c *wsClient) {
 	}
 	set[c] = struct{}{}
 	s.lastSeenMs[c.userID] = now
+
 	peers := make([]string, 0)
 	for _, conv := range s.conversations {
 		if conv.UserA == c.userID {
 			peers = append(peers, conv.UserB)
 		} else if conv.UserB == c.userID {
 			peers = append(peers, conv.UserA)
+		} else {
+			continue
+		}
+		for _, m := range s.messages[conv.ConversationID] {
+			if m.DTO.RecipientUserID == c.userID && m.DTO.DeliveryStatus == "sent" {
+				m.DTO.DeliveryStatus = "delivered"
+				m.DTO.ReceiptUpdatedAtMs = now
+				if conv.LastMessageID == m.DTO.MessageID {
+					conv.LastDelivery = "delivered"
+				}
+				conv.UpdatedAtMs = now
+				deliveredPushes = append(deliveredPushes, receiptPush{
+					senderID: m.DTO.SenderUserID,
+					convID:   conv.ConversationID,
+					msgID:    m.DTO.MessageID,
+				})
+			}
 		}
 	}
 	s.mu.Unlock()
+
+	for _, ev := range evictClients {
+		ev.close()
+	}
+
+	for _, dp := range deliveredPushes {
+		s.pushWSEvent(dp.senderID, WebSocketEvent{
+			Event:              "message_receipt",
+			ConversationID:     dp.convID,
+			UserID:             c.userID,
+			MessageID:          dp.msgID,
+			Status:             "delivered",
+			ReceiptUpdatedAtMs: now,
+			TimestampMs:        now,
+		})
+	}
 
 	for _, peerID := range peers {
 		if s.canSeePresence(c.userID, peerID) {
@@ -1328,6 +1523,56 @@ func (s *Service) registerWSClient(c *wsClient) {
 				TimestampMs:   now,
 			})
 		}
+	}
+}
+
+// RevokeSessionsWS closes all active WebSocket connections for the logged-out session family or all user devices.
+func (s *Service) RevokeSessionsWS(userID, familyID string, allDevices bool) {
+	s.mu.Lock()
+	set := s.wsClients[userID]
+	toClose := make([]*wsClient, 0)
+	for cl := range set {
+		if allDevices || familyID == "" || cl.familyID == familyID {
+			delete(set, cl)
+			toClose = append(toClose, cl)
+		}
+	}
+	if set != nil && len(set) == 0 {
+		delete(s.wsClients, userID)
+	}
+	s.mu.Unlock()
+
+	for _, cl := range toClose {
+		cl.close()
+	}
+}
+
+// EvictOtherUsersOnDevice forcibly disconnects active WebSockets for previous accounts sharing the same device fingerprint.
+func (s *Service) EvictOtherUsersOnDevice(activeUserID, deviceFP string) {
+	cleanFP := strings.TrimSpace(deviceFP)
+	if cleanFP == "" {
+		return
+	}
+	s.mu.Lock()
+	toClose := make([]*wsClient, 0)
+	for uid, set := range s.wsClients {
+		if uid == activeUserID {
+			continue
+		}
+		for cl := range set {
+			if cl.deviceFP == cleanFP {
+				delete(set, cl)
+				toClose = append(toClose, cl)
+			}
+		}
+		if len(set) == 0 {
+			delete(s.wsClients, uid)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, cl := range toClose {
+		cl.close()
 	}
 }
 
@@ -1478,28 +1723,30 @@ func (s *Service) toConversationDTOLocked(callerID string, c *storedConversation
 	}
 
 	return ConversationDTO{
-		ConversationID:      c.ConversationID,
-		PeerUserID:          peerID,
-		PeerFullName:        peerInfo.FullName,
-		PeerUsername:        peerInfo.Username,
-		PeerAvatarURL:       peerInfo.AvatarURL,
-		LastMessageID:       c.LastMessageID,
-		LastMessageType:     c.LastMessageType,
-		LastSenderID:        c.LastSenderID,
-		LastCiphertextB64:   c.LastCiphertext,
-		LastSenderCipherB64: c.LastSenderCipher,
-		LastSignalMsgType:   c.LastSignalMsgType,
-		LastDeliveryStatus:  c.LastDelivery,
-		LastMessageAtMs:     c.LastMessageAtMs,
-		UnreadCount:         unread,
-		IsArchived:          archived,
-		IsMuted:             muted,
-		IsOnline:            online,
-		LastSeenMs:          lastSeen,
-		LastSeenLabel:       lastSeenLabel,
-		Permissions:         caps,
-		CreatedAtMs:         c.CreatedAtMs,
-		UpdatedAtMs:         c.UpdatedAtMs,
+		ConversationID:       c.ConversationID,
+		PeerUserID:           peerID,
+		PeerFullName:         peerInfo.FullName,
+		PeerUsername:         peerInfo.Username,
+		PeerAvatarURL:        peerInfo.AvatarURL,
+		LastMessageID:        c.LastMessageID,
+		LastMessageType:      c.LastMessageType,
+		LastSenderID:         c.LastSenderID,
+		LastCompressionCodec: c.LastCompressionCodec,
+		LastEncryptionScheme: c.LastEncryptionScheme,
+		LastCiphertextB64:    c.LastCiphertext,
+		LastSenderCipherB64:  c.LastSenderCipher,
+		LastSignalMsgType:    c.LastSignalMsgType,
+		LastDeliveryStatus:   c.LastDelivery,
+		LastMessageAtMs:      c.LastMessageAtMs,
+		UnreadCount:          unread,
+		IsArchived:           archived,
+		IsMuted:              muted,
+		IsOnline:             online,
+		LastSeenMs:           lastSeen,
+		LastSeenLabel:        lastSeenLabel,
+		Permissions:          caps,
+		CreatedAtMs:          c.CreatedAtMs,
+		UpdatedAtMs:          c.UpdatedAtMs,
 	}
 }
 

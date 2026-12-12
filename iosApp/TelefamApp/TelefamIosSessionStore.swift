@@ -326,6 +326,7 @@ final class TelefamIosSessionStore: ObservableObject {
         static let location = "telefam_location"
         static let bio = "telefam_bio"
         static let countryIso = "telefam_country_iso"
+        static let pendingLogoutTokens = "telefam_pending_logout_tokens"
     }
 
     init() {
@@ -353,11 +354,13 @@ final class TelefamIosSessionStore: ObservableObject {
 
         TelefamIosDeviceContextCollector.shared.onNetworkRestored = { [weak self] in
             Task { @MainActor in
+                await self?.flushPendingOfflineLogouts()
                 await self?.flushPendingDeviceContext()
             }
         }
 
         Task {
+            await flushPendingOfflineLogouts()
             if isAuthenticated && !refreshToken.isEmpty {
                 await refreshAccessTokenIfNeeded()
             }
@@ -717,16 +720,71 @@ final class TelefamIosSessionStore: ObservableObject {
     }
 
     func logout(allDevices: Bool) async {
-        if let url = serverURL?.appendingPathComponent("v1/auth/logout"), !sessionToken.isEmpty {
+        let tokenToRevoke = sessionToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        var revokedRemotely = false
+        if let url = serverURL?.appendingPathComponent("v1/auth/logout"), !tokenToRevoke.isEmpty {
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("Bearer \(tokenToRevoke)", forHTTPHeaderField: "Authorization")
             req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["all_devices": allDevices])
-            _ = try? await URLSession.shared.data(for: req)
+            if let (_, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) || http.statusCode == 401 || http.statusCode == 403 {
+                revokedRemotely = true
+            }
+        }
+        if !revokedRemotely && !tokenToRevoke.isEmpty {
+            enqueuePendingOfflineLogout(token: tokenToRevoke)
         }
         signOut()
+    }
+
+    private func enqueuePendingOfflineLogout(token: String) {
+        var existing = loadPendingOfflineLogouts()
+        if !existing.contains(token) {
+            existing.append(token)
+            if let data = try? JSONEncoder().encode(existing),
+               let json = String(data: data, encoding: .utf8) {
+                TelefamIosKeychainVault.save(key: Keys.pendingLogoutTokens, value: json)
+            }
+        }
+    }
+
+    private func loadPendingOfflineLogouts() -> [String] {
+        guard let raw = TelefamIosKeychainVault.load(key: Keys.pendingLogoutTokens),
+              let data = raw.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return arr.filter { !$0.isEmpty }
+    }
+
+    func flushPendingOfflineLogouts() async {
+        let queued = loadPendingOfflineLogouts()
+        guard !queued.isEmpty, let url = serverURL?.appendingPathComponent("v1/auth/logout") else { return }
+        var remaining: [String] = []
+        for tok in queued {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            req.setValue(deviceFingerprint, forHTTPHeaderField: "X-Telefam-Device-FP")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["all_devices": false])
+            if let (_, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) || http.statusCode == 401 || http.statusCode == 403 {
+                continue
+            }
+            remaining.append(tok)
+        }
+        if remaining.isEmpty {
+            TelefamIosKeychainVault.delete(key: Keys.pendingLogoutTokens)
+        } else if let data = try? JSONEncoder().encode(remaining),
+                  let json = String(data: data, encoding: .utf8) {
+            TelefamIosKeychainVault.save(key: Keys.pendingLogoutTokens, value: json)
+        }
     }
 
     func signOut() {
@@ -740,6 +798,13 @@ final class TelefamIosSessionStore: ObservableObject {
         userId = ""
         sessionToken = ""
         refreshToken = ""
+        email = ""
+        fullName = ""
+        username = ""
+        phoneDisplay = ""
+        location = ""
+        bio = ""
+        countryIso = ""
         isAuthenticated = false
         profileCompleted = false
         otpSent = false
@@ -750,11 +815,16 @@ final class TelefamIosSessionStore: ObservableObject {
         loginApprovedOverlay = nil
         isRespondingToLoginRequest = false
         loginRequestActionError = nil
-        countryIso = ""
         authError = nil
         for key in [Keys.userId, Keys.sessionToken, Keys.refreshToken, Keys.profileCompleted, Keys.email, Keys.fullName, Keys.username, Keys.phoneDisplay, Keys.location, Keys.bio, Keys.countryIso] {
             TelefamIosKeychainVault.delete(key: key)
         }
+        TelefamIosChatVault.purgeAll()
+        if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            try? FileManager.default.removeItem(at: cachesDir.appendingPathComponent("TelefamVoices", isDirectory: true))
+        }
+        TelefamIosDeviceContextCollector.shared.clearPendingSnapshot()
+        URLCache.shared.removeAllCachedResponses()
     }
 
     static func sha256Hex(data: Data) -> String {
@@ -1316,10 +1386,23 @@ final class TelefamIosSessionStore: ObservableObject {
         approvalWaitState = nil
         tryAnotherWayExpectedEmail = nil
         tryAnotherWayRequestId = nil
+
+        let incomingUid = (auth.userId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !incomingUid.isEmpty && !userId.isEmpty && incomingUid != userId {
+            fullName = ""
+            username = ""
+            phoneDisplay = ""
+            location = ""
+            bio = ""
+            countryIso = ""
+            TelefamIosChatVault.purgeAll()
+            URLCache.shared.removeAllCachedResponses()
+        }
+
         sessionToken = auth.sessionToken
-        if let uid = auth.userId, !uid.isEmpty {
-            userId = uid
-            TelefamIosKeychainVault.save(key: Keys.userId, value: uid)
+        if !incomingUid.isEmpty {
+            userId = incomingUid
+            TelefamIosKeychainVault.save(key: Keys.userId, value: incomingUid)
         }
         if !auth.refreshToken.isEmpty {
             refreshToken = auth.refreshToken
@@ -1349,7 +1432,10 @@ final class TelefamIosSessionStore: ObservableObject {
         if auth.profileCompleted && !uid.isEmpty {
             Task { await hydrateExistingProfileAfterSignIn(userId: uid) }
         }
-        Task { await captureAndSyncDeviceContext() }
+        Task {
+            await flushPendingOfflineLogouts()
+            await captureAndSyncDeviceContext()
+        }
     }
 
     private func startCooldown(seconds: Int) {

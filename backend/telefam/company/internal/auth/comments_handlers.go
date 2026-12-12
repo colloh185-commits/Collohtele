@@ -163,7 +163,7 @@ func (h *Handler) handleListCommentReplies(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) handleCreatePostComment(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -205,7 +205,7 @@ func (h *Handler) handleCreatePostComment(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleEditPostComment(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -251,7 +251,7 @@ func (h *Handler) handleDeletePostComment(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleToggleCommentLike(w http.ResponseWriter, r *http.Request) {
-	claims, _, _, ok := h.requireAuth(w, r)
+	claims, _, _, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -323,7 +323,7 @@ func (h *Handler) handleReportPostComment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if targetUserID != "" {
-		h.contacts.AddRiskScore(targetUserID, 10.0)
+		h.recordModerationViolation(targetUserID, "comment_violation", "Comment reported: "+reason, 10.0, claims.UserID, commentID)
 	}
 	h.audit.Record(claims.UserID, "post_comment_reported", deviceFP, ipFP, map[string]string{
 		"comment_id": commentID,

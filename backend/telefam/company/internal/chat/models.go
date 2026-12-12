@@ -53,23 +53,25 @@ type ConversationDTO struct {
 	PeerFullName        string                  `json:"peer_full_name"`
 	PeerUsername        string                  `json:"peer_username"`
 	PeerAvatarURL       string                  `json:"peer_avatar_url,omitempty"`
-	LastMessageID       string                  `json:"last_message_id,omitempty"`
-	LastMessageType     string                  `json:"last_message_type,omitempty"`
-	LastSenderID        string                  `json:"last_sender_id,omitempty"`
-	LastCiphertextB64   string                  `json:"last_ciphertext_b64,omitempty"`
-	LastSenderCipherB64 string                  `json:"last_sender_ciphertext_b64,omitempty"`
-	LastSignalMsgType   int                     `json:"last_signal_msg_type,omitempty"`
-	LastDeliveryStatus  string                  `json:"last_delivery_status,omitempty"`
-	LastMessageAtMs     int64                   `json:"last_message_at_ms"`
-	UnreadCount         int                     `json:"unread_count"`
-	IsArchived          bool                    `json:"is_archived"`
-	IsMuted             bool                    `json:"is_muted"`
-	IsOnline            bool                    `json:"is_online"`
-	LastSeenMs          int64                   `json:"last_seen_ms"`
-	LastSeenLabel       string                  `json:"last_seen_label"`
-	Permissions         ChatPeerCapabilitiesDTO `json:"permissions"`
-	CreatedAtMs         int64                   `json:"created_at_ms"`
-	UpdatedAtMs         int64                   `json:"updated_at_ms"`
+	LastMessageID        string                  `json:"last_message_id,omitempty"`
+	LastMessageType      string                  `json:"last_message_type,omitempty"`
+	LastSenderID         string                  `json:"last_sender_id,omitempty"`
+	LastCompressionCodec string                  `json:"last_compression_codec,omitempty"`
+	LastEncryptionScheme string                  `json:"last_encryption_scheme,omitempty"`
+	LastCiphertextB64    string                  `json:"last_ciphertext_b64,omitempty"`
+	LastSenderCipherB64  string                  `json:"last_sender_ciphertext_b64,omitempty"`
+	LastSignalMsgType    int                     `json:"last_signal_msg_type,omitempty"`
+	LastDeliveryStatus   string                  `json:"last_delivery_status,omitempty"`
+	LastMessageAtMs      int64                   `json:"last_message_at_ms"`
+	UnreadCount          int                     `json:"unread_count"`
+	IsArchived           bool                    `json:"is_archived"`
+	IsMuted              bool                    `json:"is_muted"`
+	IsOnline             bool                    `json:"is_online"`
+	LastSeenMs           int64                   `json:"last_seen_ms"`
+	LastSeenLabel        string                  `json:"last_seen_label"`
+	Permissions          ChatPeerCapabilitiesDTO `json:"permissions"`
+	CreatedAtMs          int64                   `json:"created_at_ms"`
+	UpdatedAtMs          int64                   `json:"updated_at_ms"`
 }
 
 type MessageDTO struct {
@@ -96,6 +98,7 @@ type MessageDTO struct {
 	StarGiftVerified    bool   `json:"star_gift_verified,omitempty"`
 	DeliveryStatus      string `json:"delivery_status"` // sent | delivered | seen
 	EditedAtMs          int64  `json:"edited_at_ms,omitempty"`
+	ReceiptUpdatedAtMs  int64  `json:"receipt_updated_at_ms,omitempty"`
 	CreatedAtMs         int64  `json:"created_at_ms"`
 }
 
@@ -238,8 +241,9 @@ type WebSocketEvent struct {
 	ConversationID       string           `json:"conversation_id,omitempty"`
 	UserID               string           `json:"user_id,omitempty"`
 	MessageID            string           `json:"message_id,omitempty"`
+	ClientOpID           string           `json:"client_op_id,omitempty"`
 	Status               string           `json:"status,omitempty"`
-	TypingMode           string           `json:"typing_mode,omitempty"` // typing | recording | idle
+	TypingMode           string           `json:"typing_mode,omitempty"` // typing | recording_voice | idle
 	IsOnline             bool             `json:"is_online,omitempty"`
 	LastSeenMs           int64            `json:"last_seen_ms,omitempty"`
 	LastSeenLabel        string           `json:"last_seen_label,omitempty"`
@@ -260,5 +264,6 @@ type WebSocketEvent struct {
 	Seq                  int64            `json:"seq,omitempty"`
 	Message              *MessageDTO      `json:"message,omitempty"`
 	Flag                 *SecurityFlagDTO `json:"flag,omitempty"`
+	ReceiptUpdatedAtMs   int64            `json:"receipt_updated_at_ms,omitempty"`
 	TimestampMs          int64            `json:"timestamp_ms"`
 }

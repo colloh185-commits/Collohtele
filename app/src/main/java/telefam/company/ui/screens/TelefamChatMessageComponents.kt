@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -610,10 +611,10 @@ private fun AdaptiveDecoratedMessageText(
 }
 
 /**
- * Outgoing delivery status indicator:
+ * Outgoing delivery status indicator (Lucide stroke style + peer avatar for seen):
  * - sending: animated ticking clock
- * - sent: crisp single tick
- * - delivered: small red icon with white checkmark
+ * - sent: crisp Lucide single check
+ * - delivered: crimson badge with white Lucide check
  * - seen: small circular receiver avatar
  */
 @Composable
@@ -621,6 +622,8 @@ fun OutgoingStatusIndicator(
   status: String,
   peerName: String,
   peerAvatarUrl: String,
+  baseTint: Color = TelefamPureWhite.copy(alpha = 0.92f),
+  seenBorderColor: Color = TelefamPureWhite,
 ) {
   when (status.lowercase()) {
     "sending" -> {
@@ -638,10 +641,10 @@ fun OutgoingStatusIndicator(
       ) {
         val c = Offset(size.width / 2f, size.height / 2f)
         val r = size.minDimension / 2f - 1.dp.toPx()
-        drawCircle(TelefamPureWhite.copy(alpha = 0.88f), r, c, style = Stroke(1.3.dp.toPx()))
+        drawCircle(baseTint.copy(alpha = 0.90f), r, c, style = Stroke(1.35.dp.toPx()))
         val rad = (angle - 90f) * (PI / 180.0)
         drawLine(
-          color = TelefamPureWhite,
+          color = baseTint,
           start = c,
           end = Offset(c.x + (cos(rad) * r * 0.65f).toFloat(), c.y + (sin(rad) * r * 0.65f).toFloat()),
           strokeWidth = 1.4.dp.toPx(),
@@ -651,7 +654,7 @@ fun OutgoingStatusIndicator(
     }
 
     "delivered" -> {
-      // Small red icon with checkmark per user specification
+      // Crimson circular badge with crisp white Lucide check stroke
       Box(
         modifier = Modifier
           .size(14.dp)
@@ -660,12 +663,22 @@ fun OutgoingStatusIndicator(
           .testTag("status_delivered_red_check"),
         contentAlignment = Alignment.Center,
       ) {
-        Icon(
-          imageVector = Icons.Filled.Check,
-          contentDescription = "Delivered",
-          tint = TelefamPureWhite,
-          modifier = Modifier.size(9.dp),
-        )
+        Canvas(modifier = Modifier.size(9.dp)) {
+          val p = Path().apply {
+            moveTo(size.width * 0.16f, size.height * 0.54f)
+            lineTo(size.width * 0.42f, size.height * 0.78f)
+            lineTo(size.width * 0.86f, size.height * 0.24f)
+          }
+          drawPath(
+            path = p,
+            color = TelefamPureWhite,
+            style = Stroke(
+              width = 1.65.dp.toPx(),
+              cap = StrokeCap.Round,
+              join = StrokeJoin.Round,
+            ),
+          )
+        }
       }
     }
 
@@ -676,7 +689,7 @@ fun OutgoingStatusIndicator(
           .size(15.dp)
           .clip(CircleShape)
           .background(Color(0xFF334155))
-          .border(0.8.dp, TelefamPureWhite, CircleShape)
+          .border(0.9.dp, seenBorderColor, CircleShape)
           .testTag("status_seen_receiver_avatar"),
         contentAlignment = Alignment.Center,
       ) {
@@ -699,14 +712,26 @@ fun OutgoingStatusIndicator(
     }
 
     else -> {
-      Icon(
-        imageVector = Icons.Filled.Check,
-        contentDescription = "Sent",
-        tint = TelefamPureWhite.copy(alpha = 0.90f),
+      Canvas(
         modifier = Modifier
           .size(13.dp)
           .testTag("status_sent_tick"),
-      )
+      ) {
+        val p = Path().apply {
+          moveTo(size.width * 0.16f, size.height * 0.54f)
+          lineTo(size.width * 0.42f, size.height * 0.78f)
+          lineTo(size.width * 0.86f, size.height * 0.24f)
+        }
+        drawPath(
+          path = p,
+          color = baseTint,
+          style = Stroke(
+            width = 1.65.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+          ),
+        )
+      }
     }
   }
 }

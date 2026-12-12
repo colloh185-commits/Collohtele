@@ -725,7 +725,9 @@ struct TelefamIosChatsHostView: View {
     private func conversationRow(_ conv: TelefamIosChatConversation, accentColor: Color) -> some View {
         let isSelected = selectedConvIds.contains(conv.conversationId)
         let isActive = chatStore.activeConversationId == conv.conversationId
-        let typingMode = chatStore.typingModeByConv[conv.conversationId] ?? ""
+        let rawTypingMode = chatStore.typingModeByConv[conv.conversationId] ?? ""
+        let typingMode = conv.permissions.showTypingIndicator ? rawTypingMode : ""
+        let isShowingTyping = (typingMode == "recording" || typingMode == "recording_voice" || typingMode == "typing")
         let isOwnLast = conv.lastSenderId == chatStore.currentUserId
 
         return HStack(spacing: 12) {
@@ -749,7 +751,7 @@ struct TelefamIosChatsHostView: View {
 
                     Spacer()
 
-                    if isOwnLast && !conv.lastMessageId.isEmpty {
+                    if isOwnLast && !conv.lastMessageId.isEmpty && !isShowingTyping {
                         DeliveryTickBadge(
                             status: conv.lastDeliveryStatus,
                             peerAvatarUrl: conv.peerAvatarUrl,
@@ -766,7 +768,7 @@ struct TelefamIosChatsHostView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if typingMode == "recording" {
+                    if typingMode == "recording" || typingMode == "recording_voice" {
                         Text("recording voice...")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundColor(accentColor)
@@ -778,8 +780,8 @@ struct TelefamIosChatsHostView: View {
                             .lineLimit(1)
                     } else {
                         Text(conv.lastMessagePreviewPlain.isEmpty ? "Start encrypted chat" : conv.lastMessagePreviewPlain)
-                            .font(.system(size: 13.5))
-                            .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                            .font(.system(size: 13.5, weight: conv.unreadCount > 0 ? .semibold : .regular))
+                            .foregroundColor(conv.unreadCount > 0 ? TelefamPalette.textPrimary(colorScheme) : TelefamPalette.textMuted(colorScheme))
                             .lineLimit(1)
                     }
 
@@ -1117,9 +1119,10 @@ struct TelefamIosOneOnOneChatView: View {
     }
 
     private var floatingHeader: some View {
-        let typingMode = chatStore.typingModeByConv[conversation.conversationId] ?? ""
+        let rawTypingMode = chatStore.typingModeByConv[conversation.conversationId] ?? ""
+        let typingMode = conversation.permissions.showTypingIndicator ? rawTypingMode : ""
         let subtitle: String = {
-            if typingMode == "recording" { return "recording voice..." }
+            if typingMode == "recording" || typingMode == "recording_voice" { return "recording voice..." }
             if typingMode == "typing" { return "typing..." }
             if !conversation.permissions.showOnlineIndicator { return "last seen recently" }
             return conversation.isOnline ? "online" : (conversation.lastSeenLabel.isEmpty ? "last seen recently" : conversation.lastSeenLabel)
@@ -1860,7 +1863,12 @@ struct DeliveryTickBadge: View {
         case "sending", "pending":
             ChatSvgIcon(kind: .clock, color: tintColor, size: 13)
         case "delivered":
-            ChatSvgIcon(kind: .checkDouble, color: TelefamPalette.crimsonBright, size: 14)
+            ZStack {
+                Circle()
+                    .fill(TelefamPalette.crimson)
+                ChatSvgIcon(kind: .checkSingle, color: .white, size: 9.5)
+            }
+            .frame(width: 14, height: 14)
         case "seen":
             if showReadReceipts {
                 let resolved = chatStore.resolvedMediaURL(peerAvatarUrl)
@@ -1873,11 +1881,17 @@ struct DeliveryTickBadge: View {
                     )
                     .frame(width: 14, height: 14)
                     .clipShape(Circle())
+                    .overlay(Circle().stroke(tintColor.opacity(0.32), lineWidth: 0.75))
                 } else {
                     ChatSvgIcon(kind: .checkDouble, color: Color(red: 0.16, green: 0.80, blue: 0.96), size: 14)
                 }
             } else {
-                ChatSvgIcon(kind: .checkDouble, color: TelefamPalette.crimsonBright, size: 14)
+                ZStack {
+                    Circle()
+                        .fill(TelefamPalette.crimson)
+                    ChatSvgIcon(kind: .checkSingle, color: .white, size: 9.5)
+                }
+                .frame(width: 14, height: 14)
             }
         default:
             ChatSvgIcon(kind: .checkSingle, color: tintColor, size: 13)

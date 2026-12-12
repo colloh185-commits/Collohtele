@@ -432,4 +432,111 @@
     <string name="cd_comments_send">Post comment</string>
     <string name="cd_comments_close">Close comments</string>
     <string name="cd_comments_follow">Follow</string>
+
+    <!-- Account Suspension & Appeal Verification -->
+    <string name="mod_suspended_title_prefix">Your Account is </string>
+    <string name="mod_suspended_title_highlight">Suspended</string>
+    <string name="mod_suspended_subtitle">Your account has been suspended because it violates our Community Guidelines. You can no longer access most features on Telefam.</string>
+    <string name="mod_status_label">Status</string>
+    <string name="mod_status_badge_suspended">Suspended</string>
+    <string name="mod_suspended_on">Suspended on</string>
+    <string name="mod_reason_label">Reason</string>
+    <string name="mod_view_violation_reasons">Violation details (%1$d)</string>
+    <string name="mod_hide_violation_reasons">Hide details</string>
+    <string name="mod_what_this_means">What this means</string>
+    <string name="mod_mean_restricted_title">Your account is restricted</string>
+    <string name="mod_mean_restricted_desc">You can\'t post, chat, or use most features.</string>
+    <string name="mod_mean_profile_title">Your profile is not visible</string>
+    <string name="mod_mean_profile_desc">Other users can\'t see your profile or content.</string>
+    <string name="mod_mean_earnings_title">Earnings are on hold</string>
+    <string name="mod_mean_earnings_desc">Any ongoing earnings or transactions are paused.</string>
+    <string name="mod_mean_safety_title">This action helps keep Telefam safe</string>
+    <string name="mod_mean_safety_desc">We take violations seriously to protect our community.</string>
+    <string name="mod_appeal_card_title">You can appeal this decision</string>
+    <string name="mod_appeal_card_desc">If you believe this was a mistake, you can submit an appeal and our team will review your case.</string>
+    <string name="mod_appeal_final_title">Final appeal opportunity</string>
+    <string name="mod_appeal_final_desc">Your first appeal was not approved. You have 1 final appeal remaining before permanent disablement.</string>
+    <string name="mod_submit_appeal">Submit Appeal</string>
+    <string name="mod_retry_final_appeal">Try Again (Final)</string>
+    <string name="mod_need_help">Need help?</string>
+    <string name="mod_need_help_desc">If you have any questions, please contact our support team.</string>
+    <string name="mod_offline_cached_badge">Offline</string>
+
+    <!-- Appeal Step 1: Phone Verification -->
+    <string name="mod_appeal_step_phone_title">Verify Phone Number</string>
+    <string name="mod_appeal_step_phone_sub">Step 1 of 3</string>
+    <string name="mod_country_label">Country</string>
+    <string name="mod_phone_number_label">Mobile Number</string>
+    <string name="mod_phone_number_hint">712345678</string>
+    <string name="mod_send_sms_code">Send SMS Code</string>
+    <string name="mod_resend_sms_wait">Resend in %1$ds</string>
+    <string name="mod_enter_sms_code">Enter 6-digit SMS code</string>
+    <string name="mod_verify_phone_continue">Verify &amp; Continue</string>
+
+    <!-- Appeal Step 2: Live Selfie Liveness -->
+    <string name="mod_liveness_intro_title">Record a video</string>
+    <string name="mod_liveness_intro_sub">This is to verify that you\'re a real person</string>
+    <string name="mod_liveness_rule_1">First, position your face in the frame</string>
+    <string name="mod_liveness_rule_2">Then, turn your head as guided</string>
+    <string name="mod_liveness_privacy_note">Live face movement is verified immediately and never saved to your gallery.</string>
+    <string name="mod_im_ready">I\'m ready</string>
+    <string name="mod_liveness_pose_right">Turn your head slowly to the right</string>
+    <string name="mod_liveness_pose_left">Turn your head slowly to the left</string>
+    <string name="mod_liveness_pose_up">Tilt your head slowly upward</string>
+    <string name="mod_liveness_center_face">Position one face inside the oval</string>
+    <string name="mod_liveness_hold_steady">Hold steady…</string>
+    <string name="mod_liveness_verifying">Checking movement…</string>
+    <string name="mod_liveness_complete">Recording complete</string>
+    <string name="mod_continue">Continue</string>
+
+    <!-- Appeal Step 3: Identity Card -->
+    <string name="mod_doc_select_title">Choose ID Type</string>
+    <string name="mod_doc_select_sub">Step 3 of 3</string>
+    <string name="mod_doc_national_id">National ID</string>
+    <string name="mod_doc_passport">Passport</string>
+    <string name="mod_doc_drivers_license">Driver\'s License</string>
+    <string name="mod_doc_residence_permit">Residence Permit</string>
+    <string name="mod_doc_explanation_hint">Optional note for reviewer</string>
+    <string name="mod_doc_scan_start">Open Scanner</string>
+    <string name="mod_verify_identity_title">Verify your Identity</string>
+    <string name="mod_scan_front_id">Scan the front side of your %1$s</string>
+    <string name="mod_scan_back_id">Scan the back side of your %1$s</string>
+    <string name="mod_scan_whole_id_warning">Make sure the whole ID is visible!</string>
+    <string name="mod_try_again">Try again</string>
+    <string name="mod_send">Send</string>
+    <string name="mod_next_side">Next Side</string>
+    <string name="mod_camera_permission_title">Camera access required</string>
+    <string name="mod_allow_camera">Allow Camera</string>
+
+    <!-- Submitting & Under Review -->
+    <string name="mod_submitting_title">Submitting Appeal</string>
+    <string name="mod_submitting_desc">Encrypting and transmitting verification directly to review…</string>
+    <string name="mod_under_review_title">Appeal Under Review</string>
+    <string name="mod_under_review_desc">Your phone check, live selfie, and identity card have been received and queued for review.</string>
+    <string name="mod_under_review_badge">Under Review</string>
+    <string name="mod_refresh_status">Refresh Status</string>
+
+    <!-- Account Restored -->
+    <string name="mod_restored_title_prefix">Your Account is </string>
+    <string name="mod_restored_title_highlight">Restored!</string>
+    <string name="mod_restored_subtitle">We\'re sorry for the inconvenience. Your account has been reviewed and restored successfully. Thank you for your patience and understanding.</string>
+    <string name="mod_account_status_label">Account Status</string>
+    <string name="mod_status_badge_restored">Restored</string>
+    <string name="mod_we_apologize_title">We Apologize</string>
+    <string name="mod_we_apologize_desc">We understand how important your account is to you. We\'re truly sorry for any trouble this may have caused. Our team is committed to making your experience better and safer.</string>
+    <string name="mod_fresh_start_title">A Fresh Start</string>
+    <string name="mod_fresh_start_desc">Your account is now fully restored. You can continue using all features on Telefam.</string>
+    <string name="mod_read_terms_title">Read the Terms to Avoid Issues</string>
+    <string name="mod_read_terms_desc">To keep your account safe, please take a moment to review our Community Guidelines and Terms of Service. This will help you avoid any further suspension or permanent ban.</string>
+    <string name="mod_read_terms_btn">Read Terms</string>
+    <string name="mod_thank_you_title">Thank you for being part of Telefam.</string>
+    <string name="mod_thank_you_desc">Let\'s work together to keep our community safe and positive.</string>
+    <string name="mod_return_to_account">Return to Account</string>
+
+    <!-- Account Permanently Disabled -->
+    <string name="mod_disabled_title_prefix">Account </string>
+    <string name="mod_disabled_title_highlight">Disabled</string>
+    <string name="mod_disabled_subtitle">Your account has been permanently disabled after exhausting appeal attempts. Access to Telefam features cannot be restored.</string>
+    <string name="mod_status_badge_disabled">Disabled</string>
+    <string name="mod_sign_out_btn">Sign Out</string>
 </resources>

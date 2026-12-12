@@ -50,6 +50,7 @@ class ChatFeatureController(
   private var homeSearchJob: Job? = null
   private var viewOnceTimerJob: Job? = null
   private var undoTimeoutJob: Job? = null
+  private val typingExpiryJobs = mutableMapOf<String, Job>()
 
   private val seenIncomingMessageIds = mutableSetOf<String>()
 
@@ -67,13 +68,7 @@ class ChatFeatureController(
             chatRepo.refreshConversations()
             callManager.syncActiveCallFromServer()
           } else {
-            chatRepo.setActiveOpenConversation(null)
-            chatRepo.disconnectWebSocket()
-            voiceAudio.stopPlayback()
-            voiceAudio.discardRecording()
-            callManager.cleanup()
-            viewOnceTimerJob?.cancel()
-            updateChat { TelefamChatUiState() }
+            resetForSignOut()
           }
         }
     }
@@ -150,11 +145,24 @@ class ChatFeatureController(
           "typing" -> {
             val mode = ev.typingMode
             val convId = ev.conversationId
-            if (convId.isNotBlank()) {
+            val ownerUid = uiStateFlow.value.userId
+            if (convId.isNotBlank() && ev.userId != ownerUid) {
+              typingExpiryJobs.remove(convId)?.cancel()
               updateChat { s ->
                 val map = s.typingModesByConversation.toMutableMap()
                 if (mode.isBlank()) map.remove(convId) else map[convId] = mode
                 s.copy(typingModesByConversation = map)
+              }
+              if (mode.isNotBlank()) {
+                typingExpiryJobs[convId] = scope.launch {
+                  delay(4_500L)
+                  updateChat { s ->
+                    val map = s.typingModesByConversation.toMutableMap()
+                    map.remove(convId)
+                    s.copy(typingModesByConversation = map)
+                  }
+                  typingExpiryJobs.remove(convId)
+                }
               }
               if (mode == "typing" && convId == uiStateFlow.value.chatState.activeConversationId) {
                 val conv = uiStateFlow.value.chatState.activeConversation
@@ -295,15 +303,16 @@ class ChatFeatureController(
     val oldText = uiStateFlow.value.chatState.composerText
     updateChat { it.copy(composerText = newText) }
 
+    val canEmitTyping = uiStateFlow.value.chatPrivacy.typingIndicators != telefam.company.core.ChatAudienceOption.NOBODY
     val now = System.currentTimeMillis()
-    if (newText.isNotBlank() && now - lastSentTypingMs > 2200L) {
+    if (canEmitTyping && newText.isNotBlank() && now - lastSentTypingMs > 2200L) {
       lastSentTypingMs = now
       chatRepo.sendTypingIndicator(activeId, "typing")
     } else if (newText.isBlank() && oldText.isNotBlank()) {
       chatRepo.sendTypingIndicator(activeId, "")
     }
     typingDebounceJob?.cancel()
-    if (newText.isNotBlank()) {
+    if (canEmitTyping && newText.isNotBlank()) {
       typingDebounceJob = scope.launch {
         delay(3500L)
         chatRepo.sendTypingIndicator(activeId, "")
@@ -405,7 +414,9 @@ class ChatFeatureController(
   fun startVoiceRecording() {
     val activeId = uiStateFlow.value.chatState.activeConversationId ?: return
     if (voiceAudio.startRecording()) {
-      chatRepo.sendTypingIndicator(activeId, "recording_voice")
+      if (uiStateFlow.value.chatPrivacy.typingIndicators != telefam.company.core.ChatAudienceOption.NOBODY) {
+        chatRepo.sendTypingIndicator(activeId, "recording_voice")
+      }
     }
   }
 
@@ -812,10 +823,31 @@ class ChatFeatureController(
     updateChat { it.copy(toastMessage = msg) }
   }
 
-  fun cleanup() {
+  fun resetForSignOut() {
+    typingDebounceJob?.cancel()
+    typingDebounceJob = null
+    giflySearchJob?.cancel()
+    giflySearchJob = null
+    homeSearchJob?.cancel()
+    homeSearchJob = null
+    viewOnceTimerJob?.cancel()
+    viewOnceTimerJob = null
+    undoTimeoutJob?.cancel()
+    undoTimeoutJob = null
+    typingExpiryJobs.values.forEach { it.cancel() }
+    typingExpiryJobs.clear()
+    seenIncomingMessageIds.clear()
+    lastSentTypingMs = 0L
+    lastIncomingTypingSoundMs = 0L
+    chatRepo.setActiveOpenConversation(null)
+    chatRepo.disconnectWebSocket()
     voiceAudio.stopPlayback()
     voiceAudio.discardRecording()
     callManager.cleanup()
-    viewOnceTimerJob?.cancel()
+    updateChat { TelefamChatUiState() }
+  }
+
+  fun cleanup() {
+    resetForSignOut()
   }
 }

@@ -17,6 +17,7 @@ import java.util.UUID
 class DesktopChatController(
   private val apiClient: DesktopApiClient,
   private val soundsEnabledProvider: () -> Boolean,
+  private val typingEnabledProvider: () -> Boolean = { true },
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   val audioEngine = DesktopChatAudioEngine()
@@ -31,6 +32,7 @@ class DesktopChatController(
   private var callPollJob: Job? = null
   private var callTimerJob: Job? = null
   private var viewOnceBurnJob: Job? = null
+  private val typingExpiryJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
   var onStarWsEvent: ((DesktopChatWsEvent) -> Unit)? = null
 
   private val _conversations = MutableStateFlow<List<DesktopChatConversation>>(emptyList())
@@ -88,6 +90,9 @@ class DesktopChatController(
       return
     }
     if (ownerUid == clean && localStore != null && e2ee != null) return
+    if (ownerUid.isNotBlank() || localStore != null || e2ee != null) {
+      detachSession()
+    }
     ownerUid = clean
     keysUploadedThisSession = false
     e2ee = DesktopE2eeEngine(clean)
@@ -113,6 +118,8 @@ class DesktopChatController(
     callTimerJob = null
     viewOnceBurnJob?.cancel()
     viewOnceBurnJob = null
+    typingExpiryJobs.values.forEach { it.cancel() }
+    typingExpiryJobs.clear()
     callMediaEngine.stopAll()
     _activeCall.value = null
     wsClient.disconnect()
@@ -127,6 +134,15 @@ class DesktopChatController(
     _activeConversationId.value = null
     _activeMessages.value = emptyList()
     _activeSecurityFlags.value = emptyList()
+    _typingModeByConv.value = emptyMap()
+    _greetingSticker.value = null
+    _searchBundle.value = DesktopChatSearchBundle()
+    _undoBanner.value = null
+    _dissolvingMessageIds.value = emptySet()
+    _playingMessageId.value = null
+    _activeViewOnceMsg.value = null
+    _viewOnceRemainingSec.value = 0
+    clearDesktopMediaBytesCache()
   }
 
   fun currentConversation(): DesktopChatConversation? {
@@ -225,14 +241,19 @@ class DesktopChatController(
   }
 
   fun notifyTyping(conversationId: String, mode: String) {
-    if (conversationId.isBlank()) return
-    val sent = wsClient.sendTyping(conversationId, mode)
+    val cleanConvId = conversationId.trim()
+    val cleanMode = mode.trim().lowercase()
+    if (cleanConvId.isBlank() || cleanConvId.startsWith("local_direct_")) return
+    val conv = localStore?.conversations?.get(cleanConvId)
+    if (conv?.capabilities?.isBlocked == true) return
+    if (cleanMode.isNotBlank() && cleanMode != "idle" && !typingEnabledProvider()) return
+    val sent = wsClient.sendTyping(cleanConvId, cleanMode)
     if (!sent) {
       scope.launch {
         apiClient.executeChatRaw(
           "POST",
-          "/v1/chat/conversations/${DesktopChatCodec.urlEncode(conversationId)}/typing",
-          "{\"typing_mode\":\"${DesktopJson.escape(mode)}\"}",
+          "/v1/chat/conversations/${DesktopChatCodec.urlEncode(cleanConvId)}/typing",
+          "{\"typing_mode\":\"${DesktopJson.escape(cleanMode)}\"}",
         )
       }
     }
@@ -468,12 +489,20 @@ class DesktopChatController(
     if (dto.messageId.isBlank()) return false
 
     store.messages.remove(msg.messageId)
+    if (dto.clientOpId.isNotBlank()) {
+      store.pendingOps.remove(dto.clientOpId)
+      store.messages.entries.removeIf { it.value.clientOpId == dto.clientOpId && it.key != dto.messageId }
+    }
+    store.pendingOps.remove(msg.messageId)
     store.messages[dto.messageId] = dto
     store.conversations[targetConvId]?.let { c ->
       store.conversations[targetConvId] = c.copy(
         lastMessageId = dto.messageId,
+        lastMessageType = dto.messageType,
+        lastSenderId = dto.senderUserId,
         lastDeliveryStatus = dto.deliveryStatus,
         lastMessagePreviewPlain = previewTextFor(dto),
+        lastMessageAtMs = dto.createdAtMs,
         updatedAtMs = dto.createdAtMs,
       )
     }
@@ -917,7 +946,7 @@ class DesktopChatController(
     val store = localStore ?: return
     val sinceMs = store.messages.values
       .filter { it.conversationId == convId && it.syncState == "synced" }
-      .maxOfOrNull { maxOf(it.createdAtMs, it.editedAtMs) } ?: 0L
+      .maxOfOrNull { maxOf(it.createdAtMs, it.editedAtMs, it.receiptUpdatedAtMs) } ?: 0L
     val query = if (sinceMs > 0L) "?since_ms=$sinceMs" else ""
     val resp = apiClient.executeChatRaw("GET", "/v1/chat/conversations/${DesktopChatCodec.urlEncode(convId)}/messages$query") ?: return
     if (resp.first !in 200..299) return
@@ -928,20 +957,46 @@ class DesktopChatController(
       if (parsed.conversationId.isNotBlank()) {
         val prev = store.conversations[parsed.conversationId]
         store.conversations[parsed.conversationId] = parsed.copy(
-          unreadCount = if (isCurrentlyOpen) 0 else maxOf(parsed.unreadCount, prev?.unreadCount ?: 0),
+          lastMessagePreviewPlain = parsed.lastMessagePreviewPlain.ifBlank { prev?.lastMessagePreviewPlain.orEmpty() },
+          unreadCount = if (isCurrentlyOpen) 0 else parsed.unreadCount,
         )
       }
     }
+    val showReadReceipts = store.conversations[convId]?.capabilities?.showReadReceipts ?: true
     var newIncoming = false
     DesktopJson.objList(root, "messages").forEach { m ->
-      val dto = parseMessageDto(m, fallbackPlain = "", localPath = store.messages[DesktopJson.str(m, "message_id")]?.mediaLocalPath.orEmpty())
+      val msgId = DesktopJson.str(m, "message_id")
+      val existing = store.messages[msgId]
+      val existingPlain = existing?.plainText?.takeIf { it.isNotBlank() && it != "[Encrypted message]" }.orEmpty()
+      val dto = parseMessageDto(m, fallbackPlain = existingPlain, localPath = existing?.mediaLocalPath.orEmpty())
       if (dto.messageId.isNotBlank()) {
-        if (!store.messages.containsKey(dto.messageId) && dto.senderUserId != ownerUid) newIncoming = true
-        store.messages[dto.messageId] = dto
-        if (dto.senderUserId != ownerUid && dto.deliveryStatus != "seen") {
-          val receiptStatus = if (_activeConversationId.value == convId) "seen" else "delivered"
-          apiClient.executeChatRaw("POST", "/v1/chat/messages/${DesktopChatCodec.urlEncode(dto.messageId)}/receipt", "{\"status\":\"$receiptStatus\"}")
+        if (dto.clientOpId.isNotBlank()) {
+          store.pendingOps.remove(dto.clientOpId)
+          store.messages.entries.removeIf { it.value.clientOpId == dto.clientOpId && it.key != dto.messageId }
         }
+        if (existing == null && dto.senderUserId != ownerUid) newIncoming = true
+        var effectiveDto = dto
+        if (dto.senderUserId != ownerUid) {
+          val desiredReceipt = when {
+            isCurrentlyOpen && showReadReceipts -> if (dto.deliveryStatus != "seen") "seen" else null
+            dto.deliveryStatus.isBlank() || dto.deliveryStatus == "sent" -> "delivered"
+            else -> null
+          }
+          if (desiredReceipt != null) {
+            val receiptResp = apiClient.executeChatRaw(
+              "POST",
+              "/v1/chat/messages/${DesktopChatCodec.urlEncode(dto.messageId)}/receipt",
+              "{\"status\":\"$desiredReceipt\"}",
+            )
+            if (receiptResp != null && receiptResp.first in 200..299) {
+              effectiveDto = dto.copy(
+                deliveryStatus = desiredReceipt,
+                receiptUpdatedAtMs = maxOf(dto.receiptUpdatedAtMs, System.currentTimeMillis()),
+              )
+            }
+          }
+        }
+        store.messages[effectiveDto.messageId] = effectiveDto
       }
     }
     DesktopJson.objList(root, "security_flags").forEach { fm ->
@@ -960,17 +1015,23 @@ class DesktopChatController(
 
   private fun parseConversationDto(m: Map<String, Any?>): DesktopChatConversation {
     val convId = DesktopJson.str(m, "conversation_id")
+    val lastMsgId = DesktopJson.str(m, "last_message_id")
     val lastSender = DesktopJson.str(m, "last_sender_id")
     val lastCipher = DesktopJson.str(m, "last_ciphertext_b64")
     val lastSelfCipher = DesktopJson.str(m, "last_sender_ciphertext_b64")
+    val lastCodec = DesktopJson.str(m, "last_compression_codec").ifBlank { "zlib" }
     val lastMsgType = DesktopJson.str(m, "last_message_type")
     val rawStarAmt = DesktopJson.long(m, "last_star_gift_amount", 0L)
+    val cachedPlain = localStore?.messages?.get(lastMsgId)?.plainText
+      ?.takeIf { it.isNotBlank() && it != "[Encrypted message]" }
     val plain = if (lastMsgType == "star_gift") {
       if (rawStarAmt > 0L) "${DesktopStarsCatalog.formatComma(rawStarAmt)} Stars" else "Sent Stars"
     } else {
-      e2ee?.decryptAndDecompress(lastSender == ownerUid, lastCipher, lastSelfCipher, "zlib")
+      e2ee?.decryptAndDecompress(lastSender == ownerUid, lastCipher, lastSelfCipher, lastCodec)
+        ?: cachedPlain
         ?: when (lastMsgType) {
-          "voice", "voice_once" -> "Voice message"
+          "voice" -> "Voice message"
+          "voice_once" -> "View-once voice"
           "sticker" -> "Sticker"
           "gif" -> "GIF"
           "clip" -> "Clip"
@@ -983,8 +1044,8 @@ class DesktopChatController(
       peerFullName = DesktopJson.str(m, "peer_full_name"),
       peerUsername = DesktopJson.str(m, "peer_username"),
       peerAvatarUrl = DesktopJson.str(m, "peer_avatar_url"),
-      lastMessageId = DesktopJson.str(m, "last_message_id"),
-      lastMessageType = DesktopJson.str(m, "last_message_type"),
+      lastMessageId = lastMsgId,
+      lastMessageType = lastMsgType,
       lastSenderId = lastSender,
       lastMessagePreviewPlain = plain,
       lastDeliveryStatus = DesktopJson.str(m, "last_delivery_status").ifBlank { "sent" },
@@ -1041,6 +1102,7 @@ class DesktopChatController(
       starGiftTxId = DesktopJson.str(m, "star_gift_tx_id"),
       starGiftVerified = DesktopJson.bool(m, "star_gift_verified"),
       editedAtMs = DesktopJson.long(m, "edited_at_ms", 0L),
+      receiptUpdatedAtMs = DesktopJson.long(m, "receipt_updated_at_ms", 0L),
       createdAtMs = DesktopJson.long(m, "created_at_ms", 0L),
     )
   }
@@ -1065,6 +1127,7 @@ class DesktopChatController(
 
   private fun handleWsEvent(ev: DesktopChatWsEvent) {
     val store = localStore ?: return
+    if (ownerUid.isBlank()) return
     when (ev.event) {
       "presence" -> {
         val conv = store.conversations.values.firstOrNull { it.peerUserId == ev.userId } ?: return
@@ -1077,22 +1140,49 @@ class DesktopChatController(
       }
       "typing" -> {
         if (ev.conversationId.isNotBlank() && ev.userId != ownerUid) {
-          val mode = ev.typingMode
-          _typingModeByConv.value = _typingModeByConv.value + (ev.conversationId to mode)
-          if (mode == "typing") {
-            val muted = store.conversations[ev.conversationId]?.isMuted == true
-            audioEngine.playTypingTickSound(soundsEnabledProvider() && !muted)
-          }
-          scope.launch {
-            delay(4_000L)
-            if (_typingModeByConv.value[ev.conversationId] == mode) {
-              _typingModeByConv.value = _typingModeByConv.value - ev.conversationId
+          val conv = store.conversations[ev.conversationId]
+          if (conv != null && !conv.capabilities.showTypingIndicator) return
+          val mode = ev.typingMode.trim().lowercase()
+          typingExpiryJobs.remove(ev.conversationId)?.cancel()
+          if (mode.isBlank() || mode == "idle") {
+            _typingModeByConv.value = _typingModeByConv.value - ev.conversationId
+          } else {
+            _typingModeByConv.value = _typingModeByConv.value + (ev.conversationId to mode)
+            if (mode == "typing") {
+              val muted = conv?.isMuted == true
+              audioEngine.playTypingTickSound(soundsEnabledProvider() && !muted)
             }
+            val job = scope.launch {
+              delay(4_500L)
+              _typingModeByConv.value = _typingModeByConv.value - ev.conversationId
+              typingExpiryJobs.remove(ev.conversationId)
+            }
+            typingExpiryJobs[ev.conversationId] = job
           }
         }
       }
       "new_message", "message_new", "message_edited" -> {
         if (ev.starGiftAmount > 0L) onStarWsEvent?.invoke(ev)
+        if (ev.conversationId.isNotBlank() && ev.userId != ownerUid) {
+          typingExpiryJobs.remove(ev.conversationId)?.cancel()
+          _typingModeByConv.value = _typingModeByConv.value - ev.conversationId
+        }
+        if (ev.clientOpId.isNotBlank()) {
+          store.pendingOps.remove(ev.clientOpId)
+          store.messages.entries.removeIf { it.value.clientOpId == ev.clientOpId && it.key != ev.messageId }
+        }
+        if (ev.event != "message_edited" &&
+          ev.conversationId.isNotBlank() &&
+          ev.userId != ownerUid &&
+          ev.messageId.isNotBlank() &&
+          _activeConversationId.value != ev.conversationId
+        ) {
+          apiClient.executeChatRaw(
+            "POST",
+            "/v1/chat/messages/${DesktopChatCodec.urlEncode(ev.messageId)}/receipt",
+            "{\"status\":\"delivered\"}",
+          )
+        }
         if (ev.conversationId.isNotBlank()) syncConversationMessages(ev.conversationId)
         refreshConversations(false)
       }
@@ -1125,15 +1215,26 @@ class DesktopChatController(
       "message_receipt" -> {
         val msg = store.messages[ev.messageId]
         if (msg != null && ev.status.isNotBlank()) {
-          store.messages[msg.messageId] = msg.copy(deliveryStatus = ev.status)
+          val ts = maxOf(msg.receiptUpdatedAtMs, ev.receiptUpdatedAtMs, ev.timestampMs)
+          store.messages[msg.messageId] = msg.copy(deliveryStatus = ev.status, receiptUpdatedAtMs = ts)
+          if (ev.status == "seen" && msg.senderUserId == ownerUid) {
+            store.messages.entries.toList().forEach { (mid, m) ->
+              if (m.conversationId == msg.conversationId && m.senderUserId == ownerUid && m.createdAtMs <= msg.createdAtMs && m.deliveryStatus != "seen") {
+                store.messages[mid] = m.copy(deliveryStatus = "seen", receiptUpdatedAtMs = ts)
+              }
+            }
+          }
           store.conversations[msg.conversationId]?.let { c ->
-            if (c.lastMessageId == msg.messageId) {
+            if (c.lastMessageId == msg.messageId || (c.lastSenderId == msg.senderUserId && c.lastMessageAtMs <= msg.createdAtMs)) {
               store.conversations[c.conversationId] = c.copy(lastDeliveryStatus = ev.status)
             }
           }
           store.save()
           publishConversationsFromStore()
           if (_activeConversationId.value == msg.conversationId) publishMessagesFromStore(msg.conversationId)
+        } else if (ev.conversationId.isNotBlank()) {
+          syncConversationMessages(ev.conversationId)
+          refreshConversations(false)
         }
       }
       "call_incoming", "call_invite" -> {

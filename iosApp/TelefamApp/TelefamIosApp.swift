@@ -35,6 +35,7 @@ struct TelefamIosApp: App {
                         serverURL: serverURL,
                         themeMode: themeModeBinding
                     )
+                    .id(sessionStore.userId)
                 } else {
                     TelefamIosAuthView(
                         sessionStore: sessionStore,

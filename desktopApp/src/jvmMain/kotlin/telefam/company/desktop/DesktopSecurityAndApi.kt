@@ -211,8 +211,10 @@ data class DesktopStoredSession(
 class DesktopEncryptedSessionVault {
   private val homeDir = File(System.getProperty("user.home", "."), ".telefam").apply { mkdirs() }
   private val sessionFile = File(homeDir, "session.enc")
+  private val pendingLogoutFile = File(homeDir, "pending_logout.enc")
   private val keyFile = File(homeDir, "vault.key")
   private val aad = "telefam.company.desktop:vault:v2".toByteArray(StandardCharsets.UTF_8)
+  private val logoutAad = "telefam.company.desktop:logout:v1".toByteArray(StandardCharsets.UTF_8)
 
   private fun setOwnerOnlyPermissions(file: File) {
     runCatching {
@@ -317,6 +319,51 @@ class DesktopEncryptedSessionVault {
       val payload = "v2:${Base64.getEncoder().encodeToString(iv)}:${Base64.getEncoder().encodeToString(encrypted)}"
       sessionFile.writeText(payload, StandardCharsets.UTF_8)
       setOwnerOnlyPermissions(sessionFile)
+    }
+  }
+
+  fun loadPendingLogoutTokens(): List<Pair<String, Boolean>> {
+    if (!pendingLogoutFile.exists()) return emptyList()
+    return runCatching {
+      val raw = pendingLogoutFile.readText(StandardCharsets.UTF_8).trim()
+      val parts = raw.split(":", limit = 3)
+      require(parts.size == 3 && parts[0] == "v1")
+      val iv = Base64.getDecoder().decode(parts[1])
+      val ct = Base64.getDecoder().decode(parts[2])
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+      cipher.updateAAD(logoutAad)
+      val json = String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+      val root = DesktopJson.parseObject(json)
+      DesktopJson.objList(root, "tokens").mapNotNull { item ->
+        val tok = DesktopJson.str(item, "token").trim()
+        if (tok.isBlank()) null else tok to DesktopJson.bool(item, "all_devices")
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  fun savePendingLogoutTokens(entries: List<Pair<String, Boolean>>) {
+    runCatching {
+      if (entries.isEmpty()) {
+        pendingLogoutFile.delete()
+        return
+      }
+      val json = buildString {
+        append("{\"tokens\":[")
+        entries.forEachIndexed { idx, (tok, allDevices) ->
+          if (idx > 0) append(',')
+          append("{\"token\":\"").append(DesktopJson.escape(tok)).append("\",\"all_devices\":").append(allDevices).append('}')
+        }
+        append("]}")
+      }
+      val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+      cipher.updateAAD(logoutAad)
+      val encrypted = cipher.doFinal(json.toByteArray(StandardCharsets.UTF_8))
+      val payload = "v1:${Base64.getEncoder().encodeToString(iv)}:${Base64.getEncoder().encodeToString(encrypted)}"
+      pendingLogoutFile.writeText(payload, StandardCharsets.UTF_8)
+      setOwnerOnlyPermissions(pendingLogoutFile)
     }
   }
 }
@@ -581,24 +628,67 @@ class DesktopApiClient(
     onSessionUpdated(updated)
   }
 
+  private fun purgeLocalAccountCaches() {
+    runCatching {
+      cacheDir.listFiles()?.forEach { it.delete() }
+    }
+    DesktopLocalVaultCrypto.purgeAllChatCaches()
+  }
+
+  fun flushPendingOfflineLogouts() {
+    val queued = vault.loadPendingLogoutTokens()
+    if (queued.isEmpty()) return
+    val base = baseUrl() ?: return
+    val remaining = mutableListOf<Pair<String, Boolean>>()
+    for ((tok, allDevices) in queued) {
+      val req = runCatching {
+        HttpRequest.newBuilder(URI("$base/v1/auth/logout"))
+          .timeout(Duration.ofSeconds(10))
+          .header("Content-Type", "application/json")
+          .header("Authorization", "Bearer $tok")
+          .header("X-Telefam-Device-FP", deviceFingerprint)
+          .POST(HttpRequest.BodyPublishers.ofString("{\"all_devices\":$allDevices}", StandardCharsets.UTF_8))
+          .build()
+      }.getOrNull()
+      val res = req?.let { runCatching { httpClient.send(it, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)) }.getOrNull() }
+      val code = res?.statusCode() ?: 0
+      if (code in 200..299 || code == 401 || code == 403) {
+        continue
+      }
+      remaining.add(tok to allDevices)
+    }
+    vault.savePendingLogoutTokens(remaining)
+  }
+
   fun signOut(allDevices: Boolean = false) {
-    val curToken = session.accessToken
+    val curToken = session.accessToken.trim()
+    var remoteRevoked = false
     if (curToken.isNotBlank()) {
-      runCatching {
+      val resp = runCatching {
         executeRaw("POST", "/v1/auth/logout", "{\"all_devices\":$allDevices}".toByteArray(StandardCharsets.UTF_8), auth = true, allowRefreshRetry = false)
+      }.getOrNull()
+      remoteRevoked = resp != null && (resp.first in 200..299 || resp.first == 401 || resp.first == 403)
+      if (!remoteRevoked) {
+        val existing = vault.loadPendingLogoutTokens().toMutableList()
+        if (existing.none { it.first == curToken }) {
+          existing.add(curToken to allDevices)
+          vault.savePendingLogoutTokens(existing)
+        }
       }
     }
-    runCatching {
-      cacheKeyFile("settings_${session.userId}.json").delete()
-      cacheKeyFile("settings_outbox_${session.userId}.json").delete()
-    }
+    purgeLocalAccountCaches()
     val updated = session.copy(
       userId = "",
       accessToken = "",
       refreshToken = "",
-      profileCompleted = false,
+      email = "",
       suggestedFullName = "",
       suggestedUsername = "",
+      profileCompleted = false,
+      fullName = "",
+      username = "",
+      bio = "",
+      location = "",
     )
     session = updated
     vault.save(updated)
@@ -611,9 +701,15 @@ class DesktopApiClient(
   }
 
   private fun applyAuthSessionResponse(map: Map<String, Any?>, fallbackEmail: String) {
+    flushPendingOfflineLogouts()
     val email = DesktopJson.str(map, "email").ifBlank { fallbackEmail }
     val profileCompleted = DesktopJson.bool(map, "profile_completed")
     val uid = DesktopJson.str(map, "user_id").ifBlank { session.userId }
+    if (session.userId.isNotBlank() && session.userId != uid) {
+      purgeLocalAccountCaches()
+    } else {
+      DesktopLocalVaultCrypto.purgeCachesNotOwnedBy(uid)
+    }
     val updated = session.copy(
       userId = uid,
       accessToken = DesktopJson.str(map, "session_token"),
@@ -622,6 +718,10 @@ class DesktopApiClient(
       suggestedFullName = DesktopJson.str(map, "suggested_full_name"),
       suggestedUsername = DesktopJson.str(map, "suggested_username"),
       profileCompleted = profileCompleted,
+      fullName = "",
+      username = "",
+      bio = "",
+      location = "",
     )
     session = updated
     vault.save(updated)

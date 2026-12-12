@@ -455,16 +455,36 @@ private fun DesktopConversationRow(
       }
       Spacer(modifier = Modifier.height(2.dp))
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        val subtitle = when (typingMode) {
-          "recording" -> "recording voice..."
+        val visibleTyping = if (conv.capabilities.showTypingIndicator) typingMode.trim().lowercase() else ""
+        val isTypingNow = visibleTyping == "typing" || visibleTyping == "recording" || visibleTyping == "recording_voice"
+        val subtitle = when (visibleTyping) {
+          "recording", "recording_voice" -> "recording voice..."
           "typing" -> "typing..."
           else -> conv.lastMessagePreviewPlain.ifBlank { "Tap to chat" }
         }
-        val subColor = if (typingMode == "typing" || typingMode == "recording") DesktopCrimson else MaterialTheme.colorScheme.onSurfaceVariant
-        if (conv.lastSenderId == ownerUserId && conv.lastMessageId.isNotBlank() && typingMode.isBlank()) {
-          DesktopDeliveryStatusIcon(conv.lastDeliveryStatus, conv.peerAvatarUrl, apiClient)
+        val subColor = when {
+          isTypingNow -> DesktopCrimson
+          conv.unreadCount > 0 -> MaterialTheme.colorScheme.onSurface
+          else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
-        Text(subtitle, color = subColor, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (conv.lastSenderId == ownerUserId && conv.lastMessageId.isNotBlank() && !isTypingNow) {
+          DesktopDeliveryStatusIcon(
+            status = conv.lastDeliveryStatus,
+            peerAvatarUrl = conv.peerAvatarUrl,
+            apiClient = apiClient,
+            showReadReceipts = conv.capabilities.showReadReceipts,
+            baseTint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Text(
+          text = subtitle,
+          color = subColor,
+          fontSize = 12.5.sp,
+          fontWeight = if (!isTypingNow && conv.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
         if (conv.unreadCount > 0) {
           Surface(shape = CircleShape, color = DesktopCrimson) {
             Text(
@@ -613,14 +633,16 @@ private fun DesktopOneOnOneChatPane(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
+              val visibleTyping = if (conv.capabilities.showTypingIndicator) typingMode.trim().lowercase() else ""
+              val isTypingNow = visibleTyping == "typing" || visibleTyping == "recording" || visibleTyping == "recording_voice"
               val statusText = when {
                 conv.capabilities.isBlocked -> "Blocked"
-                typingMode == "recording" -> "recording voice note..."
-                typingMode == "typing" -> "typing..."
+                visibleTyping == "recording" || visibleTyping == "recording_voice" -> "recording voice note..."
+                visibleTyping == "typing" -> "typing..."
                 conv.isOnline && conv.capabilities.showOnlineIndicator -> "online"
                 else -> conv.lastSeenLabel.ifBlank { "last seen recently" }
               }
-              val statusColor = if (typingMode.isNotBlank() || (conv.isOnline && conv.capabilities.showOnlineIndicator)) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+              val statusColor = if (isTypingNow || (conv.isOnline && conv.capabilities.showOnlineIndicator)) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
               Text(statusText, fontSize = 11.5.sp, color = statusColor, maxLines = 1)
             }
           }
@@ -765,6 +787,7 @@ private fun DesktopOneOnOneChatPane(
                 bubbleGradient = bubbleGradient,
                 canCopy = conv.capabilities.canCopyMessages,
                 canForward = conv.capabilities.canShareChats,
+                showReadReceipts = conv.capabilities.showReadReceipts,
                 peerName = conv.peerFullName,
                 peerAvatarUrl = conv.peerAvatarUrl,
                 apiClient = apiClient,

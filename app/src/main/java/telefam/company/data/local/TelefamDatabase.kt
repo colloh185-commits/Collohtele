@@ -36,8 +36,9 @@ import androidx.room.RoomDatabase
     PendingChatOpEntity::class,
     FeedCommentEntity::class,
     PendingCommentOpEntity::class,
+    CachedModerationStateEntity::class,
   ],
-  version = 13,
+  version = 14,
   exportSchema = false,
 )
 abstract class TelefamDatabase : RoomDatabase() {

@@ -22,6 +22,7 @@ data class ChatWsIncomingEvent(
   val conversationId: String = "",
   val userId: String = "",
   val messageId: String = "",
+  val clientOpId: String = "",
   val status: String = "",
   val typingMode: String = "",
   val isOnline: Boolean = false,
@@ -38,6 +39,7 @@ data class ChatWsIncomingEvent(
   val mediaB64: String = "",
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,
+  val receiptUpdatedAtMs: Long = 0L,
   val rawJson: String = "",
   val timestampMs: Long = 0L,
 )
@@ -54,7 +56,8 @@ class ChatWebSocketClient(
   private val _events = MutableSharedFlow<ChatWsIncomingEvent>(extraBufferCapacity = 64)
   val events: SharedFlow<ChatWsIncomingEvent> = _events.asSharedFlow()
 
-  private var activeSocket: WebSocket? = null
+  private val epochCounter = java.util.concurrent.atomic.AtomicLong(0L)
+  @Volatile private var activeSocket: WebSocket? = null
   private var lifecycleJob: Job? = null
   private var lastToken: String = ""
   private var lastDeviceFp: String = ""
@@ -66,12 +69,13 @@ class ChatWebSocketClient(
     if (lifecycleJob?.isActive == true && cleanToken == lastToken && cleanFp == lastDeviceFp) return
 
     disconnect()
+    val connectEpoch = epochCounter.incrementAndGet()
     lastToken = cleanToken
     lastDeviceFp = cleanFp
 
     lifecycleJob = scope.launch {
       var attempt = 0
-      while (isActive) {
+      while (isActive && epochCounter.get() == connectEpoch) {
         val wsUrl = buildWsUrl(baseHttpUrl)
         if (wsUrl.isBlank()) break
         val connectedDone = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -85,11 +89,17 @@ class ChatWebSocketClient(
           req,
           object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+              if (epochCounter.get() != connectEpoch) {
+                runCatching { webSocket.close(1000, "stale_session") }
+                connectedDone.complete(Unit)
+                return
+              }
               attempt = 0
               activeSocket = webSocket
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+              if (epochCounter.get() != connectEpoch) return
               parseEvent(text)?.let { ev -> _events.tryEmit(ev) }
             }
 
@@ -108,17 +118,22 @@ class ChatWebSocketClient(
             }
           },
         )
+        if (epochCounter.get() != connectEpoch) {
+          runCatching { ws.close(1000, "stale_session") }
+          break
+        }
         activeSocket = ws
 
         // Heartbeat ping every 25s while waiting on socket lifecycle
         val pinger = launch {
-          while (isActive && !connectedDone.isCompleted) {
+          while (isActive && !connectedDone.isCompleted && epochCounter.get() == connectEpoch) {
             delay(25_000L)
             activeSocket?.send("""{"event":"ping"}""")
           }
         }
         connectedDone.await()
         pinger.cancel()
+        if (epochCounter.get() != connectEpoch) break
         attempt++
         val backoffMs = (1500L shl attempt.coerceAtMost(4)).coerceAtMost(24_000L)
         delay(backoffMs)
@@ -127,6 +142,9 @@ class ChatWebSocketClient(
   }
 
   fun disconnect() {
+    epochCounter.incrementAndGet()
+    lastToken = ""
+    lastDeviceFp = ""
     lifecycleJob?.cancel()
     lifecycleJob = null
     runCatching { activeSocket?.close(1000, "signout") }
@@ -214,6 +232,7 @@ class ChatWebSocketClient(
       conversationId = obj.optString("conversation_id"),
       userId = obj.optString("user_id"),
       messageId = obj.optString("message_id"),
+      clientOpId = obj.optString("client_op_id"),
       status = obj.optString("status"),
       typingMode = obj.optString("typing_mode"),
       isOnline = obj.optBoolean("is_online", false),
@@ -230,6 +249,7 @@ class ChatWebSocketClient(
       mediaB64 = obj.optString("media_b64"),
       videoWidth = obj.optInt("video_width", 0),
       videoHeight = obj.optInt("video_height", 0),
+      receiptUpdatedAtMs = obj.optLong("receipt_updated_at_ms", 0L),
       rawJson = text,
       timestampMs = obj.optLong("timestamp_ms", System.currentTimeMillis()),
     )

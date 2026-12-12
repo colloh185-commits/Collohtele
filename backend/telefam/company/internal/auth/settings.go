@@ -758,12 +758,14 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.revokeAllDevicesLocked(claims.UserID)
 		h.mu.Unlock()
+		h.ensureChatService().RevokeSessionsWS(claims.UserID, claims.FamilyID, true)
 		h.audit.Record(claims.UserID, "user_logged_out_all_devices", deviceFP, ipFP, nil)
 	} else {
 		h.tokens.RevokeFamily(claims.FamilyID)
 		h.mu.Lock()
 		h.revokeDeviceLocked(claims.UserID, deviceFP)
 		h.mu.Unlock()
+		h.ensureChatService().RevokeSessionsWS(claims.UserID, claims.FamilyID, false)
 		h.audit.Record(claims.UserID, "user_logged_out_device", deviceFP, ipFP, nil)
 	}
 

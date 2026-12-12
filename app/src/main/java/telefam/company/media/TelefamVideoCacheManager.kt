@@ -66,6 +66,18 @@ object TelefamVideoCacheManager {
     liveCredentials.set(bearerToken.trim() to deviceFingerprint.trim())
   }
 
+  fun clearCachesOnSignOut(context: Context) {
+    liveCredentials.set("" to "")
+    activePreloadJob.getAndSet(null)?.cancel()
+    sharedImageLoader?.let { loader ->
+      runCatching { loader.memoryCache?.clear() }
+      runCatching { loader.diskCache?.clear() }
+    }
+    val cacheDir = context.applicationContext.cacheDir
+    runCatching { File(cacheDir, "telefam_voice_notes").deleteRecursively() }
+    runCatching { File(cacheDir, "telefam_chat_voice").deleteRecursively() }
+  }
+
   private fun isTelefamHost(host: String, encodedPath: String): Boolean {
     if (encodedPath.startsWith("/v1/media/")) return true
     val configuredHost = runCatching {

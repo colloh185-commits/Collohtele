@@ -13,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -133,11 +135,27 @@ import telefam.company.data.network.VerifyOtpDto
 import telefam.company.media.MediaUploadProcessor
 import telefam.company.media.ProcessedAvatarMedia
 import telefam.company.media.ProcessedPostPhoto
+import telefam.company.media.TelefamVideoCacheManager
 import telefam.company.media.VideoPrepareResult
 import telefam.company.security.DeviceContextCollector
 import telefam.company.security.DeviceContextSnapshot
 import telefam.company.security.EncryptedTokenVault
 import telefam.company.security.SecurityIntegrityGuard
+import telefam.company.data.local.CachedModerationStateEntity
+import telefam.company.data.model.CountryCatalog
+import telefam.company.data.model.CountryDialOption
+import telefam.company.data.network.AppealPhoneOtpRequestDto
+import telefam.company.data.network.AppealPhoneVerifyDto
+import telefam.company.data.network.LivenessChallengeResponseDto
+import telefam.company.data.network.LivenessStartRequestDto
+import telefam.company.data.network.LivenessStepResultDto
+import telefam.company.data.network.ModerationSnapshotDto
+import telefam.company.data.network.ViolationRecordDto
+import telefam.company.moderation.ModerationAccountStatus
+import telefam.company.moderation.ModerationActionResult
+import telefam.company.moderation.ModerationStatusSnapshot
+import telefam.company.moderation.ViolationItem
+import org.json.JSONObject
 import telefam.company.ui.theme.ThemeMode
 import java.io.File
 import java.text.SimpleDateFormat
@@ -305,9 +323,16 @@ class TelefamRepository(
   private val profileBgListAdapter = moshi.adapter<List<ProfileBackgroundItemDto>>(
     Types.newParameterizedType(List::class.java, ProfileBackgroundItemDto::class.java),
   )
+  private val violationListAdapter = moshi.adapter<List<ViolationRecordDto>>(
+    Types.newParameterizedType(List::class.java, ViolationRecordDto::class.java),
+  )
+  private val moderationSnapshotAdapter = moshi.adapter(ModerationSnapshotDto::class.java)
   private val deviceContextAdapter = moshi.adapter(DeviceContextSnapshot::class.java)
   private val songAdapter = moshi.adapter(SongTrackDto::class.java)
   private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  private val _moderationUpdates = MutableStateFlow<ModerationStatusSnapshot?>(null)
+  val moderationUpdates: StateFlow<ModerationStatusSnapshot?> = _moderationUpdates.asStateFlow()
 
   val networkTier: StateFlow<NetworkTier> = networkMonitor.networkTier
   val sessionFlow: Flow<StoredSession> = identityStore.sessionFlow
@@ -567,6 +592,7 @@ class TelefamRepository(
   }
 
   suspend fun ensureSessionFresh(): Boolean {
+    runCatching { flushPendingOfflineLogouts() }
     val session = identityStore.sessionFlow.first()
     val userId = session.userId ?: return false
     val refreshToken = session.refreshToken ?: return false
@@ -574,6 +600,7 @@ class TelefamRepository(
 
     if (nowMs > session.refreshExpiresAtMs) {
       identityStore.clearSession()
+      wipeLocalAccountState()
       return false
     }
     // If short-lived access token is still valid, keep current session
@@ -590,9 +617,9 @@ class TelefamRepository(
     if (record != null && (record.revoked || record.deviceFp != deviceFp || nowMs > record.expiresAtMs)) {
       if (record.revoked) {
         dao.revokeTokenFamily(record.familyId)
-        logAudit(userId, "token_reuse_attack_revoked", "{\"family\":\"${record.familyId}\"}")
       }
       identityStore.clearSession()
+      wipeLocalAccountState()
       return false
     }
 
@@ -602,7 +629,10 @@ class TelefamRepository(
         api.refreshToken(deviceFp, RefreshTokenDto(refreshToken))
       }
       if (resp == null || !resp.isSuccessful || resp.body()?.success != true) {
-        if (resp?.code() == 401) identityStore.clearSession()
+        if (resp?.code() == 401) {
+          identityStore.clearSession()
+          wipeLocalAccountState()
+        }
         return resp?.code() != 401
       }
       val body = resp.body()!!
@@ -834,6 +864,7 @@ class TelefamRepository(
         if (profileDone && existingProfile == null) {
           hydrateExistingProfileAfterSignIn(resolvedUserId, resolvedEmail)
         }
+        body.moderationStatus?.let { persistModerationSnapshot(it) }
         captureAndSyncDeviceContext(force = true)
         LoginApprovalPollOutcome.Approved(
           AuthActionResult.Verified(
@@ -963,6 +994,7 @@ class TelefamRepository(
     if (profileDone && existingProfile == null) {
       hydrateExistingProfileAfterSignIn(resolvedUserId, email)
     }
+    body.moderationStatus?.let { persistModerationSnapshot(it) }
     captureAndSyncDeviceContext(force = true)
     return AuthActionResult.Verified(
       userId = resolvedUserId,
@@ -1014,6 +1046,7 @@ class TelefamRepository(
     if (profileDone && existingProfile == null) {
       hydrateExistingProfileAfterSignIn(resolvedUserId, resolvedEmail)
     }
+    body.moderationStatus?.let { persistModerationSnapshot(it) }
     captureAndSyncDeviceContext(force = true)
     return AuthActionResult.Verified(
       userId = resolvedUserId,
@@ -1089,6 +1122,7 @@ class TelefamRepository(
     if (profileDone && existingProfile == null) {
       hydrateExistingProfileAfterSignIn(resolvedUserId, resolvedEmail)
     }
+    body.moderationStatus?.let { persistModerationSnapshot(it) }
     captureAndSyncDeviceContext(force = true)
     return AuthActionResult.Verified(
       userId = resolvedUserId,
@@ -3534,21 +3568,50 @@ class TelefamRepository(
 
   fun applicationContext(): Context = appContext
 
-  suspend fun signOut(allDevices: Boolean = false) {
-    val session = identityStore.sessionFlow.first()
-    val userId = session.userId.orEmpty()
-    val token = session.accessToken.orEmpty()
-    val api = apiService
-    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
-      runCatching {
-        api.logout("Bearer $token", buildDeviceFingerprint(), LogoutRequestDto(allDevices = allDevices))
+  suspend fun wipeLocalAccountState() {
+    _moderationUpdates.value = null
+    chatRepository.resetAllStateOnSignOut()
+    dao.clearAllAccountData()
+    TelefamVideoCacheManager.clearCachesOnSignOut(appContext)
+  }
+
+  suspend fun flushPendingOfflineLogouts() {
+    val api = apiService ?: return
+    if (networkTier.value == NetworkTier.OFFLINE) return
+    val pending = identityStore.getPendingLogoutTokens()
+    if (pending.isEmpty()) return
+    val fp = buildDeviceFingerprint()
+    val completed = mutableSetOf<String>()
+    for ((tok, allDevices) in pending) {
+      val resp = runCatching {
+        api.logout("Bearer $tok", fp, LogoutRequestDto(allDevices = allDevices))
+      }.getOrNull()
+      if (resp != null && (resp.isSuccessful || resp.code() == 401 || resp.code() == 403)) {
+        completed.add(tok)
       }
     }
-    if (userId.isNotBlank()) {
-      logAudit(userId, if (allDevices) "user_signed_out_all_devices" else "user_signed_out", "{}")
+    if (completed.isNotEmpty()) {
+      identityStore.removePendingLogoutTokens(completed)
     }
+  }
+
+  suspend fun signOut(allDevices: Boolean = false) {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
     chatRepository.disconnectWebSocket()
+    val api = apiService
+    var remoteRevoked = false
+    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
+      val resp = runCatching {
+        api.logout("Bearer $token", buildDeviceFingerprint(), LogoutRequestDto(allDevices = allDevices))
+      }.getOrNull()
+      remoteRevoked = resp != null && (resp.isSuccessful || resp.code() == 401 || resp.code() == 403)
+    }
+    if (token.isNotBlank() && !remoteRevoked) {
+      identityStore.enqueuePendingLogoutToken(token, allDevices)
+    }
     identityStore.clearSession()
+    wipeLocalAccountState()
   }
 
   // Offline-first Settings, Privacy, Notifications, Content Prefs, Offline Sync, Mutes, Support Tickets & System Info
@@ -4608,6 +4671,12 @@ class TelefamRepository(
     compositeKey: String,
     profileCompleted: Boolean,
   ) {
+    val lastOwner = identityStore.getLastOwnerUserId()
+    val existingRecords = dao.countAccountScopedRecords()
+    if ((lastOwner.isNotBlank() && lastOwner != userId) || (lastOwner.isBlank() && existingRecords > 0)) {
+      wipeLocalAccountState()
+    }
+    runCatching { flushPendingOfflineLogouts() }
     val nowMs = System.currentTimeMillis()
     val deviceFp = buildDeviceFingerprint()
     dao.clearRateLimitState(compositeKey)
@@ -4662,5 +4731,362 @@ class TelefamRepository(
       }
     }
     return null
+  }
+
+  // Account Suspension, Offline Authority Cache & Multi-Step Appeal Verification
+
+  fun detectDeviceCountryOption(): CountryDialOption {
+    val snap = DeviceContextCollector.collectSnapshot(appContext)
+    val candidates = listOf(
+      snap.gpsCountryIso,
+      snap.carrierCountryIso,
+      snap.simCountryIso,
+      snap.localeCountryIso,
+    )
+    for (iso in candidates) {
+      val clean = iso.trim().uppercase()
+      if (clean.length == 2) {
+        val found = CountryCatalog.allCountries.firstOrNull { it.iso.equals(clean, ignoreCase = true) }
+        if (found != null) return found
+      }
+    }
+    return CountryCatalog.defaultCountry
+  }
+
+  suspend fun loadCachedModerationState(userId: String): ModerationStatusSnapshot? {
+    if (userId.isBlank()) return null
+    val entity = dao.getCachedModerationState(userId) ?: return null
+    val mapped = mapModerationEntityToDomain(entity)
+    _moderationUpdates.value = mapped
+    return mapped
+  }
+
+  suspend fun syncModerationStatusFromServer(userIdHint: String? = null): ModerationStatusSnapshot? {
+    val session = identityStore.sessionFlow.first()
+    val uid = userIdHint?.takeIf { it.isNotBlank() } ?: session.userId.orEmpty()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || uid.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      return if (uid.isNotBlank()) loadCachedModerationState(uid) else null
+    }
+    val fp = buildDeviceFingerprint()
+    val resp = runCatching { api.getModerationStatus("Bearer $token", fp) }.getOrNull()
+    val body = resp?.body()
+    if (resp != null && resp.isSuccessful && body != null) {
+      return persistModerationSnapshot(body)
+    }
+    return loadCachedModerationState(uid)
+  }
+
+  suspend fun acknowledgeRestoredAccount(): ModerationStatusSnapshot? {
+    val session = identityStore.sessionFlow.first()
+    val uid = session.userId.orEmpty()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
+      val fp = buildDeviceFingerprint()
+      val resp = runCatching { api.acknowledgeRestoredAccount("Bearer $token", fp) }.getOrNull()
+      val body = resp?.body()
+      if (resp != null && resp.isSuccessful && body != null) {
+        return persistModerationSnapshot(body)
+      }
+    }
+    // Clear restored welcome locally when acknowledged if network temporarily drops, re-verified on next sync
+    val existing = if (uid.isNotBlank()) dao.getCachedModerationState(uid) else null
+    if (existing != null) {
+      val updated = existing.copy(showRestoredWelcome = false, status = ModerationAccountStatus.ACTIVE.apiValue)
+      dao.upsertCachedModerationState(updated)
+      val mapped = mapModerationEntityToDomain(updated)
+      _moderationUpdates.value = mapped
+      return mapped
+    }
+    return null
+  }
+
+  suspend fun requestAppealPhoneOtp(countryIso: String, phoneE164: String): ModerationActionResult<Long> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      return ModerationActionResult.Failure("No internet connection. Please connect and try again.")
+    }
+    val resp = runCatching {
+      api.requestAppealPhoneOtp(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        ipFingerprint = buildIpFingerprint(),
+        body = AppealPhoneOtpRequestDto(
+          countryIso = countryIso.trim().uppercase(),
+          phoneNumber = phoneE164.trim(),
+        ),
+      )
+    }.getOrNull() ?: return ModerationActionResult.Failure("Unable to reach server. Please try again.")
+
+    if (resp.isSuccessful && resp.body()?.success == true) {
+      return ModerationActionResult.Success(resp.body()!!.cooldownSeconds.coerceAtLeast(30L))
+    }
+    return parseModerationFailure(resp.errorBody()?.string(), resp.code())
+  }
+
+  suspend fun verifyAppealPhoneOtp(
+    countryIso: String,
+    phoneE164: String,
+    code: String,
+  ): ModerationActionResult<String> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      return ModerationActionResult.Failure("No internet connection. Please connect and try again.")
+    }
+    val resp = runCatching {
+      api.verifyAppealPhoneOtp(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        ipFingerprint = buildIpFingerprint(),
+        body = AppealPhoneVerifyDto(
+          countryIso = countryIso.trim().uppercase(),
+          phoneNumber = phoneE164.trim(),
+          code = code.trim(),
+        ),
+      )
+    }.getOrNull() ?: return ModerationActionResult.Failure("Unable to reach server. Please try again.")
+
+    val body = resp.body()
+    if (resp.isSuccessful && body?.success == true && body.phoneToken.isNotBlank()) {
+      return ModerationActionResult.Success(body.phoneToken)
+    }
+    return parseModerationFailure(resp.errorBody()?.string(), resp.code())
+  }
+
+  suspend fun startAppealLiveness(phoneToken: String): ModerationActionResult<LivenessChallengeResponseDto> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      return ModerationActionResult.Failure("No internet connection. Please connect and try again.")
+    }
+    val resp = runCatching {
+      api.startAppealLiveness(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        body = LivenessStartRequestDto(phoneToken = phoneToken),
+      )
+    }.getOrNull() ?: return ModerationActionResult.Failure("Unable to start live face check.")
+
+    val body = resp.body()
+    if (resp.isSuccessful && body?.success == true && body.challengeId.isNotBlank()) {
+      return ModerationActionResult.Success(body)
+    }
+    return parseModerationFailure(resp.errorBody()?.string(), resp.code())
+  }
+
+  suspend fun submitAppealLivenessStep(
+    challengeId: String,
+    stepIndex: Int,
+    poseApi: String,
+    faceCount: Int,
+    yawDeg: Float,
+    pitchDeg: Float,
+    rollDeg: Float,
+    holdMs: Long,
+    motionDeltaDeg: Float,
+    leftEyeOpenProb: Float,
+    rightEyeOpenProb: Float,
+    brightness: Float,
+    clientCaptureMs: Long,
+    jpegBytes: ByteArray,
+  ): ModerationActionResult<LivenessStepResultDto> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      jpegBytes.fill(0)
+      return ModerationActionResult.Failure("No internet connection.")
+    }
+    return try {
+      val textPlain = "text/plain".toMediaType()
+      val framePart = MultipartBody.Part.createFormData(
+        "frame",
+        "liveness_step.jpg",
+        jpegBytes.toRequestBody("image/jpeg".toMediaType()),
+      )
+      val resp = runCatching {
+        api.submitAppealLivenessStep(
+          bearer = "Bearer $token",
+          deviceFingerprint = buildDeviceFingerprint(),
+          challengeId = challengeId.toRequestBody(textPlain),
+          stepIndex = stepIndex.toString().toRequestBody(textPlain),
+          pose = poseApi.toRequestBody(textPlain),
+          faceCount = faceCount.toString().toRequestBody(textPlain),
+          yawDeg = String.format(Locale.US, "%.2f", yawDeg).toRequestBody(textPlain),
+          pitchDeg = String.format(Locale.US, "%.2f", pitchDeg).toRequestBody(textPlain),
+          rollDeg = String.format(Locale.US, "%.2f", rollDeg).toRequestBody(textPlain),
+          holdMs = holdMs.toString().toRequestBody(textPlain),
+          motionDeltaDeg = String.format(Locale.US, "%.2f", motionDeltaDeg).toRequestBody(textPlain),
+          leftEyeOpenProb = String.format(Locale.US, "%.3f", leftEyeOpenProb).toRequestBody(textPlain),
+          rightEyeOpenProb = String.format(Locale.US, "%.3f", rightEyeOpenProb).toRequestBody(textPlain),
+          brightness = String.format(Locale.US, "%.2f", brightness).toRequestBody(textPlain),
+          clientCaptureMs = clientCaptureMs.toString().toRequestBody(textPlain),
+          frame = framePart,
+        )
+      }.getOrNull() ?: return ModerationActionResult.Failure("Verification upload failed. Try again.")
+
+      val body = resp.body()
+      if (resp.isSuccessful && body?.success == true) {
+        ModerationActionResult.Success(body)
+      } else {
+        parseModerationFailure(resp.errorBody()?.string(), resp.code())
+      }
+    } finally {
+      jpegBytes.fill(0)
+    }
+  }
+
+  suspend fun submitAppealPackage(
+    phoneToken: String,
+    livenessToken: String,
+    challengeId: String,
+    documentTypeApi: String,
+    explanation: String,
+    frontBytes: ByteArray,
+    backBytes: ByteArray?,
+  ): ModerationActionResult<ModerationStatusSnapshot> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (api == null || token.isBlank() || networkTier.value == NetworkTier.OFFLINE) {
+      frontBytes.fill(0)
+      backBytes?.fill(0)
+      return ModerationActionResult.Failure("Internet connection is required to submit your appeal.")
+    }
+    return try {
+      val textPlain = "text/plain".toMediaType()
+      val frontPart = MultipartBody.Part.createFormData(
+        "front_document",
+        "id_front.jpg",
+        frontBytes.toRequestBody("image/jpeg".toMediaType()),
+      )
+      val backPart = backBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+        MultipartBody.Part.createFormData(
+          "back_document",
+          "id_back.jpg",
+          bytes.toRequestBody("image/jpeg".toMediaType()),
+        )
+      }
+      val resp = runCatching {
+        api.submitAppealPackage(
+          bearer = "Bearer $token",
+          deviceFingerprint = buildDeviceFingerprint(),
+          phoneToken = phoneToken.toRequestBody(textPlain),
+          livenessToken = livenessToken.toRequestBody(textPlain),
+          challengeId = challengeId.toRequestBody(textPlain),
+          documentType = documentTypeApi.toRequestBody(textPlain),
+          explanation = explanation.trim().toRequestBody(textPlain),
+          frontDocument = frontPart,
+          backDocument = backPart,
+        )
+      }.getOrNull() ?: return ModerationActionResult.Failure("Unable to submit appeal. Please try again.")
+
+      val body = resp.body()
+      val modDto = body?.moderation
+      if (resp.isSuccessful && body?.success == true && modDto != null) {
+        ModerationActionResult.Success(persistModerationSnapshot(modDto))
+      } else {
+        parseModerationFailure(resp.errorBody()?.string(), resp.code())
+      }
+    } finally {
+      frontBytes.fill(0)
+      backBytes?.fill(0)
+    }
+  }
+
+  private suspend fun persistModerationSnapshot(dto: ModerationSnapshotDto): ModerationStatusSnapshot {
+    val uid = dto.userId.ifBlank { identityStore.sessionFlow.first().userId.orEmpty() }
+    val violationsJson = runCatching { violationListAdapter.toJson(dto.violationSummary) }.getOrDefault("[]")
+    val entity = CachedModerationStateEntity(
+      userId = uid,
+      status = dto.status.ifBlank { "active" },
+      riskScore = dto.riskScore,
+      threshold = dto.threshold.takeIf { it > 0.0 } ?: 75.0,
+      isRestricted = dto.isRestricted,
+      suspendedAtMs = dto.suspendedAtMs,
+      primaryReason = dto.primaryReason,
+      violationSummaryJson = violationsJson,
+      appealsUsed = dto.appealsUsed,
+      maxAppeals = dto.maxAppeals.takeIf { it > 0 } ?: 2,
+      canAppeal = dto.canAppeal,
+      canRetryFinal = dto.canRetryFinal,
+      lastRejectionReason = dto.lastRejectionReason,
+      activeAppealId = dto.activeAppealId,
+      appealSubmittedAtMs = dto.appealSubmittedAtMs,
+      restoredAtMs = dto.restoredAtMs,
+      disabledAtMs = dto.disabledAtMs,
+      showRestoredWelcome = dto.showRestoredWelcome,
+      version = dto.version,
+      updatedAtMs = dto.updatedAtMs,
+      signature = dto.signature,
+    )
+    if (uid.isNotBlank()) {
+      dao.upsertCachedModerationState(entity)
+    }
+    return mapModerationEntityToDomain(entity).also {
+      _moderationUpdates.value = it
+    }
+  }
+
+  private fun mapModerationEntityToDomain(e: CachedModerationStateEntity): ModerationStatusSnapshot {
+    val violations = runCatching { violationListAdapter.fromJson(e.violationSummaryJson) }.getOrNull().orEmpty()
+      .map {
+        ViolationItem(
+          id = it.id,
+          category = it.category,
+          reason = it.reason,
+          severityWeight = it.severityWeight,
+          createdAtMs = it.createdAtMs,
+        )
+      }
+    return ModerationStatusSnapshot(
+      userId = e.userId,
+      status = ModerationAccountStatus.fromApi(e.status),
+      riskScore = e.riskScore,
+      threshold = e.threshold,
+      isRestricted = e.isRestricted,
+      suspendedAtMs = e.suspendedAtMs,
+      primaryReason = e.primaryReason,
+      violationSummary = violations,
+      appealsUsed = e.appealsUsed,
+      maxAppeals = e.maxAppeals,
+      canAppeal = e.canAppeal,
+      canRetryFinal = e.canRetryFinal,
+      lastRejectionReason = e.lastRejectionReason,
+      activeAppealId = e.activeAppealId,
+      appealSubmittedAtMs = e.appealSubmittedAtMs,
+      restoredAtMs = e.restoredAtMs,
+      disabledAtMs = e.disabledAtMs,
+      showRestoredWelcome = e.showRestoredWelcome,
+      version = e.version,
+      updatedAtMs = e.updatedAtMs,
+      signature = e.signature,
+    )
+  }
+
+  private suspend fun <T> parseModerationFailure(rawBody: String?, httpCode: Int): ModerationActionResult<T> {
+    if (!rawBody.isNullOrBlank()) {
+      val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+      if (parsed != null) {
+        val errCode = parsed.optString("error").ifBlank { parsed.optString("code") }
+        val msg = parsed.optString("message").ifBlank { TelefamCoreEngine.sanitizeServerError(httpCode) }
+        val cooldown = parsed.optLong("cooldown_seconds", 0L)
+        val modObj = parsed.optJSONObject("moderation")
+        if (modObj != null) {
+          runCatching { moderationSnapshotAdapter.fromJson(modObj.toString()) }
+            .getOrNull()
+            ?.let { persistModerationSnapshot(it) }
+        }
+        return ModerationActionResult.Failure(message = msg, code = errCode, cooldownSeconds = cooldown)
+      }
+    }
+    return ModerationActionResult.Failure(message = TelefamCoreEngine.sanitizeServerError(httpCode))
   }
 }

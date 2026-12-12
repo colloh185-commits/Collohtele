@@ -353,6 +353,10 @@ private object DesktopMediaBytesCache {
   val bytes = ConcurrentHashMap<String, ByteArray>()
 }
 
+internal fun clearDesktopMediaBytesCache() {
+  DesktopMediaBytesCache.bytes.clear()
+}
+
 /**
  * Animated sticker / GIF / clip decoder supporting animated GIF/WebP frames via Skia Codec.
  * Always keeps a transparent background so stickers float directly on the chat wallpaper.
@@ -420,6 +424,7 @@ fun DesktopChatMessageBubble(
   bubbleGradient: List<Color>,
   canCopy: Boolean,
   canForward: Boolean,
+  showReadReceipts: Boolean = true,
   peerName: String,
   peerAvatarUrl: String,
   apiClient: DesktopApiClient,
@@ -492,6 +497,7 @@ fun DesktopChatMessageBubble(
           isVerified = msg.starGiftVerified,
           isDark = isDark,
           deliveryStatus = msg.deliveryStatus,
+          showReadReceipts = showReadReceipts,
           peerAvatarUrl = peerAvatarUrl,
           formattedTime = formattedTime,
           apiClient = apiClient,
@@ -518,7 +524,15 @@ fun DesktopChatMessageBubble(
               horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
               Text(formattedTime, color = Color.White, fontSize = 10.sp)
-              if (isOwn) DesktopDeliveryStatusIcon(msg.deliveryStatus, peerAvatarUrl, apiClient)
+              if (isOwn) {
+                DesktopDeliveryStatusIcon(
+                  status = msg.deliveryStatus,
+                  peerAvatarUrl = peerAvatarUrl,
+                  apiClient = apiClient,
+                  showReadReceipts = showReadReceipts,
+                  baseTint = Color.White.copy(alpha = 0.9f),
+                )
+              }
             }
           }
         }
@@ -624,7 +638,13 @@ fun DesktopChatMessageBubble(
               }
               Text(formattedTime, color = metaColor, fontSize = 10.5.sp)
               if (isOwn) {
-                DesktopDeliveryStatusIcon(msg.deliveryStatus, peerAvatarUrl, apiClient)
+                DesktopDeliveryStatusIcon(
+                  status = msg.deliveryStatus,
+                  peerAvatarUrl = peerAvatarUrl,
+                  apiClient = apiClient,
+                  showReadReceipts = showReadReceipts,
+                  baseTint = metaColor,
+                )
               }
             }
           }
@@ -700,19 +720,37 @@ fun DesktopDeliveryStatusIcon(
   status: String,
   peerAvatarUrl: String,
   apiClient: DesktopApiClient,
+  showReadReceipts: Boolean = true,
+  baseTint: Color = Color.White.copy(alpha = 0.85f),
 ) {
-  when (status.lowercase()) {
-    "sending" -> DesktopChatVectorIcon(DesktopChatSvg.CLOCK_SENDING, Color.White.copy(alpha = 0.85f), 12.dp)
-    "sent" -> DesktopChatVectorIcon(DesktopChatSvg.CHECK_SINGLE, Color.White.copy(alpha = 0.9f), 12.dp)
-    "delivered" -> DesktopChatVectorIcon(DesktopChatSvg.CHECK_DOUBLE, Color(0xFFFF4D5A), 13.dp)
-    "seen" -> {
-      if (peerAvatarUrl.isNotBlank()) {
-        DesktopChatAvatar(peerAvatarUrl, "S", apiClient, size = 13.dp)
-      } else {
-        DesktopChatVectorIcon(DesktopChatSvg.CHECK_DOUBLE, Color(0xFF4DD0E1), 13.dp)
+  val normalized = status.lowercase().let {
+    if (it == "seen" && !showReadReceipts) "delivered" else it
+  }
+  when (normalized) {
+    "sending" -> DesktopChatVectorIcon(DesktopChatSvg.CLOCK_SENDING, baseTint, 12.dp)
+    "sent" -> DesktopChatVectorIcon(DesktopChatSvg.CHECK_SINGLE, baseTint, 12.dp)
+    "delivered" -> {
+      Box(
+        modifier = Modifier
+          .size(14.dp)
+          .clip(CircleShape)
+          .background(Color(0xFFC80A0F))
+          .border(0.9.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        DesktopChatVectorIcon(DesktopChatSvg.CHECK_SINGLE, Color.White, 9.dp)
       }
     }
-    else -> DesktopChatVectorIcon(DesktopChatSvg.CHECK_SINGLE, Color.White.copy(alpha = 0.9f), 12.dp)
+    "seen" -> {
+      if (peerAvatarUrl.isNotBlank()) {
+        Box(modifier = Modifier.border(1.dp, Color(0xFFC80A0F).copy(alpha = 0.85f), CircleShape)) {
+          DesktopChatAvatar(peerAvatarUrl, "S", apiClient, size = 13.dp)
+        }
+      } else {
+        DesktopChatVectorIcon(DesktopChatSvg.CHECK_DOUBLE, Color(0xFF22D3EE), 13.dp)
+      }
+    }
+    else -> DesktopChatVectorIcon(DesktopChatSvg.CHECK_SINGLE, baseTint, 12.dp)
   }
 }
 

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"telefam.company/backend/internal/chat"
@@ -202,3 +204,123 @@ func TestCallsStateTransitionsPrivacyAndMarkUnreadRevert(t *testing.T) {
 		t.Fatalf("expected 403 when WhoCanCall=nobody, got %d", blockedCallRec.Code)
 	}
 }
+
+func TestDeltaReceiptSyncTypingPrivacyAndLogoutWsEviction(t *testing.T) {
+	h, mux, tokens := newTestMuxAndTokens()
+	dfpShared := "shared-device-fp-1"
+	dfpBob := "bob-device-fp-2"
+	alicePair, _, _ := tokens.IssueInitialPair("u_iso_alice", "isoalice@telefam.company", dfpShared)
+	bobPair, _, _ := tokens.IssueInitialPair("u_iso_bob", "isobob@telefam.company", dfpBob)
+	charliePair, _, _ := tokens.IssueInitialPair("u_iso_charlie", "isocharlie@telefam.company", dfpShared)
+
+	h.contacts.RegisterOrUpdateUser(contacts.DirectoryUser{
+		UserID: "u_iso_alice", FullName: "Alice Iso", Username: "isoalice",
+	}, dfpShared)
+	h.contacts.RegisterOrUpdateUser(contacts.DirectoryUser{
+		UserID: "u_iso_bob", FullName: "Bob Iso", Username: "isobob",
+	}, dfpBob)
+	h.contacts.RegisterOrUpdateUser(contacts.DirectoryUser{
+		UserID: "u_iso_charlie", FullName: "Charlie Iso", Username: "isocharlie",
+	}, dfpShared)
+
+	// Open direct chat Alice <-> Bob
+	openRec := httptest.NewRecorder()
+	mux.ServeHTTP(openRec, authReq("POST", "/v1/chat/conversations/direct/u_iso_bob", nil, alicePair.AccessToken, dfpShared))
+	if openRec.Code != http.StatusOK {
+		t.Fatalf("open direct chat failed: %d", openRec.Code)
+	}
+	var openResp struct {
+		Conversation chat.ConversationDTO `json:"conversation"`
+	}
+	_ = json.Unmarshal(openRec.Body.Bytes(), &openResp)
+	convID := openResp.Conversation.ConversationID
+
+	// Send message from Alice -> Bob while Bob is offline
+	sendRec := httptest.NewRecorder()
+	mux.ServeHTTP(sendRec, authReq("POST", "/v1/chat/conversations/"+convID+"/messages", chat.SendMessagePayload{
+		ClientOpID:       "op_iso_1",
+		MessageType:      "text",
+		CompressionCodec: "zlib",
+		CiphertextB64:    "c2lnbmFsX2NpcGhlcg==",
+	}, alicePair.AccessToken, dfpShared))
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("send failed: %d", sendRec.Code)
+	}
+	var sendResp struct {
+		Message chat.MessageDTO `json:"message"`
+	}
+	_ = json.Unmarshal(sendRec.Body.Bytes(), &sendResp)
+	msgID := sendResp.Message.MessageID
+	initialCreated := sendResp.Message.CreatedAtMs
+	if sendResp.Message.DeliveryStatus != "sent" {
+		t.Fatalf("expected initial sent status while peer offline, got %s", sendResp.Message.DeliveryStatus)
+	}
+
+	// Bob lists conversations -> passive delivery advances sent -> delivered and sets ReceiptUpdatedAtMs
+	bobListRec := httptest.NewRecorder()
+	mux.ServeHTTP(bobListRec, authReq("GET", "/v1/chat/conversations", nil, bobPair.AccessToken, dfpBob))
+	if bobListRec.Code != http.StatusOK {
+		t.Fatalf("bob list failed: %d", bobListRec.Code)
+	}
+	var bobListResp struct {
+		Conversations []chat.ConversationDTO `json:"conversations"`
+	}
+	_ = json.Unmarshal(bobListRec.Body.Bytes(), &bobListResp)
+	if len(bobListResp.Conversations) != 1 || bobListResp.Conversations[0].LastDeliveryStatus != "delivered" || bobListResp.Conversations[0].UnreadCount != 1 {
+		t.Fatalf("expected passive delivered + unread=1 for Bob, got %+v", bobListResp.Conversations)
+	}
+
+	// Alice performs delta sync with since_ms=initialCreated -> must receive receipt update via ReceiptUpdatedAtMs
+	aliceDeltaRec := httptest.NewRecorder()
+	mux.ServeHTTP(aliceDeltaRec, authReq("GET", "/v1/chat/conversations/"+convID+"/messages?since_ms="+strconv.FormatInt(initialCreated, 10), nil, alicePair.AccessToken, dfpShared))
+	if aliceDeltaRec.Code != http.StatusOK {
+		t.Fatalf("alice delta http sync failed: %d %s", aliceDeltaRec.Code, aliceDeltaRec.Body.String())
+	}
+	msgs, _, err := h.ensureChatService().ListMessagesDelta("u_iso_alice", convID, initialCreated)
+	if err != nil {
+		t.Fatalf("ListMessagesDelta failed: %v", err)
+	}
+	if len(msgs) != 1 || msgs[0].MessageID != msgID || msgs[0].DeliveryStatus != "delivered" || msgs[0].ReceiptUpdatedAtMs < initialCreated {
+		t.Fatalf("expected delta sync to include receipt_updated_at_ms update, got %+v", msgs)
+	}
+
+	// Bob updates typing privacy to nobody -> HandleTypingSignal respects caller privacy
+	mux.ServeHTTP(httptest.NewRecorder(), authReq("PUT", "/v1/chat/privacy", ChatPrivacySettingsDTO{
+		MessageRequests:  "anyone",
+		TypingIndicators: "nobody",
+	}, bobPair.AccessToken, dfpBob))
+	aliceConvs := h.ensureChatService().ListConversations("u_iso_alice", false)
+	if len(aliceConvs) != 1 || aliceConvs[0].Permissions.ShowTypingIndicator {
+		t.Fatalf("expected ShowTypingIndicator=false when Bob hides typing, got %+v", aliceConvs)
+	}
+
+	// WebSocket eviction on logout & account switch on shared device
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	wsURL := strings.Replace(srv.URL, "http://", "", 1)
+
+	aliceWS, err := netDialWS(wsURL, alicePair.AccessToken, dfpShared)
+	if err != nil {
+		t.Fatalf("alice ws dial failed: %v", err)
+	}
+	defer aliceWS.Close()
+
+	// Alice logs out -> server immediately closes Alice's WS connection
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, authReq("POST", "/v1/auth/logout", LogoutPayload{AllDevices: false}, alicePair.AccessToken, dfpShared))
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", logoutRec.Code)
+	}
+	buf := make([]byte, 8)
+	if _, readErr := aliceWS.(interface{ Read([]byte) (int, error) }).Read(buf); readErr == nil {
+		t.Fatalf("expected logged-out WS connection to close cleanly")
+	}
+
+	// Charlie connects on same shared device -> evicts any lingering socket for another user on dfpShared
+	charlieWS, err := netDialWS(wsURL, charliePair.AccessToken, dfpShared)
+	if err != nil {
+		t.Fatalf("charlie ws dial failed: %v", err)
+	}
+	_ = charlieWS.Close()
+}
+

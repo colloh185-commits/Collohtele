@@ -343,18 +343,25 @@ fun TelefamConversationsListPane(
                     conv.showTypingIndicator && typingMode == "typing" -> stringResource(R.string.chat_status_typing)
                     else -> conv.lastMessagePreviewPlain.ifBlank { stringResource(R.string.chat_e2ee_badge) }
                   }
-                  if (conv.lastSenderId == currentUserId && conv.lastMessageId.isNotBlank() && typingMode.isBlank()) {
+                  if (conv.lastSenderId == currentUserId && conv.lastMessageId.isNotBlank() && (!conv.showTypingIndicator || typingMode.isBlank())) {
                     OutgoingStatusIndicator(
                       status = conv.lastDeliveryStatus,
                       peerName = conv.peerFullName,
                       peerAvatarUrl = conv.peerAvatarUrl,
+                      baseTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      seenBorderColor = MaterialTheme.colorScheme.outlineVariant,
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                   }
                   Text(
                     text = preview,
                     fontSize = 13.5.sp,
-                    color = if (typingMode.isNotBlank() && conv.showTypingIndicator) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (conv.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                    color = when {
+                      typingMode.isNotBlank() && conv.showTypingIndicator -> accentColor
+                      conv.unreadCount > 0 -> MaterialTheme.colorScheme.onBackground
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),

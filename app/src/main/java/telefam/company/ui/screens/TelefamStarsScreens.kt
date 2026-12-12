@@ -406,6 +406,8 @@ fun TelefamStarGiftBubble(
             status = deliveryStatus,
             peerName = peerName,
             peerAvatarUrl = peerAvatarUrl,
+            baseTint = if (isDark) Color(0xFFD1D5DB) else Color(0xFF4B5563),
+            seenBorderColor = if (isDark) Color(0xFF374151) else Color(0xFFD1D5DB),
           )
         }
       }

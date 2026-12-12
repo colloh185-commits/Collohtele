@@ -97,7 +97,7 @@ func (h *Handler) handleGetStarsSummary(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleCreateStarCheckout(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -139,7 +139,7 @@ func (h *Handler) handleVerifyStarPayment(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleSendStars(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}

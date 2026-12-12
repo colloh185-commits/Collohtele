@@ -81,14 +81,16 @@ type riskProfile struct {
 }
 
 type Service struct {
-	mu           sync.Mutex
-	users        map[string]DirectoryUser
-	following    map[string]map[string]struct{} // follower -> set(followee)
-	followers    map[string]map[string]struct{} // followee -> set(follower)
-	actionTimes  map[string][]time.Time         // rateKey -> timestamps in last 60s
-	riskScores   map[string]*riskProfile
-	maxPerMinute int
-	nowFunc      func() time.Time
+	mu                sync.Mutex
+	users             map[string]DirectoryUser
+	following         map[string]map[string]struct{} // follower -> set(followee)
+	followers         map[string]map[string]struct{} // followee -> set(follower)
+	actionTimes       map[string][]time.Time         // rateKey -> timestamps in last 60s
+	riskScores        map[string]*riskProfile
+	maxPerMinute      int
+	nowFunc           func() time.Time
+	hiddenUserChecker func(userID string) bool
+	onRiskChanged     func(userID string, newScore float64)
 }
 
 func NewService() *Service {
@@ -101,6 +103,13 @@ func NewService() *Service {
 		maxPerMinute: 20,
 		nowFunc:      time.Now,
 	}
+}
+
+func (s *Service) SetModerationHooks(isHidden func(userID string) bool, onRisk func(userID string, newScore float64)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hiddenUserChecker = isHidden
+	s.onRiskChanged = onRisk
 }
 
 // RegisterOrUpdateUser adds or updates a verified logged-in user in the directory.
@@ -197,6 +206,9 @@ func (s *Service) ListUserConnectionsPage(
 	callerFollowers := s.followers[callerID]
 
 	for uid := range idSet {
+		if s.hiddenUserChecker != nil && uid != callerID && s.hiddenUserChecker(uid) {
+			continue
+		}
 		if isBlocked != nil && uid != callerID && isBlocked(uid) {
 			continue
 		}
@@ -266,7 +278,6 @@ func (s *Service) ListUserConnectionsPage(
 
 func (s *Service) AddRiskScore(userID string, delta float64) float64 {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rp := s.ensureRiskLocked(userID)
 	rp.Score += delta
 	if rp.Score < 0.0 {
@@ -275,6 +286,29 @@ func (s *Service) AddRiskScore(userID string, delta float64) float64 {
 	if rp.Score > 100.0 {
 		rp.Score = 100.0
 	}
+	rp.LastEvaluated = s.nowFunc()
+	score := rp.Score
+	cb := s.onRiskChanged
+	s.mu.Unlock()
+	if cb != nil {
+		cb(userID, score)
+	}
+	return score
+}
+
+func (s *Service) SetRiskScore(userID string, score float64) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rp := s.ensureRiskLocked(userID)
+	if score < 0.0 {
+		score = 0.0
+	}
+	if score > 100.0 {
+		score = 100.0
+	}
+	rp.Score = score
+	rp.BurstViolations = 0
+	rp.RecentActions = nil
 	rp.LastEvaluated = s.nowFunc()
 	return rp.Score
 }
@@ -295,18 +329,22 @@ func ComputeRelationship(isFollowing, followsYou bool) RelationshipState {
 // CheckActionRateLimit enforces per-minute action limits across user, device, and IP.
 func (s *Service) CheckActionRateLimit(userID, deviceFP, ipFP string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	now := s.nowFunc()
 	if !s.allowWindowLocked("u:"+userID, now) ||
 		!s.allowWindowLocked("d:"+deviceFP, now) ||
 		!s.allowWindowLocked("i:"+ipFP, now) {
-		s.bumpRiskForBurstLocked(userID, deviceFP, now)
+		newScore := s.bumpRiskForBurstLocked(userID, deviceFP, now)
+		cb := s.onRiskChanged
+		s.mu.Unlock()
+		if cb != nil {
+			cb(userID, newScore)
+		}
 		return false
 	}
 	s.recordWindowLocked("u:"+userID, now)
 	s.recordWindowLocked("d:"+deviceFP, now)
 	s.recordWindowLocked("i:"+ipFP, now)
+	s.mu.Unlock()
 	return true
 }
 
@@ -374,6 +412,9 @@ func (s *Service) ListContacts(callerID string, filter FilterTab, query string, 
 	matched := make([]ContactItem, 0, len(s.users))
 	for _, u := range s.users {
 		if u.UserID == callerID {
+			continue
+		}
+		if s.hiddenUserChecker != nil && s.hiddenUserChecker(u.UserID) {
 			continue
 		}
 		isFollowing := false
@@ -509,7 +550,7 @@ func (s *Service) touchRiskDeviceLocked(userID, deviceFP string) {
 	rp.LastEvaluated = s.nowFunc()
 }
 
-func (s *Service) bumpRiskForBurstLocked(userID, deviceFP string, now time.Time) {
+func (s *Service) bumpRiskForBurstLocked(userID, deviceFP string, now time.Time) float64 {
 	rp := s.ensureRiskLocked(userID)
 	rp.BurstViolations++
 	if deviceFP != "" {
@@ -517,6 +558,7 @@ func (s *Service) bumpRiskForBurstLocked(userID, deviceFP string, now time.Time)
 	}
 	rp.Score = s.calculateScoreLocked(userID, rp, now)
 	rp.LastEvaluated = now
+	return rp.Score
 }
 
 func (s *Service) evaluateRiskLocked(userID, deviceFP string, now time.Time) float64 {

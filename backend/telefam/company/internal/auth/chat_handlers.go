@@ -216,7 +216,7 @@ func (h *Handler) handleConversationPost(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleOpenDirectConversation(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -286,7 +286,7 @@ func (h *Handler) handleListChatMessages(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -577,7 +577,7 @@ func (h *Handler) handleChatWebSocket(w http.ResponseWriter, r *http.Request) {
 		sanitizer.WriteSanitizedError(w, http.StatusUnauthorized, "ws_invalid_token", err, sanitizer.GenericErrorMessage)
 		return
 	}
-	h.ensureChatService().ServeWebSocket(w, r, claims.UserID, deviceFP)
+	h.ensureChatService().ServeWebSocketSession(w, r, claims.UserID, deviceFP, claims.FamilyID)
 }
 
 func (h *Handler) handleChatTyping(w http.ResponseWriter, r *http.Request) {
@@ -596,7 +596,7 @@ func (h *Handler) handleChatTyping(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleStartChatCall(w http.ResponseWriter, r *http.Request) {
-	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}

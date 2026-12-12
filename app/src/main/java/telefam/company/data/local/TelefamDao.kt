@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -398,6 +399,9 @@ interface TelefamDao {
   @Query("SELECT * FROM chat_messages WHERE messageId = :messageId LIMIT 1")
   suspend fun getChatMessage(messageId: String): ChatMessageEntity?
 
+  @Query("SELECT * FROM chat_messages WHERE clientOpId = :clientOpId LIMIT 1")
+  suspend fun getChatMessageByClientOpId(clientOpId: String): ChatMessageEntity?
+
   @Query("SELECT * FROM chat_messages WHERE plainText LIKE '%' || :query || '%' AND isPendingUnsend = 0 ORDER BY createdAtMs DESC LIMIT 40")
   suspend fun searchDecryptedMessages(query: String): List<ChatMessageEntity>
 
@@ -521,5 +525,131 @@ interface TelefamDao {
 
   @Query("SELECT COUNT(*) FROM pending_comment_ops")
   suspend fun countPendingCommentOps(): Int
+
+  // Complete Account Isolation Purge (executed on sign-out, account switch, or expired session)
+  @Query("DELETE FROM user_profiles")
+  suspend fun clearUserProfiles()
+
+  @Query("DELETE FROM media_uploads")
+  suspend fun clearMediaUploads()
+
+  @Query("DELETE FROM refresh_token_records")
+  suspend fun clearRefreshTokenRecords()
+
+  @Query("DELETE FROM audit_logs")
+  suspend fun clearAuditLogs()
+
+  @Query("DELETE FROM family_circles")
+  suspend fun clearFamilyCircles()
+
+  @Query("DELETE FROM family_messages")
+  suspend fun clearFamilyMessages()
+
+  @Query("DELETE FROM offline_actions")
+  suspend fun clearOfflineActions()
+
+  @Query("DELETE FROM cached_contacts")
+  suspend fun clearCachedContacts()
+
+  @Query("DELETE FROM contact_sync_actions")
+  suspend fun clearContactSyncActions()
+
+  @Query("DELETE FROM cached_hashtags")
+  suspend fun clearCachedHashtags()
+
+  @Query("DELETE FROM pending_post_uploads")
+  suspend fun clearPendingPostUploads()
+
+  @Query("DELETE FROM cached_feed_posts")
+  suspend fun clearCachedFeedPosts()
+
+  @Query("DELETE FROM pending_feed_interactions")
+  suspend fun clearPendingFeedInteractions()
+
+  @Query("DELETE FROM cached_user_profiles")
+  suspend fun clearCachedUserProfiles()
+
+  @Query("DELETE FROM cached_user_connections")
+  suspend fun clearCachedUserConnections()
+
+  @Query("DELETE FROM cached_settings")
+  suspend fun clearCachedSettings()
+
+  @Query("DELETE FROM cached_restricted_accounts")
+  suspend fun clearCachedRestrictedAccounts()
+
+  @Query("DELETE FROM support_tickets")
+  suspend fun clearSupportTickets()
+
+  @Query("DELETE FROM pending_settings_ops")
+  suspend fun clearPendingSettingsOps()
+
+  @Query("DELETE FROM cached_chat_privacy")
+  suspend fun clearCachedChatPrivacy()
+
+  @Query("DELETE FROM signal_key_states")
+  suspend fun clearSignalKeyStates()
+
+  @Query("DELETE FROM chat_conversations")
+  suspend fun clearChatConversations()
+
+  @Query("DELETE FROM chat_messages")
+  suspend fun clearChatMessages()
+
+  @Query("DELETE FROM chat_security_flags")
+  suspend fun clearChatSecurityFlags()
+
+  @Query("DELETE FROM pending_chat_ops")
+  suspend fun clearPendingChatOps()
+
+  @Query("DELETE FROM feed_comments")
+  suspend fun clearFeedComments()
+
+  @Query("DELETE FROM pending_comment_ops")
+  suspend fun clearPendingCommentOps()
+
+  @Query("SELECT * FROM cached_moderation_states WHERE userId = :userId LIMIT 1")
+  suspend fun getCachedModerationState(userId: String): CachedModerationStateEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertCachedModerationState(state: CachedModerationStateEntity)
+
+  @Query("DELETE FROM cached_moderation_states")
+  suspend fun clearCachedModerationStates()
+
+  @Query("SELECT (SELECT COUNT(*) FROM chat_conversations) + (SELECT COUNT(*) FROM chat_messages) + (SELECT COUNT(*) FROM pending_chat_ops) + (SELECT COUNT(*) FROM offline_actions) + (SELECT COUNT(*) FROM signal_key_states) + (SELECT COUNT(*) FROM cached_moderation_states)")
+  suspend fun countAccountScopedRecords(): Int
+
+  @Transaction
+  suspend fun clearAllAccountData() {
+    clearUserProfiles()
+    clearMediaUploads()
+    clearRefreshTokenRecords()
+    clearAuditLogs()
+    clearFamilyCircles()
+    clearFamilyMessages()
+    clearOfflineActions()
+    clearCachedContacts()
+    clearContactSyncActions()
+    clearCachedHashtags()
+    clearPendingPostUploads()
+    clearCachedFeedPosts()
+    clearPendingFeedInteractions()
+    clearCachedUserProfiles()
+    clearCachedUserConnections()
+    clearCachedSettings()
+    clearCachedRestrictedAccounts()
+    clearSupportTickets()
+    clearPendingSettingsOps()
+    clearCachedChatPrivacy()
+    clearSignalKeyStates()
+    clearChatConversations()
+    clearChatMessages()
+    clearChatSecurityFlags()
+    clearPendingChatOps()
+    clearFeedComments()
+    clearPendingCommentOps()
+    clearCachedModerationStates()
+  }
 }
 

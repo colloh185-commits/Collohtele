@@ -75,6 +75,9 @@ struct TelefamIosHomeView: View {
             deviceFingerprint: sessionStore.deviceFingerprint,
             soundsEnabledProvider: {
                 !sStore.bundle.notifications.masterPause && sStore.bundle.notifications.typeMessages
+            },
+            typingEnabledProvider: {
+                sStore.bundle.chatPrivacy.typingIndicators != "nobody"
             }
         )
         sStore.onPrivacyChanged = {
@@ -258,8 +261,14 @@ struct TelefamIosHomeView: View {
         .onChange(of: chatFilterQuery) { q in
             chatStore.runGlobalSearch(q)
         }
+        .onChange(of: sessionStore.isAuthenticated) { authed in
+            if !authed {
+                chatStore.detachForSignOut()
+            }
+        }
         .onDisappear {
             sessionStore.stopIncomingLoginRequestPoller()
+            chatStore.detachForSignOut()
         }
         .fullScreenCover(isPresented: $showFeedSearch) {
             TelefamIosSearchView(

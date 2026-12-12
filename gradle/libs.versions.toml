@@ -43,6 +43,7 @@ googleid = "1.1.1"
 media3 = "1.6.1"
 libsignal = "0.86.5"
 desugarJdkLibs = "2.1.5"
+mlkitFaceDetection = "16.1.7"
 
 
 [libraries]
@@ -105,6 +106,7 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 libsignal-android = { group = "org.signal", name = "libsignal-android", version.ref = "libsignal" }
 libsignal-client = { group = "org.signal", name = "libsignal-client", version.ref = "libsignal" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
+mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 
 
 [plugins]

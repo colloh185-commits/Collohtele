@@ -170,6 +170,7 @@ type Engine struct {
 	reports             []ReportRecord
 	userReports         []UserReportRecord
 	photoDimResolver    func(mediaID string) (int, int)
+	hiddenAuthors       func(userID string) bool
 }
 
 func NewEngine() *Engine {
@@ -196,6 +197,19 @@ func (e *Engine) SetPhotoDimensionResolver(fn func(mediaID string) (int, int)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.photoDimResolver = fn
+}
+
+func (e *Engine) SetHiddenAuthorChecker(fn func(userID string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.hiddenAuthors = fn
+}
+
+func (e *Engine) isAuthorHiddenLocked(userID string) bool {
+	if e.hiddenAuthors == nil || userID == "" {
+		return false
+	}
+	return e.hiddenAuthors(userID)
 }
 
 func (e *Engine) RecordInteraction(
@@ -550,6 +564,9 @@ func (e *Engine) BuildOwnerSavedAndRepostedItems(
 		if p == nil {
 			continue
 		}
+		if p.AuthorUserID != ownerUserID && e.isAuthorHiddenLocked(p.AuthorUserID) {
+			continue
+		}
 		if blocked != nil && blocked[p.AuthorUserID] {
 			continue
 		}
@@ -633,6 +650,9 @@ func (e *Engine) GetFeedWithModeGroup(
 	scored := make([]FeedItem, 0, len(allPosts))
 	for _, p := range allPosts {
 		if p == nil {
+			continue
+		}
+		if e.isAuthorHiddenLocked(p.AuthorUserID) {
 			continue
 		}
 		if !matchesModeGroup(p.Mode, modeGroup) {
@@ -756,6 +776,9 @@ func (e *Engine) SearchWithModeGroup(
 
 	for _, p := range allPosts {
 		if p == nil {
+			continue
+		}
+		if e.isAuthorHiddenLocked(p.AuthorUserID) {
 			continue
 		}
 		if !matchesModeGroup(p.Mode, modeGroup) {
@@ -1085,6 +1108,9 @@ func (e *Engine) findVisibleRepostAuthorLocked(
 	var latestTs int64
 	var latestUsername string
 	for reposterID, ts := range rm {
+		if e.isAuthorHiddenLocked(reposterID) {
+			continue
+		}
 		if blocked != nil && blocked[reposterID] {
 			continue
 		}

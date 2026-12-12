@@ -40,6 +40,8 @@ class DeviceIdentityStore(private val context: Context) {
   private val keyThemeMode = stringPreferencesKey("theme_mode")
   private val keyPendingDeviceCtxEnc = stringPreferencesKey("pending_device_ctx_enc")
   private val keyLastSyncedCountryIso = stringPreferencesKey("last_synced_country_iso")
+  private val keyLastOwnerUid = stringPreferencesKey("last_owner_user_id")
+  private val keyPendingLogoutTokensEnc = stringPreferencesKey("pending_logout_tokens_enc")
 
   suspend fun getOrCreateInstallId(): String {
     val existing = context.telefamPrefs.data.first()[keyInstallId]
@@ -65,6 +67,60 @@ class DeviceIdentityStore(private val context: Context) {
       profileCompleted = prefs[keyProfileCompleted] ?: false,
       themeMode = theme,
     )
+  }
+
+  suspend fun getLastOwnerUserId(): String {
+    return context.telefamPrefs.data.first()[keyLastOwnerUid].orEmpty()
+  }
+
+  suspend fun setLastOwnerUserId(userId: String) {
+    val clean = userId.trim()
+    context.telefamPrefs.edit { prefs ->
+      if (clean.isBlank()) prefs.remove(keyLastOwnerUid) else prefs[keyLastOwnerUid] = clean
+    }
+  }
+
+  suspend fun enqueuePendingLogoutToken(accessToken: String, allDevices: Boolean) {
+    val clean = accessToken.trim()
+    if (clean.isBlank()) return
+    context.telefamPrefs.edit { prefs ->
+      val currentRaw = EncryptedTokenVault.decrypt(prefs[keyPendingLogoutTokensEnc])
+      val entries = currentRaw.lines().filter { it.isNotBlank() }.toMutableList()
+      val newEntry = "${if (allDevices) "1" else "0"}|$clean"
+      if (entries.none { it.endsWith("|$clean") }) {
+        entries.add(newEntry)
+      }
+      prefs[keyPendingLogoutTokensEnc] = EncryptedTokenVault.encrypt(entries.takeLast(8).joinToString("\n"))
+    }
+  }
+
+  suspend fun getPendingLogoutTokens(): List<Pair<String, Boolean>> {
+    val raw = EncryptedTokenVault.decrypt(context.telefamPrefs.data.first()[keyPendingLogoutTokensEnc])
+    if (raw.isBlank()) return emptyList()
+    return raw.lines().mapNotNull { line ->
+      val idx = line.indexOf('|')
+      if (idx <= 0 || idx >= line.length - 1) return@mapNotNull null
+      val allDevices = line.substring(0, idx) == "1"
+      val tok = line.substring(idx + 1).trim()
+      if (tok.isBlank()) null else (tok to allDevices)
+    }
+  }
+
+  suspend fun removePendingLogoutTokens(tokensToRemove: Set<String>) {
+    if (tokensToRemove.isEmpty()) return
+    context.telefamPrefs.edit { prefs ->
+      val currentRaw = EncryptedTokenVault.decrypt(prefs[keyPendingLogoutTokensEnc])
+      val remaining = currentRaw.lines().filter { line ->
+        val idx = line.indexOf('|')
+        val tok = if (idx >= 0) line.substring(idx + 1).trim() else ""
+        tok.isNotBlank() && !tokensToRemove.contains(tok)
+      }
+      if (remaining.isEmpty()) {
+        prefs.remove(keyPendingLogoutTokensEnc)
+      } else {
+        prefs[keyPendingLogoutTokensEnc] = EncryptedTokenVault.encrypt(remaining.joinToString("\n"))
+      }
+    }
   }
 
   suspend fun savePendingOtpEmail(email: String?) {
@@ -134,6 +190,7 @@ class DeviceIdentityStore(private val context: Context) {
     val encRefresh = EncryptedTokenVault.encrypt(refreshToken)
     context.telefamPrefs.edit { prefs ->
       prefs[keyUserId] = userId
+      prefs[keyLastOwnerUid] = userId
       prefs[keySessionEmail] = email
       prefs[keyAccessTokenEnc] = encAccess
       prefs[keyRefreshTokenEnc] = encRefresh
@@ -166,6 +223,11 @@ class DeviceIdentityStore(private val context: Context) {
       prefs.remove(keySessionEmail)
       prefs.remove(keyPendingOtpEmail)
       prefs.remove(keyProfileCompleted)
+      prefs.remove(keyPendingDeviceCtxEnc)
+      prefs.remove(keyLastSyncedCountryIso)
+      prefs.remove(keyLastOwnerUid)
+      val syncKeys = prefs.asMap().keys.filter { it.name.startsWith("sync_prefs_enc_") }
+      syncKeys.forEach { prefs.remove(it) }
     }
   }
 

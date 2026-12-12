@@ -345,6 +345,7 @@ fun DesktopStarGiftBubble(
   isVerified: Boolean,
   isDark: Boolean,
   deliveryStatus: String,
+  showReadReceipts: Boolean = true,
   peerAvatarUrl: String,
   formattedTime: String,
   apiClient: DesktopApiClient,
@@ -411,7 +412,13 @@ fun DesktopStarGiftBubble(
         Text(formattedTime, color = metaColor, fontSize = 10.5.sp)
         if (isOwn) {
           Spacer(modifier = Modifier.width(4.dp))
-          DesktopDeliveryStatusIcon(deliveryStatus, peerAvatarUrl, apiClient)
+          DesktopDeliveryStatusIcon(
+            status = deliveryStatus,
+            peerAvatarUrl = peerAvatarUrl,
+            apiClient = apiClient,
+            showReadReceipts = showReadReceipts,
+            baseTint = metaColor,
+          )
         }
       }
     }

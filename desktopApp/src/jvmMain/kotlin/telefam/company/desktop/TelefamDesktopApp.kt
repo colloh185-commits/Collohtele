@@ -317,7 +317,13 @@ fun main() = application {
   var loginApprovedState by remember { mutableStateOf<DesktopLoginApprovedState?>(null) }
   var isRespondingToLoginReq by remember { mutableStateOf(false) }
   var incomingLoginError by remember { mutableStateOf<String?>(null) }
-  val chatController = remember { DesktopChatController(apiClient) { settingsBundle.notifications.inAppSounds } }
+  val chatController = remember {
+    DesktopChatController(
+      apiClient = apiClient,
+      soundsEnabledProvider = { settingsBundle.notifications.inAppSounds },
+      typingEnabledProvider = { settingsBundle.chatPrivacy.typingIndicators != DesktopChatAudienceOption.NOBODY },
+    )
+  }
   val starsController = remember { DesktopStarsController(apiClient, chatController) { settingsBundle.notifications.inAppSounds } }
   val starsState by starsController.state.collectAsState()
   val commentsController = remember {
@@ -353,13 +359,46 @@ fun main() = application {
     }
   }
 
+  var previousActiveUid by remember { mutableStateOf(session.userId) }
+
   LaunchedEffect(Unit) {
+    withContext(Dispatchers.IO) { apiClient.flushPendingOfflineLogouts() }
     delay(700L)
     splashVisible = false
   }
 
   LaunchedEffect(session.isAuthenticated, session.userId) {
+    val uidChanged = previousActiveUid.isNotBlank() && previousActiveUid != session.userId
+    if (!session.isAuthenticated || uidChanged) {
+      contacts.clear()
+      pendingContactOps.clear()
+      homeFeedPosts.clear()
+      feedPosts.clear()
+      knownHashtags.clear()
+      recentActionEpochsMs.clear()
+      profileBackStack.clear()
+      chatPrivacyStack.clear()
+      profileViewerState = null
+      postLaunchTarget = null
+      showFeedSearch = false
+      showNotificationsModal = false
+      showSettingsScreen = false
+      photoGalleryState = null
+      feedSearchResults = emptyList()
+      feedSearchShortcuts = emptyList()
+      feedSearchQuery = ""
+      feedActiveShortcut = ""
+      searchQuery = ""
+      notificationUnreadCount = 0L
+      preloadedHomePage = null
+      homeFeedNetworkError = null
+      activeTab = "home"
+      settingsBundle = DesktopSettingsBundle()
+    }
+    previousActiveUid = session.userId
+
     if (session.isAuthenticated) {
+      withContext(Dispatchers.IO) { apiClient.flushPendingOfflineLogouts() }
       chatController.attachSession(session.userId)
       starsController.attachSession(session.userId)
       commentsController.attachSession(session.userId)
@@ -369,6 +408,7 @@ fun main() = application {
         apiClient.captureAndSyncDeviceContext()
       }
       while (isActive && session.isAuthenticated) {
+        withContext(Dispatchers.IO) { apiClient.flushPendingOfflineLogouts() }
         val pendingRes = withContext(Dispatchers.IO) { apiClient.getPendingLoginRequests() }
         if (pendingRes is DesktopApiOutcome.Ok) {
           withContext(Dispatchers.IO) { apiClient.flushPendingDeviceContext() }
