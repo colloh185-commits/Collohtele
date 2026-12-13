@@ -260,11 +260,14 @@ private data class DesktopProfileViewerState(
 fun main() = application {
   val vault = remember { DesktopEncryptedSessionVault() }
   var session by remember { mutableStateOf(vault.load()) }
+  var moderationSnapshot by remember { mutableStateOf<DesktopModerationSnapshot?>(null) }
+  var settingsInitialDestination by remember { mutableStateOf(DesktopSettingsDestination.HUB) }
   val apiClient = remember {
     DesktopApiClient(
       vault = vault,
       initialSession = session,
       onSessionUpdated = { updated -> session = updated },
+      onModerationUpdated = { snap -> moderationSnapshot = snap },
     )
   }
 
@@ -394,11 +397,18 @@ fun main() = application {
       homeFeedNetworkError = null
       activeTab = "home"
       settingsBundle = DesktopSettingsBundle()
+      settingsInitialDestination = DesktopSettingsDestination.HUB
+      if (uidChanged || !session.isAuthenticated) {
+        moderationSnapshot = null
+      }
     }
     previousActiveUid = session.userId
 
     if (session.isAuthenticated) {
       withContext(Dispatchers.IO) { apiClient.flushPendingOfflineLogouts() }
+      withContext(Dispatchers.IO) { apiClient.loadCachedModerationSnapshot(session.userId) }?.let {
+        moderationSnapshot = it
+      }
       chatController.attachSession(session.userId)
       starsController.attachSession(session.userId)
       commentsController.attachSession(session.userId)
@@ -406,7 +416,9 @@ fun main() = application {
       settingsBundle = fetched
       withContext(Dispatchers.IO) {
         apiClient.captureAndSyncDeviceContext()
+        apiClient.getModerationStatus()
       }
+      var syncTick = 0
       while (isActive && session.isAuthenticated) {
         withContext(Dispatchers.IO) { apiClient.flushPendingOfflineLogouts() }
         val pendingRes = withContext(Dispatchers.IO) { apiClient.getPendingLoginRequests() }
@@ -420,9 +432,15 @@ fun main() = application {
             incomingLoginError = null
           }
         }
+        // Re-sync server moderation authority in background whenever network returns / periodically
+        if (syncTick % 4 == 0) {
+          withContext(Dispatchers.IO) { apiClient.getModerationStatus() }
+        }
+        syncTick++
         delay(4000L)
       }
     } else {
+      moderationSnapshot = null
       chatController.detachSession()
       starsController.detachSession()
       commentsController.detachSession()
@@ -690,6 +708,29 @@ fun main() = application {
             themeMode = session.themeMode,
             onToggleTheme = toggleTheme,
             onAuthenticated = {},
+            onToast = { toastMessage = it },
+          )
+        } else if (moderationSnapshot?.requiresModerationGate == true) {
+          val activeModSnap = moderationSnapshot!!
+          DesktopModerationHostScreen(
+            apiClient = apiClient,
+            snapshot = activeModSnap,
+            session = session,
+            isDark = isDark,
+            onSnapshotUpdated = { updated -> moderationSnapshot = updated },
+            onOpenSupport = {
+              settingsInitialDestination = DesktopSettingsDestination.HELP_SUPPORT
+              showSettingsScreen = true
+            },
+            onOpenTerms = {
+              settingsInitialDestination = DesktopSettingsDestination.TERMS_POLICIES
+              showSettingsScreen = true
+            },
+            onSignOut = {
+              scope.launch {
+                withContext(Dispatchers.IO) { apiClient.signOut() }
+              }
+            },
             onToast = { toastMessage = it },
           )
         } else if (!session.profileCompleted) {
@@ -1793,25 +1834,7 @@ fun main() = application {
           }
 
           if (showSettingsScreen) {
-            DesktopSettingsAndPrivacyScreen(
-              apiClient = apiClient,
-              isDark = isDark,
-              settingsBundle = settingsBundle,
-              avatarUrl = "",
-              onSettingsUpdated = { settingsBundle = it },
-              onToggleTheme = toggleTheme,
-              onLoggedOut = { allDevices ->
-                showSettingsScreen = false
-                profileBackStack.clear()
-                profileViewerState = null
-                scope.launch {
-                  withContext(Dispatchers.IO) { apiClient.signOut(allDevices) }
-                }
-              },
-              onClose = { showSettingsScreen = false },
-              onToast = { toastMessage = it },
-              onPrivacyChanged = { chatController.forceRefreshAfterPrivacyChange() },
-            )
+            // Handled at top-level authenticated overlay below so Support/Terms also open from moderation gate.
           }
 
           val topChatPrivacyRoute = chatPrivacyStack.lastOrNull()
@@ -1895,6 +1918,33 @@ fun main() = application {
               onDismissError = { starsController.clearErrorBanner() },
             )
           }
+        }
+
+        if (session.isAuthenticated && showSettingsScreen) {
+          DesktopSettingsAndPrivacyScreen(
+            apiClient = apiClient,
+            isDark = isDark,
+            settingsBundle = settingsBundle,
+            avatarUrl = "",
+            onSettingsUpdated = { settingsBundle = it },
+            onToggleTheme = toggleTheme,
+            onLoggedOut = { allDevices ->
+              showSettingsScreen = false
+              settingsInitialDestination = DesktopSettingsDestination.HUB
+              profileBackStack.clear()
+              profileViewerState = null
+              scope.launch {
+                withContext(Dispatchers.IO) { apiClient.signOut(allDevices) }
+              }
+            },
+            onClose = {
+              showSettingsScreen = false
+              settingsInitialDestination = DesktopSettingsDestination.HUB
+            },
+            onToast = { toastMessage = it },
+            onPrivacyChanged = { chatController.forceRefreshAfterPrivacyChange() },
+            initialDestination = settingsInitialDestination,
+          )
         }
 
         DesktopStarGiftCelebrationOverlay(

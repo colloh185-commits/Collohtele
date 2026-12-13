@@ -19,6 +19,7 @@ import (
 
 	"telefam.company/backend/internal/contacts"
 	sanitizer "telefam.company/backend/internal/errors"
+	"telefam.company/backend/internal/moderation"
 	"telefam.company/backend/internal/security"
 )
 
@@ -103,7 +104,8 @@ type LoginApprovalStatusResponse struct {
 	Email               string `json:"email,omitempty"`
 	SuggestedFullName   string `json:"suggested_full_name,omitempty"`
 	SuggestedUsername   string `json:"suggested_username,omitempty"`
-	ProfileCompleted    bool   `json:"profile_completed,omitempty"`
+	ProfileCompleted    bool                           `json:"profile_completed,omitempty"`
+	Moderation          *moderation.ModerationSnapshot `json:"moderation,omitempty"`
 }
 
 type DeviceContextTelemetryPayload struct {
@@ -438,6 +440,7 @@ func (h *Handler) handleGetLoginRequestStatus(w http.ResponseWriter, r *http.Req
 			"request_id":        requestID,
 			"profile_completed": fmt.Sprintf("%t", profileDone),
 		})
+		modSnap := h.ensureModerationService().GetSnapshot(userID)
 		writeJSON(w, http.StatusOK, LoginApprovalStatusResponse{
 			Success:             true,
 			Status:              "approved",
@@ -453,6 +456,7 @@ func (h *Handler) handleGetLoginRequestStatus(w http.ResponseWriter, r *http.Req
 			SuggestedFullName:   fullName,
 			SuggestedUsername:   username,
 			ProfileCompleted:    profileDone,
+			Moderation:          &modSnap,
 		})
 		return
 	default:

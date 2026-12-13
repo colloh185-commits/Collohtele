@@ -6,7 +6,16 @@ import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Response
+import telefam.company.data.network.AppealPhoneOtpRequestDto
+import telefam.company.data.network.AppealPhoneOtpResponseDto
+import telefam.company.data.network.AppealPhoneVerifyDto
+import telefam.company.data.network.AppealPhoneVerifyResponseDto
+import telefam.company.data.network.AppealSubmitResponseDto
 import telefam.company.data.network.AppVersionResponseDto
+import telefam.company.data.network.LivenessChallengeResponseDto
+import telefam.company.data.network.LivenessStartRequestDto
+import telefam.company.data.network.LivenessStepResultDto
+import telefam.company.data.network.ModerationSnapshotDto
 import telefam.company.data.network.AuditEventDto
 import telefam.company.data.network.AuthSessionResponseDto
 import telefam.company.data.network.BatchConversationActionRequestDto
@@ -842,4 +851,65 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     commentId: String,
     body: TranslateCommentRequestDto,
   ): Response<CommentTranslateResponseDto> = Response.success(CommentTranslateResponseDto(success = true, commentId = commentId))
+
+  override suspend fun getModerationStatus(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<ModerationSnapshotDto> = Response.success(ModerationSnapshotDto(status = "active"))
+
+  override suspend fun acknowledgeRestoredAccount(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<ModerationSnapshotDto> = Response.success(ModerationSnapshotDto(status = "active", showRestoredWelcome = false))
+
+  override suspend fun requestAppealPhoneOtp(
+    bearer: String,
+    deviceFingerprint: String,
+    ipFingerprint: String,
+    body: AppealPhoneOtpRequestDto,
+  ): Response<AppealPhoneOtpResponseDto> = Response.success(AppealPhoneOtpResponseDto(success = true, cooldownSeconds = 60L))
+
+  override suspend fun verifyAppealPhoneOtp(
+    bearer: String,
+    deviceFingerprint: String,
+    ipFingerprint: String,
+    body: AppealPhoneVerifyDto,
+  ): Response<AppealPhoneVerifyResponseDto> = Response.success(AppealPhoneVerifyResponseDto(success = true, phoneToken = "stub_phone_tok"))
+
+  override suspend fun startAppealLiveness(
+    bearer: String,
+    deviceFingerprint: String,
+    body: LivenessStartRequestDto,
+  ): Response<LivenessChallengeResponseDto> = Response.success(LivenessChallengeResponseDto(success = true, challengeId = "stub_chal"))
+
+  override suspend fun submitAppealLivenessStep(
+    bearer: String,
+    deviceFingerprint: String,
+    challengeId: RequestBody,
+    stepIndex: RequestBody,
+    pose: RequestBody,
+    faceCount: RequestBody,
+    yawDeg: RequestBody,
+    pitchDeg: RequestBody,
+    rollDeg: RequestBody,
+    holdMs: RequestBody,
+    motionDeltaDeg: RequestBody,
+    leftEyeOpenProb: RequestBody,
+    rightEyeOpenProb: RequestBody,
+    brightness: RequestBody,
+    clientCaptureMs: RequestBody,
+    frame: MultipartBody.Part,
+  ): Response<LivenessStepResultDto> = Response.success(LivenessStepResultDto(success = true))
+
+  override suspend fun submitAppealPackage(
+    bearer: String,
+    deviceFingerprint: String,
+    phoneToken: RequestBody,
+    livenessToken: RequestBody,
+    challengeId: RequestBody,
+    documentType: RequestBody,
+    explanation: RequestBody,
+    frontDocument: MultipartBody.Part,
+    backDocument: MultipartBody.Part?,
+  ): Response<AppealSubmitResponseDto> = Response.success(AppealSubmitResponseDto(success = true))
 }

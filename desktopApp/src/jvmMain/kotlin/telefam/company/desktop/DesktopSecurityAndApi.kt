@@ -180,6 +180,11 @@ object DesktopCountryCatalog {
     DesktopCountryDialOption("ZW", "Zimbabwe", "+263"),
   )
 
+  fun detectDefaultCountry(): DesktopCountryDialOption {
+    val iso = runCatching { java.util.Locale.getDefault().country.trim().uppercase() }.getOrDefault("")
+    return allCountries.firstOrNull { it.iso.equals(iso, ignoreCase = true) } ?: defaultCountry
+  }
+
   fun isAtLeast13(isoDob: String): Boolean {
     val parsed = runCatching { LocalDate.parse(isoDob.trim()) }.getOrNull() ?: return false
     val today = LocalDate.now()
@@ -187,6 +192,111 @@ object DesktopCountryCatalog {
     return Period.between(parsed, today).years >= 13
   }
 }
+
+enum class DesktopModerationStatus(val apiValue: String) {
+  ACTIVE("active"),
+  SUSPENDED("suspended"),
+  UNDER_REVIEW("under_review"),
+  RESTORED("restored"),
+  PERMANENTLY_DISABLED("permanently_disabled"),
+  ;
+
+  companion object {
+    fun fromApi(raw: String?): DesktopModerationStatus {
+      val clean = raw?.trim()?.lowercase().orEmpty()
+      return entries.firstOrNull { it.apiValue == clean } ?: ACTIVE
+    }
+  }
+}
+
+enum class DesktopLivenessPose(val apiValue: String) {
+  TURN_RIGHT("turn_right"),
+  TURN_LEFT("turn_left"),
+  LOOK_UP("look_up"),
+  ;
+
+  companion object {
+    fun fromApi(raw: String?): DesktopLivenessPose {
+      val clean = raw?.trim()?.lowercase().orEmpty()
+      return entries.firstOrNull { it.apiValue == clean } ?: TURN_RIGHT
+    }
+  }
+}
+
+enum class DesktopIdentityDocChoice(
+  val apiValue: String,
+  val label: String,
+  val requiresBackSide: Boolean,
+) {
+  NATIONAL_ID("national_id", "National ID", true),
+  PASSPORT("passport", "Passport", false),
+  DRIVERS_LICENSE("drivers_license", "Driver's License", true),
+  RESIDENCE_PERMIT("residence_permit", "Residence Permit", true),
+}
+
+data class DesktopViolationItem(
+  val id: String,
+  val category: String,
+  val reason: String,
+  val severityWeight: Double,
+  val createdAtMs: Long,
+)
+
+data class DesktopModerationSnapshot(
+  val userId: String = "",
+  val status: DesktopModerationStatus = DesktopModerationStatus.ACTIVE,
+  val riskScore: Double = 0.0,
+  val threshold: Double = 75.0,
+  val isRestricted: Boolean = false,
+  val suspendedAtMs: Long = 0L,
+  val primaryReason: String = "",
+  val violationSummary: List<DesktopViolationItem> = emptyList(),
+  val appealsUsed: Int = 0,
+  val maxAppeals: Int = 2,
+  val canAppeal: Boolean = false,
+  val canRetryFinal: Boolean = false,
+  val lastRejectionReason: String = "",
+  val activeAppealId: String = "",
+  val appealSubmittedAtMs: Long = 0L,
+  val restoredAtMs: Long = 0L,
+  val disabledAtMs: Long = 0L,
+  val showRestoredWelcome: Boolean = false,
+  val version: Long = 0L,
+  val updatedAtMs: Long = 0L,
+  val signature: String = "",
+) {
+  val requiresModerationGate: Boolean
+    get() = isRestricted ||
+      status == DesktopModerationStatus.SUSPENDED ||
+      status == DesktopModerationStatus.UNDER_REVIEW ||
+      status == DesktopModerationStatus.PERMANENTLY_DISABLED ||
+      showRestoredWelcome
+}
+
+data class DesktopLivenessChallengeStep(
+  val stepIndex: Int,
+  val pose: DesktopLivenessPose,
+  val minHoldMs: Long,
+  val minYawDeg: Double,
+  val minPitchDeg: Double,
+  val completed: Boolean,
+)
+
+data class DesktopLivenessChallenge(
+  val challengeId: String,
+  val steps: List<DesktopLivenessChallengeStep>,
+  val expiresAtMs: Long,
+)
+
+data class DesktopLivenessStepResult(
+  val challengeId: String,
+  val stepIndex: Int,
+  val completedSteps: Int,
+  val totalSteps: Int,
+  val allCompleted: Boolean,
+  val livenessToken: String,
+  val nextPose: DesktopLivenessPose?,
+)
 
 data class DesktopStoredSession(
   val installId: String,
@@ -212,9 +322,11 @@ class DesktopEncryptedSessionVault {
   private val homeDir = File(System.getProperty("user.home", "."), ".telefam").apply { mkdirs() }
   private val sessionFile = File(homeDir, "session.enc")
   private val pendingLogoutFile = File(homeDir, "pending_logout.enc")
+  private val moderationFile = File(homeDir, "moderation.enc")
   private val keyFile = File(homeDir, "vault.key")
   private val aad = "telefam.company.desktop:vault:v2".toByteArray(StandardCharsets.UTF_8)
   private val logoutAad = "telefam.company.desktop:logout:v1".toByteArray(StandardCharsets.UTF_8)
+  private val moderationAad = "telefam.company.desktop:moderation:v1".toByteArray(StandardCharsets.UTF_8)
 
   private fun setOwnerOnlyPermissions(file: File) {
     runCatching {
@@ -366,6 +478,49 @@ class DesktopEncryptedSessionVault {
       setOwnerOnlyPermissions(pendingLogoutFile)
     }
   }
+
+  fun clearModerationSnapshot() {
+    runCatching { moderationFile.delete() }
+  }
+
+  fun saveModerationSnapshotJson(userId: String, rawJson: String) {
+    if (userId.isBlank() || rawJson.isBlank()) return
+    runCatching {
+      val envelope = "{\"uid\":\"${DesktopJson.escape(userId)}\",\"raw\":\"${DesktopJson.escape(rawJson)}\"}"
+      val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+      cipher.updateAAD(moderationAad)
+      val encrypted = cipher.doFinal(envelope.toByteArray(StandardCharsets.UTF_8))
+      val payload = "v1:${Base64.getEncoder().encodeToString(iv)}:${Base64.getEncoder().encodeToString(encrypted)}"
+      moderationFile.writeText(payload, StandardCharsets.UTF_8)
+      setOwnerOnlyPermissions(moderationFile)
+    }
+  }
+
+  fun loadModerationSnapshotJson(expectedUserId: String): String? {
+    if (expectedUserId.isBlank() || !moderationFile.exists() || DesktopSecurityGuard.isDebuggerAttached()) {
+      return null
+    }
+    return runCatching {
+      val raw = moderationFile.readText(StandardCharsets.UTF_8).trim()
+      val parts = raw.split(":", limit = 3)
+      require(parts.size == 3 && parts[0] == "v1")
+      val iv = Base64.getDecoder().decode(parts[1])
+      val ct = Base64.getDecoder().decode(parts[2])
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+      cipher.updateAAD(moderationAad)
+      val json = String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+      val root = DesktopJson.parseObject(json)
+      val owner = DesktopJson.str(root, "uid")
+      if (owner != expectedUserId) {
+        clearModerationSnapshot()
+        return null
+      }
+      DesktopJson.str(root, "raw").takeIf { it.isNotBlank() }
+    }.getOrNull()
+  }
 }
 
 sealed interface DesktopApiOutcome<out T> {
@@ -511,9 +666,14 @@ class DesktopApiClient(
   private val vault: DesktopEncryptedSessionVault,
   initialSession: DesktopStoredSession,
   private val onSessionUpdated: (DesktopStoredSession) -> Unit,
+  private val onModerationUpdated: (DesktopModerationSnapshot?) -> Unit = {},
 ) {
   @Volatile
   var session: DesktopStoredSession = initialSession
+    private set
+
+  @Volatile
+  var cachedModeration: DesktopModerationSnapshot? = null
     private set
 
   private val httpClient: HttpClient = HttpClient.newBuilder()
@@ -632,6 +792,9 @@ class DesktopApiClient(
     runCatching {
       cacheDir.listFiles()?.forEach { it.delete() }
     }
+    vault.clearModerationSnapshot()
+    cachedModeration = null
+    onModerationUpdated(null)
     DesktopLocalVaultCrypto.purgeAllChatCaches()
   }
 
@@ -726,6 +889,10 @@ class DesktopApiClient(
     session = updated
     vault.save(updated)
     onSessionUpdated(updated)
+    DesktopJson.objOrNull(map, "moderation")?.let { modMap ->
+      val parsed = parseModerationSnapshotMap(modMap, fallbackUserId = uid)
+      persistModerationSnapshot(parsed, modMap)
+    }
     if (profileCompleted && uid.isNotBlank()) {
       hydrateExistingProfileAfterSignIn(uid)
     }
@@ -2652,6 +2819,328 @@ class DesktopApiClient(
     return if (res.statusCode() in 200..299) res.body() else null
   }
 
+  private fun parseModerationSnapshotMap(
+    map: Map<String, Any?>,
+    fallbackUserId: String = session.userId,
+  ): DesktopModerationSnapshot {
+    val violations = DesktopJson.objList(map, "violation_summary").mapNotNull { v ->
+      val id = DesktopJson.str(v, "id")
+      if (id.isBlank()) return@mapNotNull null
+      DesktopViolationItem(
+        id = id,
+        category = DesktopJson.str(v, "category"),
+        reason = DesktopJson.str(v, "reason"),
+        severityWeight = DesktopJson.double(v, "severity_weight"),
+        createdAtMs = DesktopJson.long(v, "created_at_ms"),
+      )
+    }
+    return DesktopModerationSnapshot(
+      userId = DesktopJson.str(map, "user_id").ifBlank { fallbackUserId },
+      status = DesktopModerationStatus.fromApi(DesktopJson.str(map, "status")),
+      riskScore = DesktopJson.double(map, "risk_score"),
+      threshold = DesktopJson.double(map, "threshold", 75.0),
+      isRestricted = DesktopJson.bool(map, "is_restricted"),
+      suspendedAtMs = DesktopJson.long(map, "suspended_at_ms"),
+      primaryReason = DesktopJson.str(map, "primary_reason"),
+      violationSummary = violations,
+      appealsUsed = DesktopJson.long(map, "appeals_used").toInt(),
+      maxAppeals = DesktopJson.long(map, "max_appeals", 2L).toInt(),
+      canAppeal = DesktopJson.bool(map, "can_appeal"),
+      canRetryFinal = DesktopJson.bool(map, "can_retry_final"),
+      lastRejectionReason = DesktopJson.str(map, "last_rejection_reason"),
+      activeAppealId = DesktopJson.str(map, "active_appeal_id"),
+      appealSubmittedAtMs = DesktopJson.long(map, "appeal_submitted_at_ms"),
+      restoredAtMs = DesktopJson.long(map, "restored_at_ms"),
+      disabledAtMs = DesktopJson.long(map, "disabled_at_ms"),
+      showRestoredWelcome = DesktopJson.bool(map, "show_restored_welcome"),
+      version = DesktopJson.long(map, "version"),
+      updatedAtMs = DesktopJson.long(map, "updated_at_ms"),
+      signature = DesktopJson.str(map, "signature"),
+    )
+  }
+
+  private fun persistModerationSnapshot(
+    snap: DesktopModerationSnapshot,
+    rawMap: Map<String, Any?>? = null,
+    rawJsonText: String? = null,
+  ) {
+    val owner = snap.userId.ifBlank { session.userId }
+    if (owner.isBlank()) return
+    val normalized = snap.copy(userId = owner)
+    cachedModeration = normalized
+    val jsonToSave = rawJsonText ?: serializeModerationSnapshot(normalized, rawMap)
+    vault.saveModerationSnapshotJson(owner, jsonToSave)
+    onModerationUpdated(normalized)
+  }
+
+  private fun serializeModerationSnapshot(
+    snap: DesktopModerationSnapshot,
+    rawMap: Map<String, Any?>? = null,
+  ): String {
+    if (rawMap != null && rawMap.isNotEmpty()) {
+      // Fall through to deterministic serializer so encrypted cache is always valid JSON
+    }
+    return buildString {
+      append('{')
+      append("\"user_id\":\"").append(DesktopJson.escape(snap.userId)).append("\",")
+      append("\"status\":\"").append(DesktopJson.escape(snap.status.apiValue)).append("\",")
+      append("\"risk_score\":").append(snap.riskScore).append(',')
+      append("\"threshold\":").append(snap.threshold).append(',')
+      append("\"is_restricted\":").append(snap.isRestricted).append(',')
+      append("\"suspended_at_ms\":").append(snap.suspendedAtMs).append(',')
+      append("\"primary_reason\":\"").append(DesktopJson.escape(snap.primaryReason)).append("\",")
+      append("\"violation_summary\":[")
+      snap.violationSummary.forEachIndexed { idx, v ->
+        if (idx > 0) append(',')
+        append('{')
+        append("\"id\":\"").append(DesktopJson.escape(v.id)).append("\",")
+        append("\"category\":\"").append(DesktopJson.escape(v.category)).append("\",")
+        append("\"reason\":\"").append(DesktopJson.escape(v.reason)).append("\",")
+        append("\"severity_weight\":").append(v.severityWeight).append(',')
+        append("\"created_at_ms\":").append(v.createdAtMs)
+        append('}')
+      }
+      append("],")
+      append("\"appeals_used\":").append(snap.appealsUsed).append(',')
+      append("\"max_appeals\":").append(snap.maxAppeals).append(',')
+      append("\"can_appeal\":").append(snap.canAppeal).append(',')
+      append("\"can_retry_final\":").append(snap.canRetryFinal).append(',')
+      append("\"last_rejection_reason\":\"").append(DesktopJson.escape(snap.lastRejectionReason)).append("\",")
+      append("\"active_appeal_id\":\"").append(DesktopJson.escape(snap.activeAppealId)).append("\",")
+      append("\"appeal_submitted_at_ms\":").append(snap.appealSubmittedAtMs).append(',')
+      append("\"restored_at_ms\":").append(snap.restoredAtMs).append(',')
+      append("\"disabled_at_ms\":").append(snap.disabledAtMs).append(',')
+      append("\"show_restored_welcome\":").append(snap.showRestoredWelcome).append(',')
+      append("\"version\":").append(snap.version).append(',')
+      append("\"updated_at_ms\":").append(snap.updatedAtMs).append(',')
+      append("\"signature\":\"").append(DesktopJson.escape(snap.signature)).append('"')
+      append('}')
+    }
+  }
+
+  fun loadCachedModerationSnapshot(userId: String = session.userId): DesktopModerationSnapshot? {
+    val cleanUid = userId.trim()
+    if (cleanUid.isBlank() || !session.isAuthenticated) return null
+    val raw = vault.loadModerationSnapshotJson(cleanUid) ?: return null
+    val map = DesktopJson.parseObject(raw)
+    if (map.isEmpty()) return null
+    val snap = parseModerationSnapshotMap(map, fallbackUserId = cleanUid)
+    cachedModeration = snap
+    return snap
+  }
+
+  fun getModerationStatus(): DesktopApiOutcome<DesktopModerationSnapshot> {
+    if (!session.isAuthenticated) return DesktopApiOutcome.Fail(401, "Unauthorized")
+    val resp = executeRaw("GET", "/v1/account/moderation/status", null, auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Server connection unavailable")
+    if (resp.first !in 200..299) {
+      return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
+    }
+    val map = DesktopJson.parseObject(resp.second)
+    val snap = parseModerationSnapshotMap(map)
+    persistModerationSnapshot(snap, map, resp.second)
+    return DesktopApiOutcome.Ok(snap)
+  }
+
+  fun acknowledgeRestoredAccount(): DesktopApiOutcome<DesktopModerationSnapshot> {
+    if (!session.isAuthenticated) return DesktopApiOutcome.Fail(401, "Unauthorized")
+    val resp = executeRaw("POST", "/v1/account/moderation/ack-restored", "{}".toByteArray(StandardCharsets.UTF_8), auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Server connection unavailable")
+    if (resp.first !in 200..299) {
+      return DesktopApiOutcome.Fail(resp.first, parseError(resp.first, resp.second))
+    }
+    val map = DesktopJson.parseObject(resp.second)
+    val snap = parseModerationSnapshotMap(map)
+    persistModerationSnapshot(snap, map, resp.second)
+    return DesktopApiOutcome.Ok(snap)
+  }
+
+  fun requestAppealPhoneOtp(countryIso: String, phoneNumber: String): DesktopApiOutcome<Long> {
+    val body = "{\"country_iso\":\"${DesktopJson.escape(countryIso.trim().uppercase())}\",\"phone_number\":\"${DesktopJson.escape(phoneNumber.trim())}\"}"
+    val resp = executeRaw("POST", "/v1/appeals/phone/request-otp", body.toByteArray(StandardCharsets.UTF_8), auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Network error. Check your internet connection.")
+    val map = DesktopJson.parseObject(resp.second)
+    if (resp.first !in 200..299) {
+      val msg = DesktopJson.str(map, "message").ifBlank { parseError(resp.first, resp.second) }
+      return DesktopApiOutcome.Fail(resp.first, msg)
+    }
+    return DesktopApiOutcome.Ok(DesktopJson.long(map, "cooldown_seconds", 60L))
+  }
+
+  fun verifyAppealPhoneOtp(
+    countryIso: String,
+    phoneNumber: String,
+    code: String,
+  ): DesktopApiOutcome<Pair<String, String>> {
+    val body = "{\"country_iso\":\"${DesktopJson.escape(countryIso.trim().uppercase())}\",\"phone_number\":\"${DesktopJson.escape(phoneNumber.trim())}\",\"code\":\"${DesktopJson.escape(code.trim())}\"}"
+    val resp = executeRaw("POST", "/v1/appeals/phone/verify-otp", body.toByteArray(StandardCharsets.UTF_8), auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Network error. Check your internet connection.")
+    val map = DesktopJson.parseObject(resp.second)
+    if (resp.first !in 200..299) {
+      val msg = DesktopJson.str(map, "message").ifBlank { parseError(resp.first, resp.second) }
+      return DesktopApiOutcome.Fail(resp.first, msg)
+    }
+    val token = DesktopJson.str(map, "phone_token")
+    if (token.isBlank()) return DesktopApiOutcome.Fail(500, "Missing verification token.")
+    return DesktopApiOutcome.Ok(token to DesktopJson.str(map, "country_iso").ifBlank { countryIso })
+  }
+
+  fun startAppealLiveness(phoneToken: String): DesktopApiOutcome<DesktopLivenessChallenge> {
+    val body = "{\"phone_token\":\"${DesktopJson.escape(phoneToken.trim())}\"}"
+    val resp = executeRaw("POST", "/v1/appeals/liveness/start", body.toByteArray(StandardCharsets.UTF_8), auth = true)
+      ?: return DesktopApiOutcome.Fail(0, "Network error. Check your internet connection.")
+    val map = DesktopJson.parseObject(resp.second)
+    if (resp.first !in 200..299) {
+      val msg = DesktopJson.str(map, "message").ifBlank { parseError(resp.first, resp.second) }
+      return DesktopApiOutcome.Fail(resp.first, msg)
+    }
+    val cid = DesktopJson.str(map, "challenge_id")
+    val steps = DesktopJson.objList(map, "steps").map { st ->
+      DesktopLivenessChallengeStep(
+        stepIndex = DesktopJson.long(st, "step_index").toInt(),
+        pose = DesktopLivenessPose.fromApi(DesktopJson.str(st, "pose")),
+        minHoldMs = DesktopJson.long(st, "min_hold_ms", 600L),
+        minYawDeg = DesktopJson.double(st, "min_yaw_deg", 14.0),
+        minPitchDeg = DesktopJson.double(st, "min_pitch_deg", 10.0),
+        completed = DesktopJson.bool(st, "completed"),
+      )
+    }
+    if (cid.isBlank() || steps.isEmpty()) {
+      return DesktopApiOutcome.Fail(500, "Could not start live selfie verification.")
+    }
+    return DesktopApiOutcome.Ok(
+      DesktopLivenessChallenge(
+        challengeId = cid,
+        steps = steps,
+        expiresAtMs = DesktopJson.long(map, "expires_at_ms"),
+      ),
+    )
+  }
+
+  fun submitAppealLivenessStepMultipart(
+    challengeId: String,
+    stepIndex: Int,
+    pose: DesktopLivenessPose,
+    faceCount: Int,
+    yawDeg: Float,
+    pitchDeg: Float,
+    rollDeg: Float,
+    holdMs: Long,
+    motionDeltaDeg: Float,
+    leftEyeOpenProb: Float,
+    rightEyeOpenProb: Float,
+    brightness: Float,
+    frameJpegBytes: ByteArray,
+  ): DesktopApiOutcome<DesktopLivenessStepResult> {
+    val boundary = "TelefamLiveBoundary${UUID.randomUUID().toString().replace("-", "")}"
+    val baos = ByteArrayOutputStream()
+    fun writeField(name: String, value: String) {
+      baos.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray(StandardCharsets.UTF_8))
+    }
+    writeField("challenge_id", challengeId)
+    writeField("step_index", stepIndex.toString())
+    writeField("pose", pose.apiValue)
+    writeField("face_count", faceCount.toString())
+    writeField("yaw_deg", yawDeg.toString())
+    writeField("pitch_deg", pitchDeg.toString())
+    writeField("roll_deg", rollDeg.toString())
+    writeField("hold_ms", holdMs.toString())
+    writeField("motion_delta_deg", motionDeltaDeg.toString())
+    writeField("left_eye_open_prob", leftEyeOpenProb.toString())
+    writeField("right_eye_open_prob", rightEyeOpenProb.toString())
+    writeField("brightness", brightness.toString())
+    writeField("client_capture_ms", System.currentTimeMillis().toString())
+    baos.write("--$boundary\r\nContent-Disposition: form-data; name=\"frame\"; filename=\"frame.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+    baos.write(frameJpegBytes)
+    baos.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+
+    val reqBytes = baos.toByteArray()
+    return try {
+      val resp = executeRaw(
+        method = "POST",
+        path = "/v1/appeals/liveness/step",
+        body = reqBytes,
+        auth = true,
+        contentType = "multipart/form-data; boundary=$boundary",
+      ) ?: return DesktopApiOutcome.Fail(0, "Network error. Check your internet connection.")
+      val map = DesktopJson.parseObject(resp.second)
+      if (resp.first !in 200..299) {
+        val msg = DesktopJson.str(map, "message").ifBlank { parseError(resp.first, resp.second) }
+        return DesktopApiOutcome.Fail(resp.first, msg)
+      }
+      val nextRaw = DesktopJson.str(map, "next_pose")
+      DesktopApiOutcome.Ok(
+        DesktopLivenessStepResult(
+          challengeId = DesktopJson.str(map, "challenge_id"),
+          stepIndex = DesktopJson.long(map, "step_index").toInt(),
+          completedSteps = DesktopJson.long(map, "completed_steps").toInt(),
+          totalSteps = DesktopJson.long(map, "total_steps", 3L).toInt(),
+          allCompleted = DesktopJson.bool(map, "all_completed"),
+          livenessToken = DesktopJson.str(map, "liveness_token"),
+          nextPose = if (nextRaw.isBlank()) null else DesktopLivenessPose.fromApi(nextRaw),
+        ),
+      )
+    } finally {
+      reqBytes.fill(0)
+      frameJpegBytes.fill(0)
+    }
+  }
+
+  fun submitAppealPackageMultipart(
+    phoneToken: String,
+    livenessToken: String,
+    challengeId: String,
+    documentType: DesktopIdentityDocChoice,
+    explanation: String,
+    frontBytes: ByteArray,
+    backBytes: ByteArray? = null,
+  ): DesktopApiOutcome<DesktopModerationSnapshot> {
+    val boundary = "TelefamAppealBoundary${UUID.randomUUID().toString().replace("-", "")}"
+    val baos = ByteArrayOutputStream()
+    fun writeField(name: String, value: String) {
+      baos.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray(StandardCharsets.UTF_8))
+    }
+    writeField("phone_token", phoneToken)
+    writeField("liveness_token", livenessToken)
+    writeField("challenge_id", challengeId)
+    writeField("document_type", documentType.apiValue)
+    writeField("explanation", explanation)
+    baos.write("--$boundary\r\nContent-Disposition: form-data; name=\"front_document\"; filename=\"id_front.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+    baos.write(frontBytes)
+    baos.write("\r\n".toByteArray(StandardCharsets.UTF_8))
+    if (backBytes != null && backBytes.isNotEmpty()) {
+      baos.write("--$boundary\r\nContent-Disposition: form-data; name=\"back_document\"; filename=\"id_back.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+      baos.write(backBytes)
+      baos.write("\r\n".toByteArray(StandardCharsets.UTF_8))
+    }
+    baos.write("--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+
+    val reqBytes = baos.toByteArray()
+    return try {
+      val resp = executeRaw(
+        method = "POST",
+        path = "/v1/appeals/submit",
+        body = reqBytes,
+        auth = true,
+        contentType = "multipart/form-data; boundary=$boundary",
+      ) ?: return DesktopApiOutcome.Fail(0, "Network error. Check your internet connection.")
+      val map = DesktopJson.parseObject(resp.second)
+      if (resp.first !in 200..299) {
+        val msg = DesktopJson.str(map, "message").ifBlank { parseError(resp.first, resp.second) }
+        return DesktopApiOutcome.Fail(resp.first, msg)
+      }
+      val modMap = DesktopJson.objOrNull(map, "moderation")
+        ?: return DesktopApiOutcome.Fail(500, "Missing moderation status in appeal response.")
+      val snap = parseModerationSnapshotMap(modMap)
+      persistModerationSnapshot(snap, modMap)
+      DesktopApiOutcome.Ok(snap)
+    } finally {
+      reqBytes.fill(0)
+      frontBytes.fill(0)
+      backBytes?.fill(0)
+    }
+  }
+
   private fun executeRaw(
     method: String,
     path: String,
@@ -2722,7 +3211,16 @@ class DesktopApiClient(
     } else {
       rawRespBytes
     }
-    return response.statusCode() to String(decodedBytes, StandardCharsets.UTF_8)
+    val respText = String(decodedBytes, StandardCharsets.UTF_8)
+    if (response.statusCode() == 403 && auth) {
+      val errMap = runCatching { DesktopJson.parseObject(respText) }.getOrNull()
+      val modMap = errMap?.let { DesktopJson.objOrNull(it, "moderation") }
+      if (modMap != null) {
+        val snap = parseModerationSnapshotMap(modMap)
+        persistModerationSnapshot(snap, modMap)
+      }
+    }
+    return response.statusCode() to respText
   }
 
   private fun attemptRefreshToken(): Boolean {

@@ -41,9 +41,11 @@ struct TelefamIosSettingsView: View {
     let avatarUrl: String
     let authorizedAvatarUrl: String
     let profileShareUrl: String
+    var initialDestination: TelefamSettingsDestination? = nil
 
     @State private var navPath: [TelefamSettingsDestination] = []
     @State private var wideDetailDestination: TelefamSettingsDestination = .privacy
+    @State private var didApplyInitialDestination: Bool = false
     @State private var searchQuery: String = ""
     @State private var showLogoutDialog: Bool = false
     @State private var logoutAllDevices: Bool = false
@@ -249,6 +251,15 @@ struct TelefamIosSettingsView: View {
         }
         .task {
             await settingsStore.refreshAll()
+        }
+        .onAppear {
+            if let initialDestination, !didApplyInitialDestination {
+                didApplyInitialDestination = true
+                wideDetailDestination = initialDestination
+                if navPath.isEmpty {
+                    navPath.append(initialDestination)
+                }
+            }
         }
         .sheet(isPresented: $showLogoutDialog) {
             logoutConfirmSheet

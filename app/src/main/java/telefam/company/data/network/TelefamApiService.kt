@@ -61,7 +61,7 @@ data class LoginApprovalStatusResponseDto(
   @Json(name = "suggested_full_name") val suggestedFullName: String = "",
   @Json(name = "suggested_username") val suggestedUsername: String = "",
   @Json(name = "profile_completed") val profileCompleted: Boolean = false,
-  @Json(name = "moderation_status") val moderationStatus: ModerationSnapshotDto? = null,
+  @Json(name = "moderation") val moderationStatus: ModerationSnapshotDto? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -258,6 +258,7 @@ data class AuthSessionResponseDto(
   @Json(name = "suggested_full_name") val suggestedFullName: String = "",
   @Json(name = "suggested_username") val suggestedUsername: String = "",
   @Json(name = "profile_completed") val profileCompleted: Boolean = false,
+  @Json(name = "moderation") val moderationStatus: ModerationSnapshotDto? = null,
 )
 
 @JsonClass(generateAdapter = true)

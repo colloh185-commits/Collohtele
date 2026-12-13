@@ -78,8 +78,9 @@ type AuthSessionResponse struct {
 	Email               string `json:"email"`
 	SuggestedFullName   string `json:"suggested_full_name"`
 	SuggestedUsername   string `json:"suggested_username"`
-	ProfileCompleted    bool   `json:"profile_completed"`
-	ModerationStatus    string `json:"moderation_status,omitempty"`
+	ProfileCompleted    bool                           `json:"profile_completed"`
+	ModerationStatus    string                         `json:"moderation_status,omitempty"`
+	Moderation          *moderation.ModerationSnapshot `json:"moderation,omitempty"`
 }
 
 type ProfileSetupPayload struct {
@@ -2242,7 +2243,7 @@ func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Re
 	h.ensureChatService().EvictOtherUsersOnDevice(userID, deviceFP)
 	h.audit.Record(userID, "auth_session_issued", deviceFP, ipFP, nil)
 
-	modStatus := string(h.ensureModerationService().GetAccountStatus(userID))
+	modSnap := h.ensureModerationService().GetSnapshot(userID)
 	writeJSON(w, http.StatusOK, AuthSessionResponse{
 		Success:             true,
 		UserID:              userID,
@@ -2254,7 +2255,8 @@ func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Re
 		SuggestedFullName:   fullName,
 		SuggestedUsername:   username,
 		ProfileCompleted:    profileDone,
-		ModerationStatus:    modStatus,
+		ModerationStatus:    string(modSnap.Status),
+		Moderation:          &modSnap,
 	})
 }
 

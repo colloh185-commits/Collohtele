@@ -507,6 +507,8 @@
     <string name="mod_next_side">Next Side</string>
     <string name="mod_camera_permission_title">Camera access required</string>
     <string name="mod_allow_camera">Allow Camera</string>
+    <string name="mod_open_settings">Open Settings</string>
+    <string name="mod_camera_unavailable">Camera unavailable on this device.</string>
 
     <!-- Submitting & Under Review -->
     <string name="mod_submitting_title">Submitting Appeal</string>

@@ -50,7 +50,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -153,7 +155,7 @@ private fun CameraPermissionGate(
         Text(text = stringResource(R.string.mod_allow_camera), fontWeight = FontWeight.SemiBold)
       }
       Spacer(modifier = Modifier.height(12.dp))
-      Button(
+      OutlinedButton(
         onClick = {
           runCatching {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -163,10 +165,21 @@ private fun CameraPermissionGate(
           }
         },
         shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = fg),
-        modifier = Modifier.height(48.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(48.dp)
+          .testTag("mod_open_camera_settings_button"),
       ) {
-        Text(text = stringResource(R.string.cd_back), modifier = Modifier.clickable { onBack() })
+        Text(text = stringResource(R.string.mod_open_settings), color = fg)
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+      TextButton(
+        onClick = onBack,
+        modifier = Modifier
+          .height(48.dp)
+          .testTag("mod_camera_permission_back"),
+      ) {
+        Text(text = stringResource(R.string.cd_back), color = fg)
       }
     }
   }
@@ -214,9 +227,11 @@ fun LiveSelfieLivenessCamera(
     var prevFrameYaw by remember { mutableFloatStateOf(0f) }
     var prevFramePitch by remember { mutableFloatStateOf(0f) }
     var cumulativeMotionDeg by remember { mutableFloatStateOf(0f) }
-    var holdStartedAtMs by remember { mutableLongStateOf(0L) }
-    var currentHoldProgress by remember { mutableFloatStateOf(0f) }
+    var holdStartedAtMs by remember(activeStep?.stepIndex) { mutableLongStateOf(0L) }
+    var currentHoldProgress by remember(activeStep?.stepIndex) { mutableFloatStateOf(0f) }
     var captureTriggeredForStep by remember(activeStep?.stepIndex) { mutableStateOf(false) }
+    var cameraHardwareError by remember { mutableStateOf<String?>(null) }
+    val cameraUnavailableMsg = stringResource(R.string.mod_camera_unavailable)
 
     val imageCapture = remember {
       ImageCapture.Builder()
@@ -297,9 +312,11 @@ fun LiveSelfieLivenessCamera(
                       maxDim = 720,
                     ) { bytes ->
                       if (bytes != null) {
+                        // Normalize ML Kit front-camera Euler Y sign (+=left, -=right) to server canonical yaw (+=right, -=left)
+                        val canonicalYaw = -yaw
                         onStepCaptured(
                           count,
-                          yaw,
+                          canonicalYaw,
                           pitch,
                           roll,
                           elapsed,
@@ -328,15 +345,28 @@ fun LiveSelfieLivenessCamera(
             }
         }
 
+        val selector = when {
+          runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false) ->
+            CameraSelector.DEFAULT_FRONT_CAMERA
+          runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false) ->
+            CameraSelector.DEFAULT_BACK_CAMERA
+          else -> null
+        }
+        if (selector == null) {
+          cameraHardwareError = cameraUnavailableMsg
+          return@addListener
+        }
         runCatching {
           provider.unbindAll()
           provider.bindToLifecycle(
             lifecycleOwner,
-            CameraSelector.DEFAULT_FRONT_CAMERA,
+            selector,
             preview,
             imageCapture,
             analysis,
           )
+        }.onFailure {
+          cameraHardwareError = cameraUnavailableMsg
         }
       }, ContextCompat.getMainExecutor(context))
     }
@@ -430,10 +460,11 @@ fun LiveSelfieLivenessCamera(
           color = TelefamPureWhite,
           textAlign = TextAlign.Center,
         )
-        if (!errorMessage.isNullOrBlank()) {
+        val activeErr = cameraHardwareError ?: errorMessage
+        if (!activeErr.isNullOrBlank()) {
           Spacer(modifier = Modifier.height(10.dp))
           Text(
-            text = errorMessage,
+            text = activeErr,
             style = MaterialTheme.typography.bodySmall,
             color = Color(0xFFFCA5A5),
             textAlign = TextAlign.Center,
@@ -498,17 +529,36 @@ fun IdentityDocumentScannerCamera(
       }
     }
 
+    var cameraHardwareError by remember { mutableStateOf<String?>(null) }
+    val cameraUnavailableMsg = stringResource(R.string.mod_camera_unavailable)
+
     LaunchedEffect(lifecycleOwner, useFrontCamera, capturedBytes == null) {
       if (capturedBytes != null) return@LaunchedEffect
       val future = ProcessCameraProvider.getInstance(context)
       future.addListener({
-        val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+        val provider = runCatching { future.get() }.getOrNull()
+        if (provider == null) {
+          cameraHardwareError = cameraUnavailableMsg
+          return@addListener
+        }
         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-        val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val preferred = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val fallback = if (useFrontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+        val selector = when {
+          runCatching { provider.hasCamera(preferred) }.getOrDefault(false) -> preferred
+          runCatching { provider.hasCamera(fallback) }.getOrDefault(false) -> fallback
+          else -> null
+        }
+        if (selector == null) {
+          cameraHardwareError = cameraUnavailableMsg
+          return@addListener
+        }
         runCatching {
           provider.unbindAll()
           boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
           boundCamera?.cameraControl?.enableTorch(isFlashEnabled && !useFrontCamera)
+        }.onFailure {
+          cameraHardwareError = cameraUnavailableMsg
         }
       }, ContextCompat.getMainExecutor(context))
     }
@@ -626,10 +676,11 @@ fun IdentityDocumentScannerCamera(
         color = TelefamCrimson,
         textAlign = TextAlign.Center,
       )
-      if (!errorMessage.isNullOrBlank()) {
+      val activeErr = cameraHardwareError ?: errorMessage
+      if (!activeErr.isNullOrBlank()) {
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          text = errorMessage,
+          text = activeErr,
           style = MaterialTheme.typography.bodySmall,
           color = TelefamCrimson,
           textAlign = TextAlign.Center,

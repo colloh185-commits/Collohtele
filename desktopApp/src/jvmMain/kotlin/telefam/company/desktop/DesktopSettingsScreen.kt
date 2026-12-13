@@ -127,11 +127,20 @@ fun DesktopSettingsAndPrivacyScreen(
   onClose: () -> Unit,
   onToast: (String) -> Unit,
   onPrivacyChanged: () -> Unit = {},
+  initialDestination: DesktopSettingsDestination = DesktopSettingsDestination.HUB,
 ) {
   val scope = rememberCoroutineScope()
   val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF3F5F8)
 
-  val backStack = remember { mutableStateOf(listOf(DesktopSettingsDestination.HUB)) }
+  val backStack = remember(initialDestination) {
+    mutableStateOf(
+      if (initialDestination == DesktopSettingsDestination.HUB) {
+        listOf(DesktopSettingsDestination.HUB)
+      } else {
+        listOf(DesktopSettingsDestination.HUB, initialDestination)
+      },
+    )
+  }
   var searchQuery by remember { mutableStateOf("") }
   var showLogoutDialog by remember { mutableStateOf(false) }
   var logoutAllDevices by remember { mutableStateOf(false) }

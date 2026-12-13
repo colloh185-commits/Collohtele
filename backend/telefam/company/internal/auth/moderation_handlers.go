@@ -317,6 +317,12 @@ func (h *Handler) handleAppealLivenessStep(w http.ResponseWriter, r *http.Reques
 			case "right_eye_open_prob":
 				b, _ := io.ReadAll(io.LimitReader(part, 32))
 				telemetry.RightEyeOpenProb, _ = strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+			case "brightness":
+				b, _ := io.ReadAll(io.LimitReader(part, 32))
+				telemetry.Brightness, _ = strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+			case "client_capture_ms":
+				b, _ := io.ReadAll(io.LimitReader(part, 32))
+				telemetry.ClientCaptureMs, _ = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 			}
 			_ = part.Close()
 		}

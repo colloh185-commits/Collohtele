@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct TelefamIosApp: App {
     @StateObject private var sessionStore = TelefamIosSessionStore()
+    @StateObject private var moderationStore = TelefamIosModerationStore()
     @AppStorage("telefam_ios_theme_mode") private var themeModeRaw: String = TelefamThemeMode.system.rawValue
     @State private var isSplashing: Bool = true
     @State private var deepLinkBlockedToast: String? = nil
@@ -24,6 +25,13 @@ struct TelefamIosApp: App {
                         sessionStore: sessionStore,
                         themeMode: themeModeBinding
                     )
+                } else if moderationStore.snapshot?.requiresModerationGate == true {
+                    TelefamIosModerationHostView(
+                        sessionStore: sessionStore,
+                        moderationStore: moderationStore,
+                        themeMode: themeModeBinding
+                    )
+                    .id("mod_\(sessionStore.userId)")
                 } else if !sessionStore.profileCompleted {
                     TelefamIosProfileSetupView(
                         sessionStore: sessionStore,
@@ -62,9 +70,48 @@ struct TelefamIosApp: App {
                 if TelefamIosSecurityGuard.isReleaseEnforced() && TelefamIosSecurityGuard.isDebuggerAttached() {
                     sessionStore.signOut()
                 }
+                if sessionStore.isAuthenticated && !sessionStore.userId.isEmpty {
+                    moderationStore.attachAccount(
+                        userId: sessionStore.userId,
+                        initialSnapshot: sessionStore.latestModerationSnapshot,
+                        sessionStore: sessionStore
+                    )
+                }
                 try? await Task.sleep(nanoseconds: 550_000_000)
                 withAnimation(.easeOut(duration: 0.25)) {
                     isSplashing = false
+                }
+            }
+            .onChange(of: sessionStore.isAuthenticated) { authed in
+                if authed && !sessionStore.userId.isEmpty {
+                    moderationStore.attachAccount(
+                        userId: sessionStore.userId,
+                        initialSnapshot: sessionStore.latestModerationSnapshot,
+                        sessionStore: sessionStore
+                    )
+                } else {
+                    moderationStore.resetOnSignOut()
+                }
+            }
+            .onChange(of: sessionStore.userId) { uid in
+                if sessionStore.isAuthenticated && !uid.isEmpty {
+                    moderationStore.attachAccount(
+                        userId: uid,
+                        initialSnapshot: sessionStore.latestModerationSnapshot,
+                        sessionStore: sessionStore
+                    )
+                } else {
+                    moderationStore.resetOnSignOut()
+                }
+            }
+            .onChange(of: sessionStore.latestModerationSnapshot) { mod in
+                if let mod {
+                    moderationStore.applySnapshot(mod)
+                }
+            }
+            .onChange(of: sessionStore.networkRestoreTick) { _ in
+                if sessionStore.isAuthenticated {
+                    Task { await moderationStore.syncStatus(sessionStore: sessionStore) }
                 }
             }
             .onOpenURL { incomingURL in

@@ -265,6 +265,7 @@ struct TelefamIosAuthResponse: Codable {
     let suggestedFullName: String
     let suggestedUsername: String
     let profileCompleted: Bool
+    let moderation: TelefamIosModerationSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case success
@@ -276,6 +277,7 @@ struct TelefamIosAuthResponse: Codable {
         case suggestedFullName = "suggested_full_name"
         case suggestedUsername = "suggested_username"
         case profileCompleted = "profile_completed"
+        case moderation
     }
 }
 
@@ -306,6 +308,8 @@ final class TelefamIosSessionStore: ObservableObject {
     @Published var loginApprovedOverlay: TelefamIosLoginApprovedState? = nil
     @Published var isRespondingToLoginRequest: Bool = false
     @Published var loginRequestActionError: String? = nil
+    @Published var latestModerationSnapshot: TelefamIosModerationSnapshot? = nil
+    @Published var networkRestoreTick: Int = 0
 
     private var cooldownTimer: Timer? = nil
     private var approvalPollTask: Task<Void, Never>? = nil
@@ -351,11 +355,15 @@ final class TelefamIosSessionStore: ObservableObject {
         countryIso = TelefamIosKeychainVault.load(key: Keys.countryIso) ?? TelefamIosDeviceContextCollector.shared.loadLastSyncedCountry()
         profileCompleted = (TelefamIosKeychainVault.load(key: Keys.profileCompleted) == "1")
         isAuthenticated = !sessionToken.isEmpty && serverURL != nil
+        if isAuthenticated && !userId.isEmpty {
+            latestModerationSnapshot = TelefamIosModerationVault.loadSnapshot(for: userId)
+        }
 
         TelefamIosDeviceContextCollector.shared.onNetworkRestored = { [weak self] in
             Task { @MainActor in
                 await self?.flushPendingOfflineLogouts()
                 await self?.flushPendingDeviceContext()
+                self?.networkRestoreTick += 1
             }
         }
 
@@ -820,6 +828,8 @@ final class TelefamIosSessionStore: ObservableObject {
             TelefamIosKeychainVault.delete(key: key)
         }
         TelefamIosChatVault.purgeAll()
+        TelefamIosModerationVault.purgeAll()
+        latestModerationSnapshot = nil
         if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             try? FileManager.default.removeItem(at: cachesDir.appendingPathComponent("TelefamVoices", isDirectory: true))
         }
@@ -1251,9 +1261,10 @@ final class TelefamIosSessionStore: ObservableObject {
             let suggestedFullName: String?
             let suggestedUsername: String?
             let profileCompleted: Bool?
+            let moderation: TelefamIosModerationSnapshot?
 
             enum CodingKeys: String, CodingKey {
-                case success, status, email
+                case success, status, email, moderation
                 case remainingSeconds = "remaining_seconds"
                 case targetDeviceName = "target_device_name"
                 case targetLocation = "target_location"
@@ -1300,7 +1311,8 @@ final class TelefamIosSessionStore: ObservableObject {
                 email: parsed.email ?? cur.email,
                 suggestedFullName: parsed.suggestedFullName ?? "",
                 suggestedUsername: parsed.suggestedUsername ?? "",
-                profileCompleted: parsed.profileCompleted ?? true
+                profileCompleted: parsed.profileCompleted ?? true,
+                moderation: parsed.moderation
             )
             applyAuthSession(auth)
         case "denied":
@@ -1396,7 +1408,13 @@ final class TelefamIosSessionStore: ObservableObject {
             bio = ""
             countryIso = ""
             TelefamIosChatVault.purgeAll()
+            TelefamIosModerationVault.purgeAll()
+            latestModerationSnapshot = nil
             URLCache.shared.removeAllCachedResponses()
+        }
+        if let mod = auth.moderation {
+            TelefamIosModerationVault.saveSnapshot(mod)
+            latestModerationSnapshot = mod
         }
 
         sessionToken = auth.sessionToken
