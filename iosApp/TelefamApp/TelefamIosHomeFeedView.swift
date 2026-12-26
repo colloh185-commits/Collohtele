@@ -265,40 +265,54 @@ struct TelefamIosHomeFeedView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else if store.homeNetworkUnreachable && visibleItems.isEmpty {
-                Spacer()
-                TelefamIosNetworkErrorView(message: "Unable to reach server. Check your connection.") {
-                    Task { await store.refreshHome() }
-                }
-                .padding(.bottom, bottomChromePadding)
-                Spacer()
-            } else if visibleItems.isEmpty {
-                Spacer()
-                VStack(spacing: 12) {
-                    Circle()
-                        .fill(TelefamPalette.blush(colorScheme))
-                        .frame(width: 60, height: 60)
-                        .overlay(
-                            Image(systemName: "house")
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundColor(TelefamPalette.crimson)
-                        )
-                    Text("No posts yet")
-                        .font(.system(size: 16.5, weight: .bold))
-                        .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                    Button {
-                        Task { await store.refreshHome() }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 20)
-                            .frame(height: 44)
-                            .background(TelefamPalette.crimson)
-                            .clipShape(Capsule())
+                GeometryReader { geo in
+                    ScrollView {
+                        VStack {
+                            TelefamIosNetworkErrorView(message: "Unable to reach server. Check your connection.") {
+                                Task { await store.refreshHome() }
+                            }
+                            .padding(.bottom, bottomChromePadding)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    }
+                    .refreshable {
+                        await store.refreshHome()
                     }
                 }
-                .padding(.bottom, bottomChromePadding)
-                Spacer()
+            } else if visibleItems.isEmpty {
+                GeometryReader { geo in
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            Circle()
+                                .fill(TelefamPalette.blush(colorScheme))
+                                .frame(width: 60, height: 60)
+                                .overlay(
+                                    Image(systemName: "house")
+                                        .font(.system(size: 24, weight: .semibold))
+                                        .foregroundColor(TelefamPalette.crimson)
+                                )
+                            Text("No posts yet")
+                                .font(.system(size: 16.5, weight: .bold))
+                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                            Button {
+                                Task { await store.refreshHome() }
+                            } label: {
+                                Label("Refresh", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 20)
+                                    .frame(height: 44)
+                                    .background(TelefamPalette.crimson)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.bottom, bottomChromePadding)
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    }
+                    .refreshable {
+                        await store.refreshHome()
+                    }
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -328,6 +342,7 @@ struct TelefamIosHomeFeedView: View {
                                 onBookmarkClick: { store.toggleFavourite(postId: item.postId) }
                             )
                             .onAppear {
+                                store.recordView(postId: item.postId)
                                 store.preloadHomeImages(after: idx + 1, in: visibleItems)
                                 if idx >= visibleItems.count - 4 && store.hasMoreHomeActive && !store.isLoadingMoreHome {
                                     Task { await store.loadMoreHome() }
@@ -493,7 +508,7 @@ private struct HomePostCardView: View {
     }
 
     private var isLongBody: Bool {
-        isExpanded || displayBody.count > 180 || displayBody.filter { $0 == "\n" }.count >= 4
+        isExpanded || displayBody.count > 140 || displayBody.filter { $0 == "\n" }.count >= 4
     }
 
     var body: some View {

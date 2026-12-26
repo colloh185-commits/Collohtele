@@ -168,8 +168,37 @@ func TestFeedCommentsEndToEndSortingNestedPrivacyStickerStarsTranslate(t *testin
 	if len(listResp.Items) != 2 || listResp.Items[0].CommentID != cAResp.Comment.CommentID || !listResp.Items[0].IsPinned {
 		t.Fatalf("expected pinned comment first, got %+v", listResp.Items)
 	}
-	if listResp.Items[0].RepliesCount != 2 || len(listResp.Items[0].PreviewReplies) != 2 {
-		t.Fatalf("expected 2 nested replies under A, got %+v", listResp.Items[0])
+	if listResp.Items[0].RepliesCount != 2 || len(listResp.Items[0].PreviewReplies) != 1 || !listResp.Items[0].HasMoreReplies {
+		t.Fatalf("expected 1 preview reply under A with has_more_replies=true, got %+v", listResp.Items[0])
+	}
+
+	// Pinning B must automatically unpin A so only 1 comment is pinned per post
+	pinB := httptest.NewRecorder()
+	mux.ServeHTTP(pinB, reqFor(ownerSess, "dev_owner", "POST", "/v1/feeds/comments/"+cBResp.Comment.CommentID+"/pin", map[string]any{}))
+	if pinB.Code != http.StatusOK {
+		t.Fatalf("expected pin B 200, got %d", pinB.Code)
+	}
+	afterPinBRec := httptest.NewRecorder()
+	mux.ServeHTTP(afterPinBRec, reqFor(otherSess, "dev_other", "GET", "/v1/feeds/"+postID+"/comments?page=1&page_size=20", nil))
+	var afterPinBResp feeds.CommentsPageResponse
+	_ = json.Unmarshal(afterPinBRec.Body.Bytes(), &afterPinBResp)
+	pinnedCount := 0
+	for _, it := range afterPinBResp.Items {
+		if it.IsPinned {
+			pinnedCount++
+			if it.CommentID != cBResp.Comment.CommentID {
+				t.Fatalf("expected only comment B pinned, got %s", it.CommentID)
+			}
+		}
+	}
+	if pinnedCount != 1 {
+		t.Fatalf("expected exactly 1 pinned comment, got %d", pinnedCount)
+	}
+	// Re-pin A so subsequent assertions stay aligned
+	rePinA := httptest.NewRecorder()
+	mux.ServeHTTP(rePinA, reqFor(ownerSess, "dev_owner", "POST", "/v1/feeds/comments/"+cAResp.Comment.CommentID+"/pin", map[string]any{}))
+	if rePinA.Code != http.StatusOK {
+		t.Fatalf("expected re-pin A 200, got %d", rePinA.Code)
 	}
 
 	// Non-owner edit forbidden

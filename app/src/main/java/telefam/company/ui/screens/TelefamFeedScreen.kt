@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -125,6 +126,7 @@ import telefam.company.ui.components.postCardTextStyle
 import telefam.company.ui.theme.TelefamCrimson
 import telefam.company.ui.theme.TelefamPureWhite
 import telefam.company.ui.viewmodel.FeedUiItem
+import telefam.company.ui.viewmodel.PostTranslationState
 
 /**
  * Reusable full-screen VerticalPager feed used identically in Home -> Feeds
@@ -168,6 +170,9 @@ fun ReusableVideoFeedScreen(
   onTapHashtag: (tag: String, mode: PostMode) -> Unit,
   onTapAudio: (song: PostSongTrack, mode: PostMode) -> Unit,
   onRecordWatchProgress: (postId: String, watchMs: Long, durationMs: Long) -> Unit,
+  onRecordPostView: (postId: String) -> Unit = {},
+  translationsByPostId: Map<String, PostTranslationState> = emptyMap(),
+  onTranslatePost: (postId: String) -> Unit = {},
   onOpenAuthorProfile: (userId: String) -> Unit = {},
   autoplayVideos: Boolean = true,
   captionsEnabled: Boolean = false,
@@ -368,6 +373,16 @@ fun ReusableVideoFeedScreen(
       )
       val currentItem = items.getOrNull(pagerState.currentPage)
       val latestRecordWatch by rememberUpdatedState(onRecordWatchProgress)
+      val latestRecordPostView by rememberUpdatedState(onRecordPostView)
+
+      LaunchedEffect(pagerState.currentPage, items, isHostActive) {
+        if (!isHostActive) return@LaunchedEffect
+        val active = items.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        delay(650L)
+        latestRecordPostView(active.postId)
+        delay(3_350L)
+        latestRecordWatch(active.postId, 4_000L, active.durationMs.coerceAtLeast(5_000L))
+      }
 
       // Switch media item smoothly + preload next 5 upcoming videos + sync attached song + record watch telemetry
       LaunchedEffect(pagerState.currentPage, items, networkTier, streamAccessToken) {
@@ -440,18 +455,6 @@ fun ReusableVideoFeedScreen(
 
         if (hasMore && pageIdx >= items.size - 3) {
           onLoadMore()
-        }
-
-        if (isHostActive) {
-          val startMs = System.currentTimeMillis()
-          while (true) {
-            delay(2_000L)
-            val elapsed = System.currentTimeMillis() - startMs
-            if (elapsed >= 4_000L) {
-              latestRecordWatch(active.postId, elapsed, active.durationMs.coerceAtLeast(5_000L))
-              break
-            }
-          }
         }
       }
 
@@ -636,6 +639,16 @@ fun ReusableVideoFeedScreen(
               }
 
               PostMode.TEXT -> {
+                val txState = translationsByPostId[item.postId]
+                val isTxActive = txState != null && txState.translatedText.isNotBlank() && !txState.showingOriginal
+                val displayText = if (isTxActive) txState!!.translatedText else item.textContent.ifBlank { item.caption }
+                var isCardExpanded by remember(item.postId) { mutableStateOf(false) }
+                var hasOverflow by remember(item.postId, displayText) { mutableStateOf(false) }
+                val showCardToggle = isCardExpanded ||
+                  hasOverflow ||
+                  displayText.length > 140 ||
+                  displayText.count { it == '\n' } >= 4
+
                 if (TelefamPostRules.isPlainTheme(item.themeId)) {
                   Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -651,17 +664,38 @@ fun ReusableVideoFeedScreen(
                       modifier = Modifier
                         .fillMaxWidth()
                         .padding(24.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .let { m -> if (isCardExpanded) m.verticalScroll(rememberScrollState()) else m },
                       verticalArrangement = Arrangement.Center,
                     ) {
                       Text(
-                        text = item.textContent,
+                        text = displayText,
                         style = MaterialTheme.typography.bodyLarge.copy(
                           fontSize = 16.sp,
                           lineHeight = 24.sp,
                           color = MaterialTheme.colorScheme.onSurface,
                         ),
+                        maxLines = if (isCardExpanded) Int.MAX_VALUE else 7,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { res -> if (res.hasVisualOverflow) hasOverflow = true },
                       )
+                      if (showCardToggle) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                          text = if (isCardExpanded) {
+                            stringResource(R.string.feed_read_less)
+                          } else {
+                            stringResource(R.string.feed_read_more)
+                          },
+                          color = TelefamCrimson,
+                          fontSize = 13.sp,
+                          fontWeight = FontWeight.Bold,
+                          modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { isCardExpanded = !isCardExpanded }
+                            .padding(vertical = 2.dp, horizontal = 4.dp)
+                            .testTag("feed_text_read_toggle_${item.postId}"),
+                        )
+                      }
                     }
                   }
                 } else {
@@ -673,19 +707,48 @@ fun ReusableVideoFeedScreen(
                       .padding(horizontal = 20.dp)
                       .widthIn(max = 520.dp)
                       .fillMaxWidth()
-                      .height(340.dp)
+                      .heightIn(min = 260.dp, max = if (isCardExpanded) 420.dp else 340.dp)
                       .clip(RoundedCornerShape(24.dp)),
                   ) {
-                    Box(
+                    Column(
                       modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                      contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .heightIn(min = 260.dp, max = if (isCardExpanded) 420.dp else 340.dp)
+                        .padding(24.dp)
+                        .let { m -> if (isCardExpanded) m.verticalScroll(rememberScrollState()) else m },
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.Center,
                     ) {
                       Text(
-                        text = item.textContent,
+                        text = displayText,
                         style = postCardTextStyle(item.fontOption, ink).copy(textAlign = TextAlign.Center),
+                        maxLines = if (isCardExpanded) Int.MAX_VALUE else 5,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { res -> if (res.hasVisualOverflow) hasOverflow = true },
                       )
+                      if (showCardToggle) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                          shape = RoundedCornerShape(12.dp),
+                          color = Color.Black.copy(alpha = 0.28f),
+                          modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { isCardExpanded = !isCardExpanded }
+                            .testTag("feed_text_read_toggle_${item.postId}"),
+                        ) {
+                          Text(
+                            text = if (isCardExpanded) {
+                              stringResource(R.string.feed_read_less)
+                            } else {
+                              stringResource(R.string.feed_read_more)
+                            },
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                          )
+                        }
+                      }
                     }
                   }
                 }
@@ -796,6 +859,8 @@ fun ReusableVideoFeedScreen(
             item = item,
             isPlayingAudio = isActivePage && !userPausedCurrent,
             reducedMotion = reducedMotion,
+            translationState = translationsByPostId[item.postId],
+            onTranslatePost = { onTranslatePost(item.postId) },
             onClickAuthor = { onOpenAuthorProfile(item.authorUserId) },
             onTapHashtag = { tag -> onTapHashtag(tag, item.mode) },
             onTapAudio = { song -> onTapAudio(song, item.mode) },
@@ -996,6 +1061,8 @@ private fun FeedBottomLeftMetadata(
   item: FeedUiItem,
   isPlayingAudio: Boolean,
   reducedMotion: Boolean = false,
+  translationState: PostTranslationState? = null,
+  onTranslatePost: () -> Unit = {},
   onClickAuthor: () -> Unit,
   onTapHashtag: (String) -> Unit,
   onTapAudio: (PostSongTrack) -> Unit,
@@ -1073,12 +1140,26 @@ private fun FeedBottomLeftMetadata(
         .testTag("feed_author_username"),
     )
 
-    val captionText = item.caption.ifBlank {
+    val sourceTranslatableText = if (item.mode == PostMode.TEXT) {
+      item.textContent.ifBlank { item.caption }
+    } else {
+      item.caption.ifBlank { item.textContent }
+    }.trim()
+    val isTranslatedActive = translationState != null &&
+      translationState.translatedText.isNotBlank() &&
+      !translationState.showingOriginal
+
+    val rawCaptionText = item.caption.ifBlank {
       if (item.mode != PostMode.TEXT) item.textContent else ""
+    }
+    val captionText = if (item.mode != PostMode.TEXT && isTranslatedActive) {
+      translationState!!.translatedText
+    } else {
+      rawCaptionText
     }
     if (captionText.isNotBlank()) {
       var isCaptionExpanded by remember(item.postId) { mutableStateOf(false) }
-      var hasOverflow by remember(item.postId) { mutableStateOf(false) }
+      var hasOverflow by remember(item.postId, captionText) { mutableStateOf(false) }
       val showToggle = hasOverflow || isCaptionExpanded || captionText.length > 85 || captionText.contains('\n')
 
       Column(modifier = Modifier.fillMaxWidth()) {
@@ -1126,6 +1207,37 @@ private fun FeedBottomLeftMetadata(
               .clickable { isCaptionExpanded = !isCaptionExpanded }
               .padding(top = 3.dp, bottom = 2.dp, end = 8.dp)
               .testTag("feed_caption_toggle"),
+          )
+        }
+      }
+    }
+
+    if (sourceTranslatableText.isNotBlank()) {
+      val translateLabel = when {
+        translationState?.isTranslating == true -> stringResource(R.string.feed_translating)
+        isTranslatedActive -> stringResource(R.string.feed_see_original)
+        else -> stringResource(R.string.feed_translate)
+      }
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = translateLabel,
+          color = Color.White.copy(alpha = 0.84f),
+          fontSize = 12.sp,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = translationState?.isTranslating != true, onClick = onTranslatePost)
+            .padding(vertical = 2.dp, horizontal = 2.dp)
+            .testTag("feed_translate_${item.postId}"),
+        )
+        if (translationState?.isTranslating == true) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(11.dp),
+            strokeWidth = 1.6.dp,
+            color = Color.White,
           )
         }
       }

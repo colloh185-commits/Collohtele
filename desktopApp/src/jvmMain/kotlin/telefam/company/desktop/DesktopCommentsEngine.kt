@@ -795,13 +795,15 @@ class DesktopCommentsController(
     _state.update { it.copy(translatingCommentIds = it.translatingCommentIds + comment.commentId) }
 
     scope.launch {
-      val body = "{\"target_language\":\"${DesktopJson.escape(targetLang)}\"}"
+      val body = "{\"target_lang\":\"${DesktopJson.escape(targetLang)}\"}"
       val res = apiClient.executeChatRaw("POST", "/v1/feeds/comments/${comment.commentId}/translate", body)
       if (res != null && res.first in 200..299) {
         val m = runCatching { DesktopJson.parseObject(res.second) }.getOrNull() ?: emptyMap()
         if (DesktopJson.bool(m, "success")) {
           val translated = DesktopJson.str(m, "translated_text")
-          val lang = DesktopJson.str(m, "target_language").ifBlank { targetLang }
+          val lang = DesktopJson.str(m, "target_lang")
+            .ifBlank { DesktopJson.str(m, "target_language") }
+            .ifBlank { targetLang }
           _state.update { s ->
             val next = s.comments.map {
               if (it.commentId == comment.commentId) it.copy(translatedText = translated, translatedLang = lang) else it
@@ -924,7 +926,7 @@ class DesktopCommentsController(
           val r = apiClient.executeChatRaw(
             "POST",
             "/v1/feeds/comments/${op.commentId}/pin",
-            "{\"value\":${op.boolFlag}}",
+            "{\"pinned\":${op.boolFlag}}",
           )
           r != null && r.first in 200..299
         }
@@ -932,7 +934,7 @@ class DesktopCommentsController(
           val r = apiClient.executeChatRaw(
             "POST",
             "/v1/feeds/comments/${op.commentId}/like",
-            "{\"value\":${op.boolFlag}}",
+            "{\"like\":${op.boolFlag}}",
           )
           r != null && r.first in 200..299
         }

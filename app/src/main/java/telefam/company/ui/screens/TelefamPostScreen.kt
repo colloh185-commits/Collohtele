@@ -1,12 +1,18 @@
 package telefam.company.ui.screens
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,14 +20,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,99 +43,127 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tag
-import androidx.compose.material.icons.filled.Title
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonAddAlt1
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.BitmapFactory
 import coil.compose.AsyncImage
 import com.telefam.company.app.R
+import java.io.File
+import kotlinx.coroutines.delay
+import telefam.company.core.DuplicateContentClaim
 import telefam.company.core.PostBackgroundTheme
 import telefam.company.core.PostFontOption
 import telefam.company.core.PostMode
+import telefam.company.core.PostPrivacy
+import telefam.company.core.PostSongTrack
+import telefam.company.core.PostUploadStage
 import telefam.company.core.PostUploadStatus
 import telefam.company.core.TelefamPostRules
+import telefam.company.core.WhoCanComment
 import telefam.company.media.PreparedPostVideo
-import telefam.company.media.ProcessedPostPhoto
-import telefam.company.ui.components.DashedMediaUploadCard
-import telefam.company.ui.components.PostMetadataRowsCard
 import telefam.company.ui.components.PostThemeCanvasBox
 import telefam.company.ui.components.postCardTextStyle
 import telefam.company.ui.components.postFontFamily
 import telefam.company.ui.theme.LocalTelefamDarkTheme
-import telefam.company.ui.theme.TelefamBlushWave
 import telefam.company.ui.theme.TelefamCrimson
-import telefam.company.ui.theme.TelefamDarkBlush
-import telefam.company.ui.theme.TelefamPureWhite
 import telefam.company.ui.viewmodel.ContactUiItem
 import telefam.company.ui.viewmodel.PostComposerUiState
-import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TelefamPostScreen(
   state: PostComposerUiState,
+  authorName: String = "",
+  authorAvatarUrl: String? = null,
+  authorIsVerified: Boolean = false,
   onClose: () -> Unit,
   onSelectMode: (PostMode) -> Unit,
   onTextChanged: (String) -> Unit,
   onCaptionChanged: (String) -> Unit,
   onSelectTheme: (String) -> Unit,
   onSelectFont: (PostFontOption) -> Unit,
+  onSelectPrivacy: (PostPrivacy) -> Unit = {},
+  onAllowCommentsChanged: (Boolean) -> Unit = {},
+  onWhoCanCommentSelected: (WhoCanComment) -> Unit = {},
+  onAllowDownloadsChanged: (Boolean) -> Unit = {},
+  onAiGeneratedChanged: (Boolean) -> Unit = {},
   onPhotosPicked: (List<Uri>) -> Unit,
   onRemovePhoto: (String) -> Unit,
   onVideoPicked: (Uri?) -> Unit,
   onClearVideo: () -> Unit,
   onTrimChanged: (Long, Long) -> Unit,
   onSelectThumbnailFrame: (Int) -> Unit,
+  onCustomThumbnailPicked: (Uri?) -> Unit = {},
   onToggleMuteOriginalAudio: () -> Unit,
   onOpenSongSheet: () -> Unit,
   onDismissSongSheet: () -> Unit,
   onSongQueryChanged: (String) -> Unit,
-  onSelectSong: (telefam.company.core.PostSongTrack) -> Unit,
-  onToggleSongPreview: (telefam.company.core.PostSongTrack) -> Unit,
+  onSelectSong: (PostSongTrack) -> Unit,
+  onToggleSongPreview: (PostSongTrack) -> Unit,
   onClearSong: () -> Unit,
   onOpenTagPeopleSheet: () -> Unit,
   onDismissTagPeopleSheet: () -> Unit,
@@ -145,15 +175,58 @@ fun TelefamPostScreen(
   onHashtagQueryChanged: (String) -> Unit,
   onToggleHashtag: (String) -> Unit,
   onShare: () -> Unit,
+  onDuplicateRemove: (DuplicateContentClaim) -> Unit = {},
+  onDuplicateAppeal: (DuplicateContentClaim) -> Unit = {},
+  onDuplicatePostAnyway: (DuplicateContentClaim) -> Unit = {},
+  onBlockedAppeal: () -> Unit = {},
 ) {
+  // Switch cleanly to Reference Image 2 Upload Progress Screen once publishing begins.
+  if (state.uploadStage != PostUploadStage.IDLE) {
+    val readyLabel = when {
+      state.video != null -> stringResource(R.string.post_ready_video)
+      state.photos.size == 1 -> stringResource(R.string.post_ready_photo)
+      state.photos.size > 1 -> stringResource(R.string.post_ready_photos, state.photos.size)
+      else -> stringResource(R.string.post_ready_text)
+    }
+    TelefamPostProgressScreen(
+      stage = state.uploadStage,
+      uploadProgressPct = state.uploadProgressPct,
+      mediaReadyLabel = readyLabel,
+      statusDetail = state.uploadStatusDetail,
+      duplicateClaim = state.duplicateClaim,
+      onBackToFeed = onClose,
+      onDuplicateRemove = onDuplicateRemove,
+      onDuplicateAppeal = onDuplicateAppeal,
+      onDuplicatePostAnyway = onDuplicatePostAnyway,
+      onBlockedAppeal = onBlockedAppeal,
+    )
+    return
+  }
+
+  var showPrivacyMenu by remember { mutableStateOf(false) }
+  var showFullBackgrounds by remember { mutableStateOf(false) }
+  var showFullFonts by remember { mutableStateOf(false) }
+  var showSettingsSheet by remember { mutableStateOf(false) }
+  var showEmojiBar by remember { mutableStateOf(false) }
+  var isComposerFocused by remember { mutableStateOf(false) }
+
   BackHandler(enabled = true) {
     when {
+      showSettingsSheet -> showSettingsSheet = false
       state.showTagPeopleSheet -> onDismissTagPeopleSheet()
       state.showSongSheet -> onDismissSongSheet()
       state.showHashtagsSheet -> onDismissHashtagsSheet()
       else -> onClose()
     }
   }
+
+  val isDark = LocalTelefamDarkTheme.current
+  val bg = if (isDark) Color(0xFF0A0A0C) else MaterialTheme.colorScheme.background
+  val cardBg = if (isDark) Color(0xFF141417) else MaterialTheme.colorScheme.surface
+  val cardBorder = if (isDark) Color(0xFF232329) else MaterialTheme.colorScheme.outlineVariant
+  val primaryText = if (isDark) Color.White else MaterialTheme.colorScheme.onBackground
+  val secondaryText = if (isDark) Color(0xFF9A9AA6) else MaterialTheme.colorScheme.onSurfaceVariant
+  val accentRed = TelefamCrimson
 
   // Zero-permission Photo Picker launchers (Play Policy compliant)
   val photosPicker = rememberLauncherForActivityResult(
@@ -164,1418 +237,1086 @@ fun TelefamPostScreen(
     contract = ActivityResultContracts.PickVisualMedia(),
     onResult = onVideoPicked,
   )
+  val customThumbPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+    onResult = onCustomThumbnailPicked,
+  )
 
-  val launchPhotoPicker = {
-    photosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+  // Auto-typing & deleting placeholder animation that pauses once user types or focuses
+  val placeholders = listOf(
+    stringResource(R.string.create_post_ph_1),
+    stringResource(R.string.create_post_ph_2),
+    stringResource(R.string.create_post_ph_3),
+    stringResource(R.string.create_post_ph_4),
+  )
+  var animatedPlaceholder by remember { mutableStateOf(placeholders.first()) }
+  LaunchedEffect(isComposerFocused, state.textContent.isEmpty(), state.hasMedia) {
+    if (isComposerFocused || state.textContent.isNotEmpty()) return@LaunchedEffect
+    var phraseIndex = 0
+    while (true) {
+      val phrase = placeholders[phraseIndex % placeholders.size]
+      for (len in 1..phrase.length) {
+        animatedPlaceholder = phrase.substring(0, len)
+        delay(55L)
+      }
+      delay(1400L)
+      for (len in phrase.length downTo 1) {
+        animatedPlaceholder = phrase.substring(0, len)
+        delay(28L)
+      }
+      delay(220L)
+      phraseIndex++
+    }
   }
-  val launchVideoPicker = {
-    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+
+  val hasMedia = state.hasMedia
+  val isPlainBg = hasMedia || TelefamPostRules.isPlainTheme(state.selectedThemeId)
+  val activeTheme = TelefamPostRules.findTheme(state.selectedThemeId)
+  val charLimit = if (isPlainBg) TelefamPostRules.MAX_CAPTION_CHARS else TelefamPostRules.MAX_TEXT_POST_CHARS
+
+  // Inline @mention detection for live friends picker
+  val mentionMatch = remember(state.textContent) {
+    Regex("(?:^|\\s)@([A-Za-z0-9_]{0,24})$").find(state.textContent)?.groupValues?.getOrNull(1)
+  }
+
+  val hashtagHighlightTransformation = remember(accentRed) {
+    VisualTransformation { text ->
+      val str = text.text
+      val builder = AnnotatedString.Builder(str)
+      Regex("([#@][A-Za-z0-9_]+)").findAll(str).forEach { m ->
+        builder.addStyle(
+          SpanStyle(color = accentRed, fontWeight = FontWeight.SemiBold),
+          m.range.first,
+          m.range.last + 1,
+        )
+      }
+      TransformedText(builder.toAnnotatedString(), OffsetMapping.Identity)
+    }
+  }
+
+  val primarySwatches = remember {
+    listOf("crimson_glow", "scene_aurora", "scene_sunset", "dark_diagonal", "silver_light")
+      .map { TelefamPostRules.findTheme(it) }
+  }
+  val primaryFonts = remember {
+    listOf(
+      PostFontOption.BOLD,
+      PostFontOption.CLASSIC,
+      PostFontOption.SERIF,
+      PostFontOption.DISPLAY,
+      PostFontOption.ROUNDED,
+    )
   }
 
   Surface(
-    modifier = Modifier.fillMaxSize(),
-    color = MaterialTheme.colorScheme.background,
+    modifier = Modifier.fillMaxSize().testTag("create_post_screen"),
+    color = bg,
   ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-      // Top Crimson Header + Mode Switcher matching Reference Images 1 & 3
-      Column(
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .statusBarsPadding()
+        .navigationBarsPadding(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      // Top header matching Reference Image 1
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .background(TelefamCrimson)
-          .statusBarsPadding()
-          .padding(horizontal = 14.dp, vertical = 10.dp),
+          .widthIn(max = 600.dp)
+          .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.testTag("post_close_button"),
         ) {
-          IconButton(
-            onClick = onClose,
-            modifier = Modifier.testTag("post_close_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Close,
-              contentDescription = stringResource(R.string.cd_close_post),
-              tint = TelefamPureWhite,
-            )
-          }
-
-          Text(
-            text = if (state.editingPostId != null) {
-              stringResource(R.string.post_edit_title)
-            } else {
-              stringResource(R.string.post_new_title)
-            },
-            style = MaterialTheme.typography.titleMedium.copy(
-              fontSize = 18.sp,
-              fontWeight = FontWeight.Bold,
-            ),
-            color = TelefamPureWhite,
+          Icon(
+            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            contentDescription = stringResource(R.string.cd_close_post),
+            tint = primaryText,
           )
-
-          Spacer(modifier = Modifier.weight(1f))
-
-          val shareLabel = when (state.uploadStatus) {
-            PostUploadStatus.PREPARING -> "..."
-            PostUploadStatus.UPLOADING -> "${state.uploadProgressPct}%"
-            PostUploadStatus.UPLOADED -> stringResource(R.string.post_uploaded)
-            else -> if (state.editingPostId != null) {
-              stringResource(R.string.post_save_changes)
-            } else {
-              stringResource(R.string.post_share)
-            }
-          }
-
-          Surface(
-            onClick = { if (state.canShare) onShare() },
-            enabled = state.canShare,
-            shape = RoundedCornerShape(20.dp),
-            color = if (state.canShare) TelefamPureWhite else TelefamPureWhite.copy(alpha = 0.72f),
-            modifier = Modifier.testTag("post_share_button"),
-          ) {
-            Text(
-              text = shareLabel,
-              style = MaterialTheme.typography.labelLarge.copy(
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-              ),
-              color = TelefamCrimson.copy(alpha = if (state.canShare) 1f else 0.55f),
-              modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-            )
-          }
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          PostMode.entries.forEach { mode ->
-            val selected = state.mode == mode
-            val icon = when (mode) {
-              PostMode.TEXT -> Icons.Filled.Title
-              PostMode.PHOTOS -> Icons.Outlined.PhotoLibrary
-              PostMode.VIDEO -> Icons.Outlined.VideoLibrary
-            }
-            val label = when (mode) {
-              PostMode.TEXT -> stringResource(R.string.post_mode_text)
-              PostMode.PHOTOS -> stringResource(R.string.post_mode_photos)
-              PostMode.VIDEO -> stringResource(R.string.post_mode_video)
-            }
-            Surface(
-              onClick = { if (state.editingPostId == null) onSelectMode(mode) },
-              shape = RoundedCornerShape(20.dp),
-              color = if (selected) TelefamPureWhite else Color.Transparent,
-              modifier = Modifier.testTag("post_mode_${mode.apiValue}"),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector = icon,
-                  contentDescription = null,
-                  tint = if (selected) TelefamCrimson else TelefamPureWhite,
-                  modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  text = label,
-                  style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                  ),
-                  color = if (selected) TelefamCrimson else TelefamPureWhite,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      if (state.uploadStatus == PostUploadStatus.UPLOADING || state.uploadStatus == PostUploadStatus.PREPARING) {
-        LinearProgressIndicator(
-          progress = {
-            if (state.uploadStatus == PostUploadStatus.PREPARING) 0.2f
-            else (state.uploadProgressPct / 100f).coerceIn(0.02f, 1f)
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+          text = if (state.editingPostId != null) {
+            stringResource(R.string.post_edit_title)
+          } else {
+            stringResource(R.string.create_post_title)
           },
-          color = TelefamCrimson,
-          trackColor = MaterialTheme.colorScheme.surfaceVariant,
-          modifier = Modifier.fillMaxWidth().height(3.dp),
+          fontSize = 20.sp,
+          fontWeight = FontWeight.Bold,
+          color = primaryText,
         )
       }
 
-      // Main adaptive body: Single-column scrollable on phones, balanced 2-pane on Tablets/Foldables/Desktops
-      BoxWithConstraints(
+      Column(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
-          .navigationBarsPadding(),
+          .widthIn(max = 600.dp)
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        val isWide = maxWidth >= 680.dp
-        val activeTheme = TelefamPostRules.findTheme(state.selectedThemeId)
-        val taggedSummary = when (state.taggedPeople.size) {
-          0 -> ""
-          1 -> "@${state.taggedPeople.first().username}"
-          else -> "@${state.taggedPeople.first().username} +${state.taggedPeople.size - 1}"
-        }
-        val activePreviewTrack = state.selectedSong?.let { s ->
-          s.trackId == state.playingPreviewTrackId
-        } ?: false
-
-        if (isWide) {
-          Row(
-            modifier = Modifier
-              .fillMaxSize()
-              .widthIn(max = 1040.dp)
-              .align(Alignment.TopCenter)
-              .padding(20.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-          ) {
-            Column(
-              modifier = Modifier
-                .weight(1.05f)
-                .verticalScroll(rememberScrollState()),
-            ) {
-              when (state.mode) {
-                PostMode.TEXT -> TextComposerCard(
-                  text = state.textContent,
-                  theme = activeTheme,
-                  fontOption = state.selectedFont,
-                  onTextChanged = onTextChanged,
-                )
-                PostMode.PHOTOS -> PhotosComposerCanvas(
-                  photos = state.photos,
-                  onLaunchPicker = launchPhotoPicker,
-                  onRemovePhoto = onRemovePhoto,
-                )
-                PostMode.VIDEO -> VideoComposerCanvas(
-                  video = state.video,
-                  isEditing = state.editingPostId != null,
-                  trimStartMs = state.videoTrimStartMs,
-                  trimEndMs = state.videoTrimEndMs,
-                  muteOriginalAudio = state.muteOriginalAudio,
-                  onLaunchPicker = launchVideoPicker,
-                  onClearVideo = onClearVideo,
-                  onTrimChanged = onTrimChanged,
-                  onSelectThumbnailFrame = onSelectThumbnailFrame,
-                  onToggleMuteOriginalAudio = onToggleMuteOriginalAudio,
-                )
-              }
-            }
-
-            Column(
-              modifier = Modifier
-                .weight(0.95f)
-                .verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-              if (!state.errorMessage.isNullOrBlank()) {
-                ErrorBannerChip(state.errorMessage)
-              }
-              if (state.mode == PostMode.TEXT) {
-                ThemeSwatchesRow(
-                  selectedThemeId = state.selectedThemeId,
-                  onSelectTheme = onSelectTheme,
-                )
-                FontPillsFlow(
-                  selectedFont = state.selectedFont,
-                  onSelectFont = onSelectFont,
-                )
-              } else {
-                CaptionInputCard(
-                  caption = state.caption,
-                  onCaptionChanged = onCaptionChanged,
-                )
-              }
-              PostMetadataRowsCard(
-                selectedSong = state.selectedSong,
-                isPlayingSongPreview = activePreviewTrack,
-                taggedCount = state.taggedPeople.size,
-                taggedPreviewNames = taggedSummary,
-                selectedHashtags = state.selectedHashtags,
-                onSongClick = onOpenSongSheet,
-                onToggleSongPreview = { state.selectedSong?.let(onToggleSongPreview) },
-                onClearSong = onClearSong,
-                onTagPeopleClick = onOpenTagPeopleSheet,
-                onHashtagsClick = onOpenHashtagsSheet,
-              )
-            }
-          }
-        } else {
-          Column(
-            modifier = Modifier
-              .fillMaxSize()
-              .verticalScroll(rememberScrollState())
-              .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-          ) {
-            if (!state.errorMessage.isNullOrBlank()) {
-              ErrorBannerChip(state.errorMessage)
-            }
-
-            when (state.mode) {
-              PostMode.TEXT -> {
-                TextComposerCard(
-                  text = state.textContent,
-                  theme = activeTheme,
-                  fontOption = state.selectedFont,
-                  onTextChanged = onTextChanged,
-                )
-                ThemeSwatchesRow(
-                  selectedThemeId = state.selectedThemeId,
-                  onSelectTheme = onSelectTheme,
-                )
-                FontPillsFlow(
-                  selectedFont = state.selectedFont,
-                  onSelectFont = onSelectFont,
-                )
-              }
-              PostMode.PHOTOS -> {
-                PhotosComposerCanvas(
-                  photos = state.photos,
-                  onLaunchPicker = launchPhotoPicker,
-                  onRemovePhoto = onRemovePhoto,
-                )
-                CaptionInputCard(
-                  caption = state.caption,
-                  onCaptionChanged = onCaptionChanged,
-                )
-              }
-              PostMode.VIDEO -> {
-                VideoComposerCanvas(
-                  video = state.video,
-                  isEditing = state.editingPostId != null,
-                  trimStartMs = state.videoTrimStartMs,
-                  trimEndMs = state.videoTrimEndMs,
-                  muteOriginalAudio = state.muteOriginalAudio,
-                  onLaunchPicker = launchVideoPicker,
-                  onClearVideo = onClearVideo,
-                  onTrimChanged = onTrimChanged,
-                  onSelectThumbnailFrame = onSelectThumbnailFrame,
-                  onToggleMuteOriginalAudio = onToggleMuteOriginalAudio,
-                )
-                CaptionInputCard(
-                  caption = state.caption,
-                  onCaptionChanged = onCaptionChanged,
-                )
-              }
-            }
-
-            PostMetadataRowsCard(
-              selectedSong = state.selectedSong,
-              isPlayingSongPreview = activePreviewTrack,
-              taggedCount = state.taggedPeople.size,
-              taggedPreviewNames = taggedSummary,
-              selectedHashtags = state.selectedHashtags,
-              onSongClick = onOpenSongSheet,
-              onToggleSongPreview = { state.selectedSong?.let(onToggleSongPreview) },
-              onClearSong = onClearSong,
-              onTagPeopleClick = onOpenTagPeopleSheet,
-              onHashtagsClick = onOpenHashtagsSheet,
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-          }
-        }
-      }
-    }
-  }
-
-  // Modal Sheets
-  if (state.showTagPeopleSheet) {
-    TagPeopleModalSheet(
-      query = state.tagPeopleQuery,
-      people = state.allDirectoryPeople,
-      selectedIds = state.pendingTaggedIds,
-      onQueryChanged = onTagPeopleQueryChanged,
-      onTogglePerson = onTogglePendingTagPerson,
-      onDone = onConfirmTaggedPeople,
-      onDismiss = onDismissTagPeopleSheet,
-    )
-  }
-
-  if (state.showSongSheet) {
-    SongSearchModalSheet(
-      query = state.songQuery,
-      tracks = state.songResults,
-      isLoading = state.isSearchingSongs,
-      playingTrackId = state.playingPreviewTrackId,
-      onQueryChanged = onSongQueryChanged,
-      onTogglePreview = onToggleSongPreview,
-      onSelectTrack = onSelectSong,
-      onDismiss = onDismissSongSheet,
-    )
-  }
-
-  if (state.showHashtagsSheet) {
-    HashtagsModalSheet(
-      query = state.hashtagQuery,
-      items = state.hashtagResults,
-      selectedTags = state.selectedHashtags,
-      isLoading = state.isSearchingHashtags,
-      onQueryChanged = onHashtagQueryChanged,
-      onToggleTag = onToggleHashtag,
-      onDone = onDismissHashtagsSheet,
-    )
-  }
-}
-
-@Composable
-private fun ErrorBannerChip(message: String) {
-  Surface(
-    shape = RoundedCornerShape(12.dp),
-    color = MaterialTheme.colorScheme.errorContainer,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Text(
-      text = message,
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onErrorContainer,
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-    )
-  }
-}
-
-@Composable
-private fun TextComposerCard(
-  text: String,
-  theme: PostBackgroundTheme,
-  fontOption: PostFontOption,
-  onTextChanged: (String) -> Unit,
-) {
-  val isPlain = TelefamPostRules.isPlainTheme(theme.id)
-  val maxChars = TelefamPostRules.maxCharsForTheme(theme.id)
-
-  if (isPlain) {
-    Surface(
-      shape = RoundedCornerShape(22.dp),
-      color = MaterialTheme.colorScheme.surface,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-      modifier = Modifier
-        .fillMaxWidth()
-        .heightIn(min = 240.dp, max = 380.dp),
-    ) {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(18.dp),
-      ) {
-        val plainStyle = MaterialTheme.typography.bodyLarge.copy(
-          fontFamily = postFontFamily(fontOption),
-          fontSize = 16.sp,
-          lineHeight = 23.sp,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 26.dp)
-            .verticalScroll(rememberScrollState()),
-        ) {
-          Box(modifier = Modifier.fillMaxWidth()) {
-            if (text.isEmpty()) {
-              Text(
-                text = stringResource(R.string.post_text_placeholder),
-                style = plainStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-              )
-            }
-            BasicTextField(
-              value = text,
-              onValueChange = onTextChanged,
-              textStyle = plainStyle,
-              cursorBrush = SolidColor(TelefamCrimson),
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("post_text_input"),
-            )
-          }
-        }
-
-        Text(
-          text = "${text.length}/$maxChars",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.align(Alignment.BottomEnd),
-        )
-      }
-    }
-    return
-  }
-
-  val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
-  val cardStyle = postCardTextStyle(fontOption, ink).copy(textAlign = TextAlign.Center)
-
-  PostThemeCanvasBox(
-    theme = theme,
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(320.dp)
-      .clip(RoundedCornerShape(22.dp)),
-  ) {
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(24.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      if (text.isEmpty()) {
-        Text(
-          text = stringResource(R.string.post_text_placeholder),
-          style = cardStyle.copy(color = ink.copy(alpha = 0.72f)),
-          textAlign = TextAlign.Center,
-        )
-      }
-      BasicTextField(
-        value = text,
-        onValueChange = onTextChanged,
-        textStyle = cardStyle,
-        cursorBrush = SolidColor(ink),
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("post_text_input"),
-      )
-    }
-
-    Text(
-      text = "${text.length}/$maxChars",
-      style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-      color = ink.copy(alpha = 0.8f),
-      modifier = Modifier
-        .align(Alignment.BottomEnd)
-        .padding(end = 16.dp, bottom = 14.dp),
-    )
-  }
-}
-
-@Composable
-private fun ThemeSwatchesRow(
-  selectedThemeId: String,
-  onSelectTheme: (String) -> Unit,
-) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    val isPlainSelected = TelefamPostRules.isPlainTheme(selectedThemeId)
-    Box(
-      modifier = Modifier
-        .size(40.dp)
-        .clip(CircleShape)
-        .border(
-          width = if (isPlainSelected) 2.5.dp else 1.dp,
-          color = if (isPlainSelected) TelefamCrimson else MaterialTheme.colorScheme.outlineVariant,
-          shape = CircleShape,
-        )
-        .background(MaterialTheme.colorScheme.surface)
-        .clickable { onSelectTheme(TelefamPostRules.PLAIN_THEME_ID) }
-        .testTag("post_theme_${TelefamPostRules.PLAIN_THEME_ID}"),
-      contentAlignment = Alignment.Center,
-    ) {
-      Text(
-        text = stringResource(R.string.post_plain_label),
-        style = MaterialTheme.typography.labelMedium.copy(
-          fontSize = 13.sp,
-          fontWeight = FontWeight.Bold,
-        ),
-        color = if (isPlainSelected) TelefamCrimson else MaterialTheme.colorScheme.onSurface,
-      )
-    }
-
-    TelefamPostRules.backgroundThemes.forEach { theme ->
-      val selected = theme.id == selectedThemeId
-      Box(
-        modifier = Modifier
-          .size(40.dp)
-          .clip(CircleShape)
-          .border(
-            width = if (selected) 2.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outlineVariant,
-            shape = CircleShape,
-          )
-          .padding(if (selected) 3.dp else 0.dp)
-          .clip(CircleShape)
-          .clickable { onSelectTheme(theme.id) }
-          .testTag("post_theme_${theme.id}"),
-      ) {
-        PostThemeCanvasBox(theme = theme, modifier = Modifier.fillMaxSize()) {
-          if (selected) {
-            Icon(
-              imageVector = Icons.Filled.Check,
-              contentDescription = theme.label,
-              tint = if (theme.isLightInk) Color.White else Color(0xFF1C1F26),
-              modifier = Modifier.size(18.dp).align(Alignment.Center),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FontPillsFlow(
-  selectedFont: PostFontOption,
-  onSelectFont: (PostFontOption) -> Unit,
-) {
-  val isDark = LocalTelefamDarkTheme.current
-  val selectedBg = if (isDark) TelefamDarkBlush else TelefamBlushWave
-
-  FlowRow(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    PostFontOption.entries.forEach { option ->
-      val selected = option == selectedFont
-      Surface(
-        onClick = { onSelectFont(option) },
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) selectedBg else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-          width = 1.dp,
-          color = if (selected) TelefamCrimson else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = Modifier.testTag("post_font_${option.id}"),
-      ) {
+        // Author row + verified badge + Public visibility dropdown
         Row(
-          modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text(
-            text = if (option == PostFontOption.BOLD) "AA" else "Aa",
-            style = TextStyle(
-              fontFamily = postFontFamily(option),
-              fontWeight = FontWeight.Bold,
-              fontSize = 13.5.sp,
-            ),
-            color = if (selected) TelefamCrimson else MaterialTheme.colorScheme.onSurface,
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = option.label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-              fontSize = 13.sp,
-              fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (selected) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun PhotosComposerCanvas(
-  photos: List<ProcessedPostPhoto>,
-  onLaunchPicker: () -> Unit,
-  onRemovePhoto: (String) -> Unit,
-) {
-  if (photos.isEmpty()) {
-    DashedMediaUploadCard(
-      icon = Icons.Outlined.AddPhotoAlternate,
-      title = stringResource(R.string.post_add_photos),
-      subtitle = stringResource(R.string.post_up_to_10),
-      onClick = onLaunchPicker,
-      testTag = "post_add_photos_box",
-    )
-    return
-  }
-
-  Surface(
-    shape = RoundedCornerShape(20.dp),
-    color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Column(modifier = Modifier.padding(14.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = "${photos.size}/${TelefamPostRules.MAX_PHOTOS_COUNT}",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        if (photos.size < TelefamPostRules.MAX_PHOTOS_COUNT) {
-          Surface(
-            onClick = onLaunchPicker,
-            shape = RoundedCornerShape(16.dp),
-            color = TelefamCrimson,
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(stringResource(R.string.post_add), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            }
-          }
-        }
-      }
-
-      Spacer(modifier = Modifier.height(12.dp))
-
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(photos, key = { it.localId }) { photo ->
-          val bmp = remember(photo.localFilePath) {
-            BitmapFactory.decodeFile(photo.localFilePath)?.asImageBitmap()
-          }
           Box(
             modifier = Modifier
-              .size(148.dp)
-              .clip(RoundedCornerShape(14.dp))
-              .background(MaterialTheme.colorScheme.surfaceVariant),
+              .size(48.dp)
+              .clip(CircleShape)
+              .background(if (isDark) Color(0xFF23232A) else Color(0xFFE5E5EC)),
+            contentAlignment = Alignment.Center,
           ) {
-            if (bmp != null) {
-              Image(
-                bitmap = bmp,
-                contentDescription = null,
+            if (!authorAvatarUrl.isNullOrBlank()) {
+              AsyncImage(
+                model = authorAvatarUrl,
+                contentDescription = authorName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
               )
-            }
-            Box(
-              modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.65f))
-                .clickable { onRemovePhoto(photo.localId) },
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun VideoComposerCanvas(
-  video: PreparedPostVideo?,
-  isEditing: Boolean = false,
-  trimStartMs: Long,
-  trimEndMs: Long,
-  muteOriginalAudio: Boolean,
-  onLaunchPicker: () -> Unit,
-  onClearVideo: () -> Unit,
-  onTrimChanged: (Long, Long) -> Unit,
-  onSelectThumbnailFrame: (Int) -> Unit,
-  onToggleMuteOriginalAudio: () -> Unit,
-) {
-  if (video == null) {
-    if (isEditing) {
-      Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggleMuteOriginalAudio)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = if (muteOriginalAudio) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            contentDescription = null,
-            tint = if (muteOriginalAudio) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
-          Spacer(modifier = Modifier.width(10.dp))
-          Text(
-            text = stringResource(R.string.post_mute_audio),
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-          )
-          Switch(
-            checked = muteOriginalAudio,
-            onCheckedChange = { onToggleMuteOriginalAudio() },
-            colors = SwitchDefaults.colors(
-              checkedThumbColor = TelefamPureWhite,
-              checkedTrackColor = TelefamCrimson,
-            ),
-            modifier = Modifier.testTag("video_mute_audio_switch"),
-          )
-        }
-      }
-      return
-    }
-    DashedMediaUploadCard(
-      icon = Icons.Filled.Movie,
-      title = stringResource(R.string.post_add_video),
-      subtitle = stringResource(R.string.post_up_to_200mb),
-      onClick = onLaunchPicker,
-      testTag = "post_add_video_box",
-    )
-    return
-  }
-
-  Surface(
-    shape = RoundedCornerShape(20.dp),
-    color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      // Selected Thumbnail Hero Preview
-      val thumbBmp = remember(video.selectedThumbnailPath) {
-        if (video.selectedThumbnailPath.isNotBlank() && File(video.selectedThumbnailPath).exists()) {
-          BitmapFactory.decodeFile(video.selectedThumbnailPath)?.asImageBitmap()
-        } else null
-      }
-
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(210.dp)
-          .clip(RoundedCornerShape(16.dp))
-          .background(Color(0xFF10131A)),
-      ) {
-        if (thumbBmp != null) {
-          Image(
-            bitmap = thumbBmp,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
-          Icon(
-            imageVector = Icons.Filled.Movie,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.6f),
-            modifier = Modifier.size(44.dp).align(Alignment.Center),
-          )
-        }
-
-        // Top badges: trimmed clip duration + close/replace
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = Color.Black.copy(alpha = 0.65f),
-          modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-        ) {
-          val span = (trimEndMs - trimStartMs).coerceAtLeast(0L)
-          Text(
-            text = TelefamPostRules.formatMediaDuration(span),
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(10.dp)
-            .size(30.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.65f))
-            .clickable(onClick = onClearVideo),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-        }
-      }
-
-      // Extracted Timeline Frames — tap any frame to set thumbnail
-      LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        items(video.frames, key = { it.index }) { frame ->
-          val selectedThumb = frame.index == video.selectedThumbnailIndex
-          val fBmp = remember(frame.previewPath) {
-            if (frame.previewPath.isNotBlank() && File(frame.previewPath).exists()) {
-              BitmapFactory.decodeFile(frame.previewPath)?.asImageBitmap()
-            } else null
-          }
-          Box(
-            modifier = Modifier
-              .size(width = 56.dp, height = 68.dp)
-              .clip(RoundedCornerShape(8.dp))
-              .border(
-                width = if (selectedThumb) 2.5.dp else 1.dp,
-                color = if (selectedThumb) TelefamCrimson else MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(8.dp),
-              )
-              .background(MaterialTheme.colorScheme.surfaceVariant)
-              .clickable { onSelectThumbnailFrame(frame.index) }
-              .testTag("video_frame_${frame.index}"),
-          ) {
-            if (fBmp != null) {
-              Image(
-                bitmap = fBmp,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-              )
-            }
-          }
-        }
-      }
-
-      // Trim RangeSlider
-      val maxDur = video.durationMs.coerceAtLeast(1000L).toFloat()
-      Column {
-        RangeSlider(
-          value = trimStartMs.toFloat().coerceIn(0f, maxDur)..trimEndMs.toFloat().coerceIn(0f, maxDur),
-          onValueChange = { range ->
-            onTrimChanged(range.start.toLong(), range.endInclusive.toLong())
-          },
-          valueRange = 0f..maxDur,
-          colors = SliderDefaults.colors(
-            thumbColor = TelefamCrimson,
-            activeTrackColor = TelefamCrimson,
-          ),
-          modifier = Modifier.fillMaxWidth().testTag("video_trim_slider"),
-        )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          Text(
-            text = TelefamPostRules.formatMediaDuration(trimStartMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = TelefamPostRules.formatMediaDuration(trimEndMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-
-      // Mute original audio toggle
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(12.dp))
-          .clickable(onClick = onToggleMuteOriginalAudio)
-          .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector = if (muteOriginalAudio) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-          contentDescription = null,
-          tint = if (muteOriginalAudio) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-          text = stringResource(R.string.post_mute_audio),
-          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-          color = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier.weight(1f),
-        )
-        Switch(
-          checked = muteOriginalAudio,
-          onCheckedChange = { onToggleMuteOriginalAudio() },
-          colors = SwitchDefaults.colors(
-            checkedThumbColor = TelefamPureWhite,
-            checkedTrackColor = TelefamCrimson,
-          ),
-          modifier = Modifier.testTag("video_mute_audio_switch"),
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun CaptionInputCard(
-  caption: String,
-  onCaptionChanged: (String) -> Unit,
-) {
-  Surface(
-    shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier
-      .fillMaxWidth()
-      .heightIn(min = 112.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(14.dp),
-    ) {
-      if (caption.isEmpty()) {
-        Text(
-          text = stringResource(R.string.post_caption_placeholder),
-          style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      BasicTextField(
-        value = caption,
-        onValueChange = onCaptionChanged,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(
-          fontSize = 15.sp,
-          color = MaterialTheme.colorScheme.onSurface,
-        ),
-        cursorBrush = SolidColor(TelefamCrimson),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(bottom = 20.dp)
-          .testTag("post_caption_input"),
-      )
-      Text(
-        text = "${caption.length}/${TelefamPostRules.MAX_CAPTION_CHARS}",
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.align(Alignment.BottomEnd),
-      )
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TagPeopleModalSheet(
-  query: String,
-  people: List<ContactUiItem>,
-  selectedIds: Set<String>,
-  onQueryChanged: (String) -> Unit,
-  onTogglePerson: (String) -> Unit,
-  onDone: () -> Unit,
-  onDismiss: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  val isDark = LocalTelefamDarkTheme.current
-  val blush = if (isDark) TelefamDarkBlush else TelefamBlushWave
-
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 18.dp, vertical = 6.dp),
-    ) {
-      Text(
-        text = stringResource(R.string.post_tag_people),
-        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-
-      // Crimson-outlined search pill matching Ref Image 2
-      CrimsonSearchBar(
-        query = query,
-        placeholder = stringResource(R.string.post_search_people),
-        onQueryChanged = onQueryChanged,
-        testTag = "tag_people_search",
-      )
-
-      Spacer(modifier = Modifier.height(12.dp))
-
-      val cleanQ = query.trim().lowercase()
-      val filtered = remember(people, cleanQ) {
-        if (cleanQ.isEmpty()) people
-        else people.filter {
-          it.fullName.lowercase().contains(cleanQ) || it.username.lowercase().contains(cleanQ)
-        }
-      }
-
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(min = 240.dp, max = 380.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        items(filtered, key = { it.userId }) { person ->
-          val checked = person.userId in selectedIds
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(12.dp))
-              .clickable { onTogglePerson(person.userId) }
-              .padding(vertical = 6.dp, horizontal = 4.dp)
-              .testTag("tag_person_${person.userId}"),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            val bmp = remember(person.avatarLocalPath) {
-              if (!person.avatarLocalPath.isNullOrBlank() && File(person.avatarLocalPath).exists()) {
-                BitmapFactory.decodeFile(person.avatarLocalPath)?.asImageBitmap()
-              } else null
-            }
-            Box(
-              modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(blush),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(person.initials, color = TelefamCrimson, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-              if (bmp != null) {
-                Image(bitmap = bmp, contentDescription = person.fullName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-              } else if (!person.avatarLocalPath.isNullOrBlank()) {
-                AsyncImage(
-                  model = person.avatarLocalPath,
-                  contentDescription = person.fullName,
-                  contentScale = ContentScale.Crop,
-                  modifier = Modifier.fillMaxSize(),
-                )
-              }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            } else {
               Text(
-                text = person.fullName,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
+                text = authorName.firstOrNull()?.uppercase() ?: "T",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = primaryText,
+              )
+            }
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = authorName.ifBlank { "Telefam" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = primaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
-              Text(
-                text = "@${person.username}",
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-              )
-            }
-            Box(
-              modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(if (checked) TelefamCrimson else Color.Transparent)
-                .border(
-                  width = 1.5.dp,
-                  color = if (checked) TelefamCrimson else MaterialTheme.colorScheme.outline,
-                  shape = CircleShape,
-                ),
-              contentAlignment = Alignment.Center,
-            ) {
-              if (checked) {
-                Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+              if (authorIsVerified) {
+                Spacer(modifier = Modifier.width(5.dp))
+                Icon(
+                  imageVector = Icons.Filled.Verified,
+                  contentDescription = stringResource(R.string.cd_post_verified),
+                  tint = accentRed,
+                  modifier = Modifier.size(16.dp),
+                )
               }
             }
-          }
-        }
-      }
-
-      Spacer(modifier = Modifier.height(14.dp))
-      Button(
-        onClick = onDone,
-        shape = RoundedCornerShape(24.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = TelefamCrimson, contentColor = Color.White),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp)
-          .testTag("tag_people_done_button"),
-      ) {
-        Text(stringResource(R.string.post_done), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-      }
-      Spacer(modifier = Modifier.height(10.dp))
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SongSearchModalSheet(
-  query: String,
-  tracks: List<telefam.company.core.PostSongTrack>,
-  isLoading: Boolean,
-  playingTrackId: String?,
-  onQueryChanged: (String) -> Unit,
-  onTogglePreview: (telefam.company.core.PostSongTrack) -> Unit,
-  onSelectTrack: (telefam.company.core.PostSongTrack) -> Unit,
-  onDismiss: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  val isDark = LocalTelefamDarkTheme.current
-  val blush = if (isDark) TelefamDarkBlush else TelefamBlushWave
-
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 18.dp, vertical = 6.dp),
-    ) {
-      Text(
-        text = stringResource(R.string.post_song),
-        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-
-      CrimsonSearchBar(
-        query = query,
-        placeholder = stringResource(R.string.post_search_songs),
-        onQueryChanged = onQueryChanged,
-        testTag = "song_search_input",
-      )
-
-      Spacer(modifier = Modifier.height(12.dp))
-
-      if (isLoading) {
-        Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator(color = TelefamCrimson, modifier = Modifier.size(28.dp))
-        }
-      } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 240.dp, max = 400.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(tracks, key = { it.trackId }) { track ->
-            val playing = track.trackId == playingTrackId
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { onSelectTrack(track) }
-                .padding(vertical = 8.dp, horizontal = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Box(
+            Box {
+              Row(
                 modifier = Modifier
-                  .size(44.dp)
                   .clip(RoundedCornerShape(10.dp))
-                  .background(blush),
-                contentAlignment = Alignment.Center,
+                  .clickable { showPrivacyMenu = true }
+                  .padding(vertical = 2.dp, horizontal = 2.dp)
+                  .testTag("post_visibility_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = TelefamCrimson, modifier = Modifier.size(22.dp))
-              }
-              Spacer(modifier = Modifier.width(12.dp))
-              Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = track.title,
-                  style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                  text = state.privacy.label,
+                  fontSize = 13.sp,
+                  color = secondaryText,
+                  fontWeight = FontWeight.Medium,
                 )
-                Text(
-                  text = "${track.artist} · ${TelefamPostRules.formatMediaDuration(track.durationMs)}",
-                  style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                Icon(
+                  imageVector = Icons.Outlined.Public,
+                  contentDescription = stringResource(R.string.cd_post_visibility),
+                  tint = secondaryText,
+                  modifier = Modifier.size(14.dp),
+                )
+                Icon(
+                  imageVector = Icons.Filled.KeyboardArrowDown,
+                  contentDescription = null,
+                  tint = secondaryText,
+                  modifier = Modifier.size(15.dp),
                 )
               }
-              if (track.previewUrl.isNotBlank()) {
-                IconButton(
-                  onClick = { onTogglePreview(track) },
-                  modifier = Modifier.size(48.dp),
-                ) {
-                  Icon(
-                    imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = TelefamCrimson,
+              DropdownMenu(
+                expanded = showPrivacyMenu,
+                onDismissRequest = { showPrivacyMenu = false },
+                containerColor = cardBg,
+              ) {
+                PostPrivacy.entries.forEach { option ->
+                  DropdownMenuItem(
+                    text = { Text(option.label, color = primaryText) },
+                    onClick = {
+                      onSelectPrivacy(option)
+                      showPrivacyMenu = false
+                    },
                   )
                 }
               }
             }
           }
         }
-      }
-      Spacer(modifier = Modifier.height(12.dp))
-    }
-  }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HashtagsModalSheet(
-  query: String,
-  items: List<telefam.company.core.HashtagItem>,
-  selectedTags: List<String>,
-  isLoading: Boolean,
-  onQueryChanged: (String) -> Unit,
-  onToggleTag: (String) -> Unit,
-  onDone: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  val isDark = LocalTelefamDarkTheme.current
-  val blush = if (isDark) TelefamDarkBlush else TelefamBlushWave
-
-  ModalBottomSheet(
-    onDismissRequest = onDone,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 18.dp, vertical = 6.dp),
-    ) {
-      Text(
-        text = stringResource(R.string.post_hashtags),
-        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-
-      CrimsonSearchBar(
-        query = query,
-        placeholder = stringResource(R.string.post_search_hashtags),
-        onQueryChanged = onQueryChanged,
-        testTag = "hashtags_search_input",
-      )
-
-      Spacer(modifier = Modifier.height(12.dp))
-
-      if (isLoading && items.isEmpty()) {
-        Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator(color = TelefamCrimson, modifier = Modifier.size(26.dp))
+        // Composer Box (Plain rounded card OR clean centered themed background canvas)
+        if (!isPlainBg) {
+          PostThemeCanvasBox(
+            theme = activeTheme,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 180.dp)
+              .clip(RoundedCornerShape(18.dp))
+              .border(1.dp, cardBorder, RoundedCornerShape(18.dp)),
+          ) {
+            val ink = if (activeTheme.isLightInk) Color.White else Color(0xFF141418)
+            Box(
+              modifier = Modifier.fillMaxSize().padding(20.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              BasicTextField(
+                value = state.textContent,
+                onValueChange = onTextChanged,
+                textStyle = postCardTextStyle(state.selectedFont, ink).copy(
+                  textAlign = TextAlign.Center,
+                ),
+                cursorBrush = SolidColor(ink),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .onFocusChanged { isComposerFocused = it.isFocused }
+                  .testTag("post_text_input"),
+                decorationBox = { inner ->
+                  Box(contentAlignment = Alignment.Center) {
+                    if (state.textContent.isEmpty()) {
+                      Text(
+                        text = animatedPlaceholder,
+                        style = postCardTextStyle(state.selectedFont, ink.copy(alpha = 0.65f)),
+                        textAlign = TextAlign.Center,
+                      )
+                    }
+                    inner()
+                  }
+                },
+              )
+            }
+            Text(
+              text = "${state.textContent.length}/$charLimit",
+              fontSize = 12.sp,
+              color = ink.copy(alpha = 0.8f),
+              modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+            )
+          }
+        } else {
+          Surface(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 148.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, cardBorder),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+              verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+              BasicTextField(
+                value = state.textContent,
+                onValueChange = onTextChanged,
+                textStyle = TextStyle(
+                  fontFamily = postFontFamily(state.selectedFont),
+                  fontSize = 16.5.sp,
+                  lineHeight = 23.sp,
+                  color = primaryText,
+                ),
+                visualTransformation = hashtagHighlightTransformation,
+                cursorBrush = SolidColor(accentRed),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 90.dp)
+                  .onFocusChanged { isComposerFocused = it.isFocused }
+                  .testTag("post_text_input"),
+                decorationBox = { inner ->
+                  if (state.textContent.isEmpty()) {
+                    Text(
+                      text = animatedPlaceholder,
+                      color = secondaryText.copy(alpha = 0.72f),
+                      fontSize = 16.5.sp,
+                    )
+                  }
+                  inner()
+                },
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                IconButton(
+                  onClick = { showEmojiBar = !showEmojiBar },
+                  modifier = Modifier.testTag("post_emoji_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.SentimentSatisfied,
+                    contentDescription = stringResource(R.string.cd_post_emoji),
+                    tint = secondaryText,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+                Text(
+                  text = "${state.textContent.length}/$charLimit",
+                  fontSize = 12.5.sp,
+                  color = secondaryText,
+                )
+              }
+            }
+          }
         }
-      } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 220.dp, max = 360.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+
+        // Quick emoji bar when toggled
+        AnimatedVisibility(visible = showEmojiBar) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            listOf("🔥", "❤️", "😂", "👏", "😍", "✨", "🎉", "🙏", "😎", "💯").forEach { em ->
+              Surface(
+                onClick = { onTextChanged(state.textContent + em) },
+                shape = CircleShape,
+                color = cardBg,
+                border = BorderStroke(1.dp, cardBorder),
+              ) {
+                Text(em, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+              }
+            }
+          }
+        }
+
+        // Live inline @friend suggestion bar
+        if (mentionMatch != null && state.allDirectoryPeople.isNotEmpty()) {
+          val matches = state.allDirectoryPeople.filter {
+            mentionMatch.isBlank() ||
+              it.username.contains(mentionMatch, ignoreCase = true) ||
+              it.fullName.contains(mentionMatch, ignoreCase = true)
+          }.take(5)
+          if (matches.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(matches, key = { it.userId }) { person ->
+                Surface(
+                  onClick = {
+                    val replaced = state.textContent.replace(
+                      Regex("@([A-Za-z0-9_]{0,24})$"),
+                      "@${person.username} ",
+                    )
+                    onTextChanged(replaced)
+                  },
+                  shape = RoundedCornerShape(16.dp),
+                  color = cardBg,
+                  border = BorderStroke(1.dp, cardBorder),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Text("@${person.username}", fontSize = 13.sp, color = primaryText, fontWeight = FontWeight.Medium)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Attached photos strip (up to 20 photos)
+        if (state.photos.isNotEmpty()) {
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+          ) {
+            items(state.photos, key = { it.localId }) { photo ->
+              val bmp = remember(photo.localFilePath) {
+                BitmapFactory.decodeFile(photo.localFilePath)?.asImageBitmap()
+              }
+              Box(
+                modifier = Modifier
+                  .size(86.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .border(1.dp, cardBorder, RoundedCornerShape(12.dp)),
+              ) {
+                if (bmp != null) {
+                  Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable { onRemovePhoto(photo.localId) },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                }
+              }
+            }
+          }
+        }
+
+        // Attached video trim + per-frame thumbnail + manual cover picker
+        state.video?.let { video ->
+          VideoTrimAndCoverCard(
+            video = video,
+            trimStartMs = state.videoTrimStartMs,
+            trimEndMs = state.videoTrimEndMs,
+            customThumbnailPath = state.customThumbnailPath,
+            autoTrimmed = state.videoAutoTrimmed,
+            cardBg = cardBg,
+            cardBorder = cardBorder,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            accentRed = accentRed,
+            onTrimChanged = onTrimChanged,
+            onSelectThumbnailFrame = onSelectThumbnailFrame,
+            onPickCustomCover = {
+              customThumbPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onClearVideo = onClearVideo,
+          )
+        }
+
+        // Side-by-side Add Photos / Add Video buttons matching Reference Image 1
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          items(items, key = { it.tag }) { tagItem ->
-            val selected = tagItem.tag in selectedTags
+          Surface(
+            onClick = {
+              onSelectMode(PostMode.PHOTOS)
+              photosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, cardBorder),
+            modifier = Modifier.weight(1f).height(50.dp).testTag("add_photos_button"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+              modifier = Modifier.padding(horizontal = 12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                tint = primaryText,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = stringResource(R.string.create_post_add_photos),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryText,
+                maxLines = 1,
+              )
+            }
+          }
+          Surface(
+            onClick = {
+              onSelectMode(PostMode.VIDEO)
+              videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, cardBorder),
+            modifier = Modifier.weight(1f).height(50.dp).testTag("add_video_button"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+              modifier = Modifier.padding(horizontal = 12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = primaryText,
+                modifier = Modifier.size(22.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = stringResource(R.string.create_post_add_video),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryText,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+
+        // Selected song pill if attached
+        state.selectedSong?.let { song ->
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, accentRed.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = accentRed, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = "${song.title} • ${song.artist}",
+                fontSize = 13.sp,
+                color = primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(onClick = onClearSong) {
+                Icon(Icons.Filled.Close, contentDescription = null, tint = secondaryText, modifier = Modifier.size(18.dp))
+              }
+            }
+          }
+        }
+
+        // Background section card (hidden when photos/video attached so composer becomes caption mode)
+        AnimatedVisibility(
+          visible = !hasMedia,
+          enter = expandVertically() + fadeIn(),
+          exit = shrinkVertically() + fadeOut(),
+        ) {
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, cardBorder),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { showFullBackgrounds = !showFullBackgrounds },
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(Icons.Outlined.Palette, contentDescription = null, tint = primaryText, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                  text = stringResource(R.string.create_post_background),
+                  fontSize = 15.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = primaryText,
+                  modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = secondaryText)
+              }
+              val swatches = if (showFullBackgrounds) TelefamPostRules.backgroundThemes else primarySwatches
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                item(key = "none") {
+                  val selected = TelefamPostRules.isPlainTheme(state.selectedThemeId)
+                  Box(
+                    modifier = Modifier
+                      .size(56.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(if (isDark) Color(0xFF1A1A20) else Color(0xFFF0F0F5))
+                      .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) accentRed else cardBorder,
+                        shape = RoundedCornerShape(12.dp),
+                      )
+                      .clickable { onSelectTheme(TelefamPostRules.PLAIN_THEME_ID) }
+                      .testTag("bg_swatch_none"),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (selected) {
+                      Icon(Icons.Filled.Check, contentDescription = null, tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                  }
+                }
+                items(swatches, key = { it.id }) { theme ->
+                  val selected = state.selectedThemeId == theme.id
+                  Box(
+                    modifier = Modifier
+                      .size(56.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) accentRed else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                      )
+                      .clickable { onSelectTheme(theme.id) }
+                      .testTag("bg_swatch_${theme.id}"),
+                  ) {
+                    PostThemeCanvasBox(theme = theme, modifier = Modifier.fillMaxSize())
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Fonts section card matching Reference Image 1
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = cardBg,
+          border = BorderStroke(1.dp, cardBorder),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { onToggleTag(tagItem.tag) }
-                .padding(vertical = 8.dp, horizontal = 4.dp)
-                .testTag("hashtag_item_${tagItem.tag}"),
+                .clickable { showFullFonts = !showFullFonts },
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Box(
-                modifier = Modifier
-                  .size(38.dp)
-                  .clip(CircleShape)
-                  .background(blush),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(Icons.Filled.Tag, contentDescription = null, tint = TelefamCrimson, modifier = Modifier.size(18.dp))
-              }
+              Text("T", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = primaryText)
               Spacer(modifier = Modifier.width(12.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = "#${tagItem.tag}",
-                  style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                  text = "${tagItem.postCount} posts",
-                  style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+              Text(
+                text = stringResource(R.string.create_post_fonts),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryText,
+                modifier = Modifier.weight(1f),
+              )
+              Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = secondaryText)
+            }
+            val fontsList = if (showFullFonts) PostFontOption.entries else primaryFonts
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              items(fontsList, key = { it.id }) { option ->
+                val selected = state.selectedFont == option
+                Box(
+                  modifier = Modifier
+                    .width(60.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isDark) Color(0xFF1A1A20) else Color(0xFFF3F3F8))
+                    .border(
+                      width = if (selected) 2.dp else 1.dp,
+                      color = if (selected) accentRed else cardBorder,
+                      shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onSelectFont(option) }
+                    .testTag("font_tile_${option.id}"),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = "Aa",
+                    fontFamily = postFontFamily(option),
+                    fontSize = 19.sp,
+                    fontWeight = if (option == PostFontOption.BOLD) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = primaryText,
+                  )
+                }
               }
-              Box(
+            }
+          }
+        }
+
+        // Settings section card matching Reference Image 1
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = cardBg,
+          border = BorderStroke(1.dp, cardBorder),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showSettingsSheet = true }
+                .padding(vertical = 4.dp)
+                .testTag("post_settings_header"),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.Settings, contentDescription = null, tint = primaryText, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = stringResource(R.string.create_post_settings),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryText,
+                modifier = Modifier.weight(1f),
+              )
+              Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = secondaryText)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showPrivacyMenu = true }
+                .heightIn(min = 48.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.Lock, contentDescription = null, tint = secondaryText, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(12.dp))
+              Text(
+                text = stringResource(R.string.create_post_who_can_see),
+                fontSize = 14.5.sp,
+                color = primaryText,
+                modifier = Modifier.weight(1f),
+              )
+              Text(text = state.privacy.label, fontSize = 13.5.sp, color = secondaryText)
+              Spacer(modifier = Modifier.width(4.dp))
+              Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = secondaryText, modifier = Modifier.size(18.dp))
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, tint = secondaryText, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(12.dp))
+              Text(
+                text = stringResource(R.string.create_post_allow_comments),
+                fontSize = 14.5.sp,
+                color = primaryText,
+                modifier = Modifier.weight(1f),
+              )
+              Switch(
+                checked = state.allowComments,
+                onCheckedChange = onAllowCommentsChanged,
+                colors = SwitchDefaults.colors(
+                  checkedThumbColor = Color.White,
+                  checkedTrackColor = accentRed,
+                ),
+                modifier = Modifier.testTag("allow_comments_switch"),
+              )
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.Download, contentDescription = null, tint = secondaryText, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(12.dp))
+              Text(
+                text = stringResource(R.string.create_post_allow_downloads),
+                fontSize = 14.5.sp,
+                color = primaryText,
+                modifier = Modifier.weight(1f),
+              )
+              Switch(
+                checked = state.allowDownloads,
+                onCheckedChange = onAllowDownloadsChanged,
+                colors = SwitchDefaults.colors(
+                  checkedThumbColor = Color.White,
+                  checkedTrackColor = accentRed,
+                ),
+                modifier = Modifier.testTag("allow_downloads_switch"),
+              )
+            }
+          }
+        }
+
+        state.errorMessage?.let { err ->
+          Text(
+            text = err,
+            color = accentRed,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
+          )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+      }
+
+      // Bottom full-width crimson Post button matching Reference Image 1
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .widthIn(max = 600.dp)
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+      ) {
+        Button(
+          onClick = { if (state.canShare) onShare() },
+          enabled = state.canShare,
+          shape = RoundedCornerShape(28.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = accentRed,
+            contentColor = Color.White,
+            disabledContainerColor = accentRed.copy(alpha = 0.45f),
+            disabledContentColor = Color.White.copy(alpha = 0.72f),
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .testTag("post_share_button"),
+        ) {
+          if (state.uploadStatus == PostUploadStatus.PREPARING) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+          } else {
+            Text(
+              text = stringResource(R.string.create_post_cta),
+              fontSize = 16.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  // Extended Settings sheet (Who can comment, AI content, Song picker, Tag friends)
+  if (showSettingsSheet) {
+    ModalBottomSheet(
+      onDismissRequest = { showSettingsSheet = false },
+      containerColor = cardBg,
+      contentColor = primaryText,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 8.dp)
+          .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.create_post_settings),
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          color = primaryText,
+        )
+        Text(stringResource(R.string.create_post_who_can_comment), fontSize = 13.5.sp, color = secondaryText)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(WhoCanComment.entries, key = { it.apiValue }) { who ->
+            val active = state.whoCanComment == who
+            Surface(
+              onClick = { onWhoCanCommentSelected(who) },
+              shape = RoundedCornerShape(18.dp),
+              color = if (active) accentRed else if (isDark) Color(0xFF1F1F26) else Color(0xFFF0F0F6),
+            ) {
+              Text(
+                text = who.label,
+                color = if (active) Color.White else primaryText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+              )
+            }
+          }
+        }
+        HorizontalDivider(color = cardBorder)
+        Row(
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(Icons.Outlined.SmartToy, contentDescription = null, tint = secondaryText, modifier = Modifier.size(20.dp))
+          Spacer(modifier = Modifier.width(12.dp))
+          Text(
+            text = stringResource(R.string.create_post_ai_content),
+            fontSize = 14.5.sp,
+            color = primaryText,
+            modifier = Modifier.weight(1f),
+          )
+          Switch(
+            checked = state.aiGenerated,
+            onCheckedChange = onAiGeneratedChanged,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+            modifier = Modifier.testTag("ai_content_switch"),
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Surface(
+            onClick = {
+              showSettingsSheet = false
+              onOpenSongSheet()
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = if (isDark) Color(0xFF1F1F26) else Color(0xFFF0F0F6),
+            modifier = Modifier.weight(1f).height(48.dp),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+              Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = primaryText, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(stringResource(R.string.create_post_add_song), color = primaryText, fontWeight = FontWeight.Medium)
+            }
+          }
+          Surface(
+            onClick = {
+              showSettingsSheet = false
+              onOpenTagPeopleSheet()
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = if (isDark) Color(0xFF1F1F26) else Color(0xFFF0F0F6),
+            modifier = Modifier.weight(1f).height(48.dp),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+              Icon(Icons.Outlined.PersonAddAlt1, contentDescription = null, tint = primaryText, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(stringResource(R.string.create_post_tag_friends), color = primaryText, fontWeight = FontWeight.Medium)
+            }
+          }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+      }
+    }
+  }
+
+  // Song search modal sheet
+  if (state.showSongSheet) {
+    ModalBottomSheet(onDismissRequest = onDismissSongSheet, containerColor = cardBg, contentColor = primaryText) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(max = 460.dp).navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedTextField(
+          value = state.songQuery,
+          onValueChange = onSongQueryChanged,
+          singleLine = true,
+          placeholder = { Text(stringResource(R.string.create_post_add_song)) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (state.isSearchingSongs) {
+          CircularProgressIndicator(color = accentRed, modifier = Modifier.align(Alignment.CenterHorizontally))
+        } else {
+          LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(state.songResults, key = { it.trackId }) { track ->
+              Row(
                 modifier = Modifier
-                  .size(22.dp)
-                  .clip(CircleShape)
-                  .background(if (selected) TelefamCrimson else Color.Transparent)
-                  .border(
-                    width = 1.5.dp,
-                    color = if (selected) TelefamCrimson else MaterialTheme.colorScheme.outline,
-                    shape = CircleShape,
-                  ),
-                contentAlignment = Alignment.Center,
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .clickable {
+                    onSelectSong(track)
+                    onDismissSongSheet()
+                  }
+                  .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                if (selected) {
-                  Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = accentRed)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(track.title, color = primaryText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(track.artist, color = secondaryText, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
               }
             }
           }
         }
       }
+    }
+  }
 
-      Spacer(modifier = Modifier.height(14.dp))
-      Button(
-        onClick = onDone,
-        shape = RoundedCornerShape(24.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = TelefamCrimson, contentColor = Color.White),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp)
-          .testTag("hashtags_done_button"),
+  // Tag people modal sheet
+  if (state.showTagPeopleSheet) {
+    ModalBottomSheet(onDismissRequest = onDismissTagPeopleSheet, containerColor = cardBg, contentColor = primaryText) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(max = 460.dp).navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Text(stringResource(R.string.post_done), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        OutlinedTextField(
+          value = state.tagPeopleQuery,
+          onValueChange = onTagPeopleQueryChanged,
+          singleLine = true,
+          placeholder = { Text(stringResource(R.string.create_post_tag_friends)) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        val filtered = state.allDirectoryPeople.filter {
+          state.tagPeopleQuery.isBlank() ||
+            it.fullName.contains(state.tagPeopleQuery, ignoreCase = true) ||
+            it.username.contains(state.tagPeopleQuery, ignoreCase = true)
+        }
+        LazyColumn(modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(filtered, key = { it.userId }) { person ->
+            val checked = state.pendingTaggedIds.contains(person.userId)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onTogglePendingTagPerson(person.userId) }
+                .padding(10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("@${person.username}", color = primaryText, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+              if (checked) Icon(Icons.Filled.Check, contentDescription = null, tint = accentRed)
+            }
+          }
+        }
+        Button(
+          onClick = onConfirmTaggedPeople,
+          colors = ButtonDefaults.buttonColors(containerColor = accentRed, contentColor = Color.White),
+          shape = RoundedCornerShape(24.dp),
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+          Text(stringResource(R.string.create_post_tag_friends))
+        }
       }
-      Spacer(modifier = Modifier.height(10.dp))
     }
   }
 }
 
 @Composable
-private fun CrimsonSearchBar(
-  query: String,
-  placeholder: String,
-  onQueryChanged: (String) -> Unit,
-  testTag: String,
+private fun VideoTrimAndCoverCard(
+  video: PreparedPostVideo,
+  trimStartMs: Long,
+  trimEndMs: Long,
+  customThumbnailPath: String?,
+  autoTrimmed: Boolean,
+  cardBg: Color,
+  cardBorder: Color,
+  primaryText: Color,
+  secondaryText: Color,
+  accentRed: Color,
+  onTrimChanged: (Long, Long) -> Unit,
+  onSelectThumbnailFrame: (Int) -> Unit,
+  onPickCustomCover: () -> Unit,
+  onClearVideo: () -> Unit,
 ) {
   Surface(
-    shape = RoundedCornerShape(22.dp),
-    color = MaterialTheme.colorScheme.background,
-    border = BorderStroke(1.5.dp, TelefamCrimson),
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(44.dp),
+    shape = RoundedCornerShape(16.dp),
+    color = cardBg,
+    border = BorderStroke(1.dp, cardBorder),
+    modifier = Modifier.fillMaxWidth(),
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(
-        imageVector = Icons.Filled.Search,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(18.dp),
-      )
-      Spacer(modifier = Modifier.width(8.dp))
-      Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-        if (query.isEmpty()) {
-          Text(
-            text = placeholder,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        BasicTextField(
-          value = query,
-          onValueChange = onQueryChanged,
-          singleLine = true,
-          textStyle = MaterialTheme.typography.bodyMedium.copy(
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-          ),
-          cursorBrush = SolidColor(TelefamCrimson),
-          modifier = Modifier.fillMaxWidth().testTag(testTag),
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = "${TelefamPostRules.formatMediaDuration(trimStartMs)} – ${TelefamPostRules.formatMediaDuration(trimEndMs)}",
+          fontSize = 13.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = primaryText,
+          modifier = Modifier.weight(1f),
         )
+        TextButton(onClick = onPickCustomCover) {
+          Text(stringResource(R.string.create_post_custom_cover), color = accentRed, fontSize = 12.5.sp)
+        }
+        IconButton(onClick = onClearVideo) {
+          Icon(Icons.Filled.Close, contentDescription = null, tint = secondaryText, modifier = Modifier.size(18.dp))
+        }
       }
+      if (autoTrimmed) {
+        Text(stringResource(R.string.create_post_auto_trimmed), fontSize = 12.sp, color = accentRed)
+      }
+      // Per-frame filmstrip selector for cover thumbnail
+      if (video.frames.isNotEmpty()) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          items(video.frames, key = { it.index }) { frame ->
+            val selected = customThumbnailPath == null && frame.index == video.selectedThumbnailIndex
+            val bmp = remember(frame.previewPath) {
+              BitmapFactory.decodeFile(frame.previewPath)?.asImageBitmap()
+            }
+            Box(
+              modifier = Modifier
+                .size(width = 48.dp, height = 62.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(if (selected) 2.dp else 1.dp, if (selected) accentRed else cardBorder, RoundedCornerShape(8.dp))
+                .clickable { onSelectThumbnailFrame(frame.index) },
+            ) {
+              if (bmp != null) {
+                Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+              }
+            }
+          }
+        }
+      }
+      val maxMs = video.durationMs.coerceAtLeast(1000L).toFloat()
+      RangeSlider(
+        value = trimStartMs.toFloat().coerceIn(0f, maxMs)..trimEndMs.toFloat().coerceIn(0f, maxMs),
+        onValueChange = { range -> onTrimChanged(range.start.toLong(), range.endInclusive.toLong()) },
+        valueRange = 0f..maxMs,
+        colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+      )
     }
   }
 }

@@ -85,6 +85,7 @@ import telefam.company.ui.theme.TelefamCrimson
 import telefam.company.ui.theme.TelefamPureWhite
 import telefam.company.ui.viewmodel.FeedUiItem
 import telefam.company.ui.viewmodel.FeedsUiState
+import telefam.company.ui.viewmodel.PostTranslationState
 
 /**
  * Full Feed Search overlay screen with independent search bar, dynamic trending hashtag subtitles,
@@ -118,6 +119,9 @@ fun TelefamSearchScreen(
   onTapHashtag: (String, PostMode) -> Unit,
   onTapAudio: (PostSongTrack, PostMode) -> Unit,
   onRecordWatchProgress: (String, Long, Long) -> Unit,
+  onRecordPostView: (String) -> Unit = {},
+  translationsByPostId: Map<String, PostTranslationState> = emptyMap(),
+  onTranslatePost: (String) -> Unit = {},
   onOpenAuthorProfile: (String) -> Unit = {},
   autoplayVideos: Boolean = true,
   captionsEnabled: Boolean = false,
@@ -163,6 +167,9 @@ fun TelefamSearchScreen(
       onTapHashtag = onTapHashtag,
       onTapAudio = onTapAudio,
       onRecordWatchProgress = onRecordWatchProgress,
+      onRecordPostView = onRecordPostView,
+      translationsByPostId = translationsByPostId,
+      onTranslatePost = onTranslatePost,
       onOpenAuthorProfile = onOpenAuthorProfile,
       autoplayVideos = autoplayVideos,
       captionsEnabled = captionsEnabled,

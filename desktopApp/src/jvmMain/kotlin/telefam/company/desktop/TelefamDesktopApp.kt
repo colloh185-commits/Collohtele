@@ -1028,6 +1028,7 @@ fun main() = application {
                   }
 
                   "home" -> {
+                    val recordedHomeViewIds = remember(apiClient.session.userId) { HashSet<String>() }
                     val onInteractHome: (String, SharedFeedAction, String) -> Unit = { pid, act, reason ->
                       scope.launch {
                         withContext(Dispatchers.IO) {
@@ -1194,6 +1195,11 @@ fun main() = application {
                       },
                       onTapHashtag = { tag, mode -> postLaunchTarget = DesktopPostLaunchTarget.PrefillHashtag(tag, mode) },
                       onTapAudio = { song, mode -> postLaunchTarget = DesktopPostLaunchTarget.PrefillSong(song, mode) },
+                      onPostViewed = { pid ->
+                        if (recordedHomeViewIds.add(pid)) {
+                          onInteractHome(pid, SharedFeedAction.VIEW, "")
+                        }
+                      },
                     )
                   }
 
@@ -3978,6 +3984,16 @@ private fun DesktopReusableFeedStage(
   }
 
   val activePost = items.getOrNull(currentIndex)
+  val recordedStageViewIds = remember(apiClient.session.userId) { HashSet<String>() }
+  LaunchedEffect(activePost?.postId, isHostActive) {
+    val pid = activePost?.postId.orEmpty()
+    if (isHostActive && pid.isNotBlank() && recordedStageViewIds.add(pid)) {
+      delay(650L)
+      withContext(Dispatchers.IO) {
+        apiClient.interactFeed(postId = pid, action = SharedFeedAction.VIEW)
+      }
+    }
+  }
   LaunchedEffect(activePost?.postId, activePost?.song?.previewUrl, isHostActive, isPaused) {
     val songUrl = activePost?.song?.previewUrl?.trim().orEmpty()
     if (songUrl.isNotBlank() && isHostActive && !isPaused) {
@@ -4196,34 +4212,89 @@ private fun DesktopReusableFeedStage(
         }
 
         SharedPostMode.TEXT -> {
+          val cardText = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } }
+          var isTextCardExpanded by remember(current.postId) { mutableStateOf(false) }
+          var hasTextOverflow by remember(current.postId, cardText) { mutableStateOf(false) }
+          val showTextCardToggle = isTextCardExpanded || hasTextOverflow || cardText.length > 140 || cardText.count { it == '\n' } >= 4
+
           if (SharedPostRules.isPlainTheme(current.themeId)) {
             Surface(
               shape = RoundedCornerShape(22.dp),
               color = MaterialTheme.colorScheme.surface,
               modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 240.dp, max = 420.dp).align(Alignment.Center),
             ) {
-              Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.CenterStart) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(28.dp)
+                  .let { m -> if (isTextCardExpanded) m.verticalScroll(rememberScrollState()) else m },
+                verticalArrangement = Arrangement.Center,
+              ) {
                 Text(
-                  text = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } },
+                  text = cardText,
                   color = MaterialTheme.colorScheme.onSurface,
                   fontSize = 18.sp,
                   lineHeight = 26.sp,
-                  modifier = Modifier.verticalScroll(rememberScrollState()),
+                  maxLines = if (isTextCardExpanded) Int.MAX_VALUE else 7,
+                  overflow = TextOverflow.Ellipsis,
+                  onTextLayout = { res -> if (res.hasVisualOverflow) hasTextOverflow = true },
                 )
+                if (showTextCardToggle) {
+                  Spacer(modifier = Modifier.height(10.dp))
+                  Text(
+                    text = if (isTextCardExpanded) "Read less" else "Read more",
+                    color = DesktopCrimson,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { isTextCardExpanded = !isTextCardExpanded },
+                  )
+                }
               }
             }
           } else {
             val theme = SharedPostRules.themes.firstOrNull { it.id == current.themeId } ?: SharedPostRules.themes.first()
             DesktopPostThemeCanvas(
               theme = theme,
-              modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().height(360.dp).align(Alignment.Center).clip(RoundedCornerShape(22.dp)),
+              modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .heightIn(min = 260.dp, max = if (isTextCardExpanded) 420.dp else 360.dp)
+                .align(Alignment.Center)
+                .clip(RoundedCornerShape(22.dp)),
             ) {
-              Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 260.dp, max = if (isTextCardExpanded) 420.dp else 360.dp)
+                  .padding(32.dp)
+                  .let { m -> if (isTextCardExpanded) m.verticalScroll(rememberScrollState()) else m },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+              ) {
                 val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
                 Text(
-                  text = current.textContent.ifBlank { current.caption.ifBlank { "@${current.authorUsername}" } },
+                  text = cardText,
                   style = desktopPostTextStyle(current.fontOption, ink).copy(textAlign = TextAlign.Center),
+                  maxLines = if (isTextCardExpanded) Int.MAX_VALUE else 5,
+                  overflow = TextOverflow.Ellipsis,
+                  onTextLayout = { res -> if (res.hasVisualOverflow) hasTextOverflow = true },
                 )
+                if (showTextCardToggle) {
+                  Spacer(modifier = Modifier.height(12.dp))
+                  Surface(
+                    onClick = { isTextCardExpanded = !isTextCardExpanded },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.28f),
+                  ) {
+                    Text(
+                      text = if (isTextCardExpanded) "Read less" else "Read more",
+                      color = Color.White,
+                      fontSize = 12.5.sp,
+                      fontWeight = FontWeight.Bold,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                  }
+                }
               }
             }
           }

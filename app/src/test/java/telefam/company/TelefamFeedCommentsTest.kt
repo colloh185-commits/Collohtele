@@ -363,6 +363,68 @@ class TelefamFeedCommentsTest {
     composeRule.waitForIdle()
   }
 
+  @Test
+  fun `threaded comments show only one reply preview initially and expand to show all`() {
+    val root = sampleCommentEntity(
+      id = "c_root_3",
+      username = "parent_user",
+      text = "Root discussion comment",
+      likesCount = 120L,
+      repliesCount = 3L,
+      createdAtMs = 1_000L,
+    )
+    val r1 = sampleCommentEntity(
+      id = "c_reply_a",
+      parentId = "c_root_3",
+      rootId = "c_root_3",
+      depth = 1,
+      username = "reply_one",
+      text = "First preview reply",
+      createdAtMs = 2_000L,
+    )
+    val r2 = sampleCommentEntity(
+      id = "c_reply_b",
+      parentId = "c_root_3",
+      rootId = "c_root_3",
+      depth = 1,
+      username = "reply_two",
+      text = "Second hidden reply",
+      createdAtMs = 3_000L,
+    )
+    val r3 = sampleCommentEntity(
+      id = "c_reply_c",
+      parentId = "c_root_3",
+      rootId = "c_root_3",
+      depth = 1,
+      username = "reply_three",
+      text = "Third hidden reply",
+      createdAtMs = 4_000L,
+    )
+    val post = sampleFeedUiItem("post_1")
+
+    composeRule.setContent {
+      TelefamTheme(themeMode = ThemeMode.DARK) {
+        TelefamCommentsOverlaySheet(
+          state = FeedCommentsUiState(
+            activePost = post,
+            totalComments = 4L,
+            comments = listOf(root, r1, r2, r3),
+            canComment = true,
+          ),
+          controller = commentsController,
+          onOpenAuthorProfile = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("First preview reply").assertIsDisplayed()
+    composeRule.onNodeWithText("Second hidden reply").assertDoesNotExist()
+    composeRule.onNodeWithText("Third hidden reply").assertDoesNotExist()
+    composeRule.onNodeWithTag("comments_lazy_list").performScrollToNode(hasText("View 2 more replies"))
+    composeRule.onNodeWithText("View 2 more replies").assertIsDisplayed()
+  }
+
   private fun setNetworkOnline(online: Boolean) {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     val active = cm.activeNetwork ?: return

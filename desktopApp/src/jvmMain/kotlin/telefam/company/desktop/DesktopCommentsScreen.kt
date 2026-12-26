@@ -511,13 +511,20 @@ fun DesktopCommentsOverlaySheet(
                 itemsIndexed(topLevel, key = { _, item -> item.commentId }) { _, parent ->
                   val childReplies = repliesByParent[parent.commentId].orEmpty()
                   val isHidden = state.hiddenReplyThreadIds.contains(parent.commentId)
-                  val visibleReplies = if (isHidden) emptyList() else childReplies
+                  val isExpanded = state.expandedReplyThreadIds.contains(parent.commentId)
+                  val visibleReplies = when {
+                    isHidden -> emptyList()
+                    isExpanded -> childReplies
+                    else -> childReplies.take(1)
+                  }
+                  val totalReplies = maxOf(parent.repliesCount, childReplies.size.toLong())
+                  val hiddenCount = (totalReplies - visibleReplies.size).coerceAtLeast(0L)
                   Column {
                     DesktopCommentItemRow(
                       comment = parent,
                       postIsOwner = post.isOwner,
                       isNested = false,
-                      showConnectorDown = visibleReplies.isNotEmpty() || (!isHidden && parent.repliesCount > 0),
+                      showConnectorDown = visibleReplies.isNotEmpty() || (!isHidden && totalReplies > 0L),
                       isTranslating = state.translatingCommentIds.contains(parent.commentId),
                       showOriginal = state.showingOriginalIds.contains(parent.commentId),
                       isDark = isDark,
@@ -538,12 +545,11 @@ fun DesktopCommentsOverlaySheet(
 
                     visibleReplies.forEachIndexed { rIdx, rep ->
                       val hasNextSibling = rIdx < visibleReplies.lastIndex
-                      val moreCount = (parent.repliesCount - visibleReplies.size).coerceAtLeast(0L)
                       DesktopCommentItemRow(
                         comment = rep,
                         postIsOwner = post.isOwner,
                         isNested = true,
-                        showConnectorDown = hasNextSibling || moreCount > 0 || state.hasMoreRepliesByParent[parent.commentId] == true,
+                        showConnectorDown = hasNextSibling || hiddenCount > 0 || state.hasMoreRepliesByParent[parent.commentId] == true,
                         isTranslating = state.translatingCommentIds.contains(rep.commentId),
                         showOriginal = state.showingOriginalIds.contains(rep.commentId),
                         isDark = isDark,
@@ -563,11 +569,9 @@ fun DesktopCommentsOverlaySheet(
                       )
                     }
 
-                    val hiddenCount = (parent.repliesCount - childReplies.size).coerceAtLeast(0L)
-                    val isExpanded = state.expandedReplyThreadIds.contains(parent.commentId)
                     val isLoadingReps = state.loadingReplyParentIds.contains(parent.commentId)
                     val hasMoreReps = state.hasMoreRepliesByParent[parent.commentId] == true
-                    if (parent.repliesCount > 0 || childReplies.isNotEmpty()) {
+                    if (totalReplies > 0L || childReplies.isNotEmpty()) {
                       Row(
                         modifier = Modifier.padding(start = 52.dp, top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -576,8 +580,13 @@ fun DesktopCommentsOverlaySheet(
                         if (isLoadingReps) {
                           CircularProgressIndicator(color = DesktopCmtCrimson, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                           Text("Loading replies...", color = secondaryText, fontSize = 11.5.sp)
-                        } else if (isHidden || hiddenCount > 0 || hasMoreReps) {
-                          val countToShow = if (isHidden) parent.repliesCount.coerceAtLeast(childReplies.size.toLong()) else hiddenCount.coerceAtLeast(1L)
+                        } else if (isHidden || hiddenCount > 0L || hasMoreReps) {
+                          val countToShow = if (isHidden) totalReplies else hiddenCount.coerceAtLeast(1L)
+                          val suffix = if (visibleReplies.isNotEmpty() && !isHidden) {
+                            if (countToShow == 1L) "more reply" else "more replies"
+                          } else {
+                            if (countToShow == 1L) "reply" else "replies"
+                          }
                           Surface(
                             onClick = { controller.loadMoreReplies(parent.commentId) },
                             shape = RoundedCornerShape(14.dp),
@@ -590,7 +599,7 @@ fun DesktopCommentsOverlaySheet(
                               horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                               Text(
-                                text = "View $countToShow ${if (countToShow == 1L) "reply" else "replies"}",
+                                text = "View $countToShow $suffix",
                                 color = DesktopCmtCrimson,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -599,7 +608,7 @@ fun DesktopCommentsOverlaySheet(
                             }
                           }
                         }
-                        if (!isHidden && (isExpanded || childReplies.isNotEmpty())) {
+                        if (!isHidden && isExpanded && (childReplies.isNotEmpty() || totalReplies > 0L)) {
                           Surface(
                             onClick = { controller.hideReplies(parent.commentId) },
                             shape = RoundedCornerShape(14.dp),

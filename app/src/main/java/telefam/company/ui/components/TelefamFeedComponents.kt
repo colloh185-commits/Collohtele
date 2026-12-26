@@ -634,6 +634,7 @@ fun FeedMoreOptionsSheet(
                 PostPrivacy.PUBLIC -> stringResource(R.string.feed_privacy_public)
                 PostPrivacy.FRIENDS -> stringResource(R.string.feed_privacy_friends)
                 PostPrivacy.PRIVATE -> stringResource(R.string.feed_privacy_private)
+                PostPrivacy.SUBSCRIBERS -> PostPrivacy.SUBSCRIBERS.label
               },
               color = TelefamCrimson,
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -657,6 +658,7 @@ fun FeedMoreOptionsSheet(
                 PostPrivacy.PUBLIC -> stringResource(R.string.feed_privacy_public)
                 PostPrivacy.FRIENDS -> stringResource(R.string.feed_privacy_friends)
                 PostPrivacy.PRIVATE -> stringResource(R.string.feed_privacy_private)
+                PostPrivacy.SUBSCRIBERS -> PostPrivacy.SUBSCRIBERS.label
               }
               Row(
                 modifier = Modifier
@@ -911,6 +913,15 @@ fun FeedPrivacySvgIcon(
           lineTo(w * 0.68f, h * 0.44f)
         }
         drawPath(shackle, color = tint, style = stroke)
+      }
+      PostPrivacy.SUBSCRIBERS -> {
+        drawCircle(color = tint, radius = w * 0.16f, center = Offset(w * 0.50f, h * 0.34f), style = stroke)
+        val arc = Path().apply {
+          moveTo(w * 0.18f, h * 0.82f)
+          quadraticTo(w * 0.24f, h * 0.56f, w * 0.50f, h * 0.56f)
+          quadraticTo(w * 0.76f, h * 0.56f, w * 0.82f, h * 0.82f)
+        }
+        drawPath(arc, color = tint, style = stroke)
       }
     }
   }

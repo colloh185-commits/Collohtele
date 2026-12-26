@@ -89,13 +89,17 @@ func (h *Handler) handleTranslatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	author := h.resolveAuthorSummary(claims.UserID, post.AuthorUserID)
+	targetLang := strings.TrimSpace(req.TargetLang)
+	if targetLang == "" {
+		targetLang = strings.TrimSpace(req.TargetLanguage)
+	}
 	resp, err := h.ensurePostTranslateEngine().TranslatePost(
 		r.Context(),
 		claims.UserID,
 		post,
 		author,
 		func(a, b string) bool { return h.feeds.IsBlocked(a, b) },
-		req.TargetLang,
+		targetLang,
 	)
 	if err != nil {
 		switch {

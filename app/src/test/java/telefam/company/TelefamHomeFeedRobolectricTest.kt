@@ -123,7 +123,7 @@ class TelefamHomeFeedRobolectricTest {
     assertTrue(TelefamPostRules.isPlainTheme("plain"))
     assertTrue(TelefamPostRules.isPlainTheme(" PLAIN "))
     assertFalse(TelefamPostRules.isPlainTheme("crimson"))
-    assertEquals(2200, TelefamPostRules.maxCharsForTheme("plain"))
+    assertEquals(5000, TelefamPostRules.maxCharsForTheme("plain"))
     assertEquals(280, TelefamPostRules.maxCharsForTheme("crimson"))
 
     assertEquals(1.45f, computeAdaptivePhotoRatio(0, 0), 0.001f)
@@ -452,6 +452,94 @@ class TelefamHomeFeedRobolectricTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("contacts_back_button").assertIsDisplayed().performClick()
     assertTrue(backedOut)
+  }
+
+  @Test
+  fun `home feed themed long text post shows read more toggle and pull refresh container`() {
+    val longThemed = sampleUiItem(
+      postId = "p_themed_long",
+      mode = PostMode.TEXT,
+      themeId = "crimson",
+      textContent = "Word ".repeat(60).trim(),
+    )
+    var toggledId: String? = null
+    composeRule.setContent {
+      TelefamTheme(themeMode = ThemeMode.LIGHT) {
+        TelefamHomeFeedScreen(
+          homeState = HomeFeedUiState(
+            activeTab = FeedTab.FOR_YOU,
+            forYouItems = listOf(longThemed),
+            isRefreshing = true,
+          ),
+          onSelectTab = {},
+          onRefresh = {},
+          onLoadMore = {},
+          onToggleReadMore = { toggledId = it },
+          onTranslatePost = {},
+          onOpenPhotoGallery = { _, _ -> },
+          onOpenAuthorProfile = {},
+          onToggleLike = { _, _ -> },
+          onCommentClick = {},
+          onShareRecorded = {},
+          onToggleFavourite = { _, _ -> },
+          onToggleRepost = { _, _ -> },
+          onNotInterested = {},
+          onReportPost = { _, _ -> },
+          onBlockAuthor = { _, _ -> },
+          onMuteAuthor = {},
+          onEditOwnerPost = {},
+          onChangePostPrivacy = { _, _ -> },
+          onDeleteOwnerPost = {},
+          onTapHashtag = { _, _ -> },
+          onTapAudio = { _, _ -> },
+          onShowToast = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("home_feed_pull_refresh").assertIsDisplayed()
+    composeRule.onNodeWithTag("home_read_more_p_themed_long").assertIsDisplayed().performClick()
+    assertEquals("p_themed_long", toggledId)
+  }
+
+  @Test
+  fun `viewmodel recordPostViewOnce deduplicates duplicate views in the same session`() = runTest {
+    setNetworkOnline(false)
+    networkMonitor.refreshStatus()
+    val vmStore = androidx.lifecycle.ViewModelStore()
+    val vm = androidx.lifecycle.ViewModelProvider(
+      vmStore,
+      object : androidx.lifecycle.ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+          telefam.company.ui.viewmodel.TelefamViewModel(repository) as T
+      },
+    )[telefam.company.ui.viewmodel.TelefamViewModel::class.java]
+    try {
+      // Wait for initial auth session observation
+      var spins = 0
+      while (!vm.uiState.value.isAuthenticated && spins < 30) {
+        shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(20)
+        spins++
+      }
+      assertTrue(vm.uiState.value.isAuthenticated)
+      vm.recordPostViewOnce("p_view_1")
+      vm.recordPostViewOnce("p_view_1")
+      vm.recordPostViewOnce("p_view_2")
+      spins = 0
+      while (db.telefamDao().getReadyFeedInteractions(Long.MAX_VALUE, 20).size < 2 && spins < 30) {
+        shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(20)
+        spins++
+      }
+      val ops = db.telefamDao().getReadyFeedInteractions(Long.MAX_VALUE, 20)
+      assertEquals(1, ops.count { it.postId == "p_view_1" && it.action == "view" })
+      assertEquals(1, ops.count { it.postId == "p_view_2" && it.action == "view" })
+    } finally {
+      vmStore.clear()
+    }
   }
 
   private fun setNetworkOnline(online: Boolean) {

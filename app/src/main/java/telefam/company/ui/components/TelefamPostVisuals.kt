@@ -195,6 +195,39 @@ fun PostThemeCanvasBox(
             }
             drawPath(ridge, color = Color(0xFF06101B).copy(alpha = 0.65f))
           }
+          "scene_sunset" -> {
+            // Glowing sun & horizon water reflection matching Reference 1 sunset tile
+            drawCircle(
+              color = accent.copy(alpha = 0.42f),
+              radius = w * 0.28f,
+              center = Offset(w * 0.50f, h * 0.52f),
+            )
+            drawCircle(
+              color = Color(0xFFFFF3B0).copy(alpha = 0.90f),
+              radius = w * 0.13f,
+              center = Offset(w * 0.50f, h * 0.54f),
+            )
+            val water = Path().apply {
+              moveTo(0f, h * 0.64f)
+              lineTo(w, h * 0.64f)
+              lineTo(w, h)
+              lineTo(0f, h)
+              close()
+            }
+            drawPath(water, color = Color(0xFF14284B).copy(alpha = 0.85f))
+            drawLine(
+              color = accent.copy(alpha = 0.72f),
+              start = Offset(w * 0.34f, h * 0.72f),
+              end = Offset(w * 0.66f, h * 0.72f),
+              strokeWidth = 4f,
+            )
+            drawLine(
+              color = accent.copy(alpha = 0.42f),
+              start = Offset(w * 0.40f, h * 0.80f),
+              end = Offset(w * 0.60f, h * 0.80f),
+              strokeWidth = 3f,
+            )
+          }
           "scene_crimson_silk" -> {
             val wave1 = Path().apply {
               moveTo(0f, h * 0.30f)

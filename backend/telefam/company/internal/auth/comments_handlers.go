@@ -257,14 +257,19 @@ func (h *Handler) handleToggleCommentLike(w http.ResponseWriter, r *http.Request
 	}
 	commentID := security.SanitizeText(r.PathValue("commentId"), 80, false)
 	var body struct {
-		Like *bool `json:"like,omitempty"`
+		Like  *bool `json:"like,omitempty"`
+		Value *bool `json:"value,omitempty"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body)
 	}
+	wantLike := body.Like
+	if wantLike == nil {
+		wantLike = body.Value
+	}
 	resp, err := h.ensureCommentsEngine().ToggleLikeComment(claims.UserID, commentID, func(postID string) (feeds.CommentContext, bool) {
 		return h.buildCommentContext(claims.UserID, postID)
-	}, body.Like)
+	}, wantLike)
 	if err != nil {
 		writeCommentErr(w, err)
 		return
@@ -280,13 +285,18 @@ func (h *Handler) handleToggleCommentPin(w http.ResponseWriter, r *http.Request)
 	commentID := security.SanitizeText(r.PathValue("commentId"), 80, false)
 	var body struct {
 		Pinned *bool `json:"pinned,omitempty"`
+		Value  *bool `json:"value,omitempty"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body)
 	}
+	wantPinned := body.Pinned
+	if wantPinned == nil {
+		wantPinned = body.Value
+	}
 	resp, err := h.ensureCommentsEngine().TogglePinComment(claims.UserID, commentID, func(postID string) (feeds.CommentContext, bool) {
 		return h.buildCommentContext(claims.UserID, postID)
-	}, body.Pinned)
+	}, wantPinned)
 	if err != nil {
 		writeCommentErr(w, err)
 		return
@@ -349,11 +359,15 @@ func (h *Handler) handleTranslatePostComment(w http.ResponseWriter, r *http.Requ
 		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "decode_translate_comment", err, sanitizer.GenericErrorMessage)
 		return
 	}
+	targetLang := strings.TrimSpace(req.TargetLang)
+	if targetLang == "" {
+		targetLang = strings.TrimSpace(req.TargetLanguage)
+	}
 	resp, err := h.ensureCommentsEngine().TranslateComment(
 		r.Context(),
 		claims.UserID,
 		commentID,
-		req.TargetLang,
+		targetLang,
 		func(postID string) (feeds.CommentContext, bool) {
 			return h.buildCommentContext(claims.UserID, postID)
 		},

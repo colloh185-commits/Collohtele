@@ -139,7 +139,8 @@ type ReportCommentRequest struct {
 }
 
 type TranslateCommentRequest struct {
-	TargetLang string `json:"target_lang"`
+	TargetLang     string `json:"target_lang"`
+	TargetLanguage string `json:"target_language,omitempty"`
 }
 
 type CommentContext struct {
@@ -713,9 +714,20 @@ func (c *CommentEngine) TogglePinComment(
 		return CommentMutationResponse{}, ErrCommentForbidden
 	}
 
+	now := c.nowMs()
 	nextPin := !sc.IsPinned
 	if wantPinned != nil {
 		nextPin = *wantPinned
+	}
+	if nextPin {
+		for _, cid := range c.postCommentIDs[sc.PostID] {
+			other := c.commentsByID[cid]
+			if other != nil && other.CommentID != sc.CommentID && other.IsPinned {
+				other.IsPinned = false
+				other.PinnedByUserID = ""
+				other.UpdatedAtMs = now
+			}
+		}
 	}
 	sc.IsPinned = nextPin
 	if nextPin {
@@ -723,7 +735,7 @@ func (c *CommentEngine) TogglePinComment(
 	} else {
 		sc.PinnedByUserID = ""
 	}
-	sc.UpdatedAtMs = c.nowMs()
+	sc.UpdatedAtMs = now
 
 	dto := c.buildCommentDTOLocked(callerID, sc, ctx, true)
 	return CommentMutationResponse{
@@ -930,7 +942,7 @@ func (c *CommentEngine) buildCommentDTOLocked(
 		c.collectVisibleDescendantsLocked(viewerID, sc.CommentID, ctx.IsBlocked, &descendants)
 		totalReplies = int64(len(descendants))
 		if includePreviewReplies && len(descendants) > 0 {
-			limit := min(2, len(descendants))
+			limit := min(1, len(descendants))
 			preview = make([]CommentItemDTO, 0, limit)
 			for i := 0; i < limit; i++ {
 				preview = append(preview, c.buildCommentDTOLocked(viewerID, descendants[i], ctx, false))

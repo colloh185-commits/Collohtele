@@ -124,8 +124,13 @@ final class TelefamIosPostStore: ObservableObject {
     @Published var mode: TelefamIosPostMode = .text
     @Published var textContent: String = ""
     @Published var caption: String = ""
-    @Published var selectedThemeId: String = "crimson"
+    @Published var selectedThemeId: String = "plain"
     @Published var selectedFont: TelefamIosPostFont = .classic
+    @Published var privacy: String = "public" // public | friends | private | subscribers
+    @Published var allowComments: Bool = true
+    @Published var whoCanComment: String = "everyone"
+    @Published var allowDownloads: Bool = true
+    @Published var aiGenerated: Bool = false
     @Published var selectedPhotos: [UIImage] = []
     @Published var videoURL: URL? = nil
     @Published var videoFrames: [TelefamIosVideoFrame] = []
@@ -516,7 +521,12 @@ final class TelefamIosPostStore: ObservableObject {
             "trim_start_ms": Int64(trimStartSec * 1000),
             "trim_end_ms": Int64(trimEndSec * 1000),
             "mute_original_audio": muteOriginalAudio,
-            "content_id": resolvedContentID
+            "content_id": resolvedContentID,
+            "privacy": privacy,
+            "allow_comments": allowComments,
+            "who_can_comment": allowComments ? whoCanComment : "none",
+            "allow_downloads": allowDownloads,
+            "ai_generated": aiGenerated
         ]
         if let song = selectedSong {
             payload["song"] = [

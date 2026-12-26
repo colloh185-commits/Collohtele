@@ -37,8 +37,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -48,17 +50,20 @@ import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -87,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.telefam.company.app.BuildConfig
 import com.telefam.company.app.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import telefam.company.core.FeedTab
 import telefam.company.core.PostMode
@@ -113,6 +119,7 @@ import telefam.company.ui.viewmodel.PostTranslationState
 import kotlin.math.cos
 import kotlin.math.sin
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TelefamHomeFeedScreen(
   homeState: HomeFeedUiState,
@@ -138,11 +145,13 @@ fun TelefamHomeFeedScreen(
   onDeleteOwnerPost: (String) -> Unit,
   onTapHashtag: (String, PostMode) -> Unit,
   onTapAudio: (PostSongTrack, PostMode) -> Unit,
+  onPostViewed: (String) -> Unit = {},
   onShowToast: (String) -> Unit,
 ) {
   val context = LocalContext.current
   val items = homeState.activeItems
   val listState = rememberLazyListState()
+  val latestOnPostViewed by rememberUpdatedState(onPostViewed)
 
   var shareSheetItem by remember { mutableStateOf<FeedUiItem?>(null) }
   var moreSheetItem by remember { mutableStateOf<FeedUiItem?>(null) }
@@ -158,6 +167,20 @@ fun TelefamHomeFeedScreen(
           lastVisible >= items.size - 4
         ) {
           onLoadMore()
+        }
+      }
+  }
+
+  LaunchedEffect(listState, items) {
+    if (items.isEmpty()) return@LaunchedEffect
+    snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+      .distinctUntilChanged()
+      .collect { indices ->
+        if (indices.isNotEmpty()) {
+          delay(450L)
+          listState.layoutInfo.visibleItemsInfo.forEach { info ->
+            items.getOrNull(info.index)?.let { latestOnPostViewed(it.postId) }
+          }
         }
       }
   }
@@ -217,44 +240,54 @@ fun TelefamHomeFeedScreen(
       }
     }
 
-    BoxWithConstraints(
+    PullToRefreshBox(
+      isRefreshing = homeState.isRefreshing,
+      onRefresh = onRefresh,
       modifier = Modifier
         .weight(1f)
-        .fillMaxWidth(),
-      contentAlignment = Alignment.TopCenter,
+        .fillMaxWidth()
+        .testTag("home_feed_pull_refresh"),
     ) {
-      val contentMaxWidth = if (maxWidth >= 680.dp) 640.dp else maxWidth
+      BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+      ) {
+        val contentMaxWidth = if (maxWidth >= 680.dp) 640.dp else maxWidth
+        val minViewportHeight = maxHeight
 
-      when {
-        homeState.isLoading && items.isEmpty() -> {
-          HomeFeedSkeletonList(
-            bottomChromePadding = bottomChromePadding,
-            modifier = Modifier.widthIn(max = contentMaxWidth),
-          )
-        }
-
-        homeState.networkError && items.isEmpty() -> {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(bottom = bottomChromePadding),
-            contentAlignment = Alignment.Center,
-          ) {
-            TelefamNetworkErrorView(
-              isRetrying = homeState.isLoading,
-              onRetry = onRefresh,
+        when {
+          homeState.isLoading && items.isEmpty() -> {
+            HomeFeedSkeletonList(
+              bottomChromePadding = bottomChromePadding,
+              modifier = Modifier.widthIn(max = contentMaxWidth),
             )
           }
-        }
 
-        items.isEmpty() -> {
-          HomeFeedEmptyState(
-            onRefresh = onRefresh,
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(bottom = bottomChromePadding),
-          )
-        }
+          homeState.networkError && items.isEmpty() -> {
+            TelefamNetworkErrorView(
+              isRetrying = homeState.isLoading || homeState.isRefreshing,
+              onRetry = onRefresh,
+              modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = bottomChromePadding),
+            )
+          }
+
+          items.isEmpty() -> {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            ) {
+              HomeFeedEmptyState(
+                onRefresh = onRefresh,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = minViewportHeight)
+                  .padding(bottom = bottomChromePadding),
+              )
+            }
+          }
 
         else -> {
           LazyColumn(
@@ -311,6 +344,7 @@ fun TelefamHomeFeedScreen(
       }
     }
   }
+}
 
   shareSheetItem?.let { item ->
     val configuredBase = BuildConfig.TELEFAM_API_BASE_URL.trim().trimEnd('/')
@@ -489,6 +523,7 @@ private fun HomeFeedPostCard(
             PostPrivacy.PUBLIC -> stringResource(R.string.feed_privacy_public)
             PostPrivacy.FRIENDS -> stringResource(R.string.feed_privacy_friends)
             PostPrivacy.PRIVATE -> stringResource(R.string.feed_privacy_private)
+            PostPrivacy.SUBSCRIBERS -> PostPrivacy.SUBSCRIBERS.label
           }
           val metaText = if (relTime.isNotBlank()) "$relTime · $privacyLabel" else privacyLabel
           Row(
@@ -538,28 +573,58 @@ private fun HomeFeedPostCard(
       if (item.mode == PostMode.TEXT && !TelefamPostRules.isPlainTheme(item.themeId)) {
         val theme = TelefamPostRules.findTheme(item.themeId)
         val ink = if (theme.isLightInk) Color.White else Color(0xFF1C1F26)
-        PostThemeCanvasBox(
-          theme = theme,
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 200.dp)
-            .clip(RoundedCornerShape(14.dp)),
-        ) {
-          Box(
+        var hasOverflow by remember(item.postId, activeBodyText) { mutableStateOf(false) }
+        val shouldShowToggle = isExpanded ||
+          hasOverflow ||
+          activeBodyText.length > 140 ||
+          activeBodyText.count { it == '\n' } >= 4
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          PostThemeCanvasBox(
+            theme = theme,
             modifier = Modifier
               .fillMaxWidth()
               .heightIn(min = 200.dp)
-              .padding(20.dp),
-            contentAlignment = Alignment.Center,
+              .clip(RoundedCornerShape(14.dp)),
           ) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp)
+                .padding(20.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = activeBodyText,
+                style = postCardTextStyle(item.fontOption, ink).copy(
+                  fontSize = 22.sp,
+                  lineHeight = 30.sp,
+                  textAlign = TextAlign.Center,
+                ),
+                maxLines = if (isExpanded) Int.MAX_VALUE else 5,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { result ->
+                  if (result.hasVisualOverflow) hasOverflow = true
+                },
+                modifier = Modifier.testTag("home_post_text_${item.postId}"),
+              )
+            }
+          }
+          if (shouldShowToggle) {
             Text(
-              text = activeBodyText,
-              style = postCardTextStyle(item.fontOption, ink).copy(
-                fontSize = 22.sp,
-                lineHeight = 30.sp,
-                textAlign = TextAlign.Center,
-              ),
-              modifier = Modifier.testTag("home_post_text_${item.postId}"),
+              text = if (isExpanded) {
+                stringResource(R.string.feed_read_less)
+              } else {
+                stringResource(R.string.feed_read_more)
+              },
+              color = TelefamCrimson,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleReadMore)
+                .padding(vertical = 2.dp, horizontal = 2.dp)
+                .testTag("home_read_more_${item.postId}"),
             )
           }
         }

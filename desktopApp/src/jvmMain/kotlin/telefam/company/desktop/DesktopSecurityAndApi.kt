@@ -1580,7 +1580,7 @@ class DesktopApiClient(
   fun translatePost(postId: String, targetLanguage: String): DesktopApiOutcome<DesktopFeedTranslation> {
     val cleanId = postId.trim()
     val cleanLang = targetLanguage.trim().ifBlank { "en" }
-    val body = "{\"target_language\":\"${DesktopJson.escape(cleanLang)}\"}"
+    val body = "{\"target_lang\":\"${DesktopJson.escape(cleanLang)}\"}"
     val resp = executeRaw(
       method = "POST",
       path = "/v1/posts/${URLEncoder.encode(cleanId, StandardCharsets.UTF_8)}/translate",
@@ -1594,8 +1594,12 @@ class DesktopApiClient(
     return DesktopApiOutcome.Ok(
       DesktopFeedTranslation(
         translatedText = DesktopJson.str(map, "translated_text"),
-        detectedLanguage = DesktopJson.str(map, "detected_language"),
-        targetLanguage = DesktopJson.str(map, "target_language").ifBlank { cleanLang },
+        detectedLanguage = DesktopJson.str(map, "detected_lang")
+          .ifBlank { DesktopJson.str(map, "detected_language") }
+          .ifBlank { DesktopJson.str(map, "source_lang") },
+        targetLanguage = DesktopJson.str(map, "target_lang")
+          .ifBlank { DesktopJson.str(map, "target_language") }
+          .ifBlank { cleanLang },
       ),
     )
   }

@@ -23,6 +23,7 @@ import (
 	"telefam.company/backend/internal/mailer"
 	"telefam.company/backend/internal/media"
 	"telefam.company/backend/internal/moderation"
+	"telefam.company/backend/internal/postpipeline"
 	"telefam.company/backend/internal/posts"
 	"telefam.company/backend/internal/ratelimit"
 	"telefam.company/backend/internal/security"
@@ -206,6 +207,7 @@ type Handler struct {
 	chat                *chat.Service
 	stars               *stars.Service
 	moderation          *moderation.Service
+	postPipeline        *postpipeline.Service
 	mu                  sync.Mutex
 	profiles            map[string]storedProfile
 	usernames           map[string]string
@@ -329,6 +331,13 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/posts/{id}", h.handleUpdatePost)
 	mux.HandleFunc("DELETE /v1/posts/{id}", h.handleDeletePost)
 	mux.HandleFunc("POST /v1/posts/{id}/translate", h.handleTranslatePost)
+	mux.HandleFunc("POST /v1/posts/uploads/init", h.handleInitChunkedUpload)
+	mux.HandleFunc("PUT /v1/posts/uploads/{uploadId}/chunks/{index}", h.handleUploadChunk)
+	mux.HandleFunc("POST /v1/posts/uploads/{uploadId}/complete", h.handleCompleteChunkedUpload)
+	mux.HandleFunc("GET /v1/posts/uploads/{uploadId}/status", h.handleGetUploadStatus)
+	mux.HandleFunc("DELETE /v1/posts/uploads/{uploadId}", h.handleCancelUpload)
+	mux.HandleFunc("POST /v1/posts/duplicates/{claimId}/action", h.handleDuplicateClaimAction)
+	mux.HandleFunc("POST /v1/posts/appeals", h.handleSubmitContentAppeal)
 	mux.HandleFunc("GET /v1/notifications", h.handleListNotifications)
 	mux.HandleFunc("POST /v1/notifications/read", h.handleMarkNotificationsRead)
 	mux.HandleFunc("GET /v1/feeds", h.handleGetFeeds)
@@ -1963,10 +1972,76 @@ func (h *Handler) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 	}
 
+	// Zero-cost bad-word pre-filter + batched Omni Moderation (never trusts client values).
+	cleanText, changedText := postpipeline.FilterBadWords(req.TextContent)
+	cleanCap, changedCap := postpipeline.FilterBadWords(req.Caption)
+	req.TextContent = cleanText
+	req.Caption = cleanCap
+	pp := h.ensurePostPipeline()
+	combinedForMod := strings.TrimSpace(req.TextContent + "\n" + req.Caption + "\n" + req.TranscriptText)
+	modRes := pp.ModerateOmni(r.Context(), combinedForMod, nil, changedText || changedCap)
+	if modRes.IllegalContent {
+		h.audit.Record(claims.UserID, "post_blocked_illegal", deviceFP, ipFP, map[string]string{
+			"reason": modRes.Reason,
+		})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"success":    false,
+			"blocked":    true,
+			"can_appeal": true,
+			"message":    "Content violates safety guidelines",
+		})
+		return
+	}
+	req.InternalModerationStatus = modRes.InternalStatus
+	req.InternalModerationReason = modRes.Reason
+	if req.DuplicateClaimID != "" {
+		// Near-duplicate "Post anyway" publishes with hidden review flag unless illegal.
+		req.InternalReviewFlagged = true
+		if req.InternalModerationStatus == postpipeline.ModerationApproved {
+			req.InternalModerationStatus = postpipeline.ModerationReviewFlagged
+		}
+	}
+	req.Topics = postpipeline.ExtractTopics(req.TextContent+" "+req.Caption, req.Hashtags, req.TranscriptText)
+
 	created, err := h.posts.CreatePost(claims.UserID, req, renditions)
 	if err != nil {
 		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "create_post", err, sanitizer.GenericErrorMessage)
 		return
+	}
+
+	// Register content fingerprint for future cross-user duplicate checks.
+	if created.ContentID != "" {
+		h.mu.Lock()
+		prof := h.profiles[claims.UserID]
+		h.mu.Unlock()
+		ownerName := prof.FullName
+		if ownerName == "" {
+			ownerName = prof.Username
+		}
+		avatarURL := ""
+		if prof.AvatarMediaID != "" {
+			avatarURL = "/v1/media/avatar/" + prof.AvatarMediaID
+		}
+		previewURL := ""
+		if created.ThumbnailMediaID != "" {
+			previewURL = "/v1/media/asset/" + created.ThumbnailMediaID
+		} else if len(created.PhotoMediaIDs) > 0 {
+			previewURL = "/v1/media/asset/" + created.PhotoMediaIDs[0]
+		}
+		pp.RegisterFingerprints([]postpipeline.FingerprintRecord{{
+			FingerprintID: "fp_" + created.PostID,
+			MediaID:       created.VideoMediaID,
+			PostID:        created.PostID,
+			OwnerUserID:   claims.UserID,
+			MediaKind:     string(created.Mode),
+			DHashHex:      "",
+			Sha256Hex:     created.ContentID,
+			ContentID:     created.ContentID,
+			PreviewURL:    previewURL,
+			OwnerName:     ownerName,
+			OwnerAvatar:   avatarURL,
+			CreatedAtMs:   created.CreatedAtMs,
+		}})
 	}
 
 	h.audit.Record(claims.UserID, "post_created", deviceFP, ipFP, map[string]string{

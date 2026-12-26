@@ -65,6 +65,18 @@
     <string name="nav_profile">Profile</string>
     <string name="coming_soon_title">Coming soon</string>
     <string name="coming_soon_subtitle">This feature is on the way in an upcoming Telefam update.</string>
+    <string name="chats_title">Chats</string>
+    <string name="chats_filter_all">All</string>
+    <string name="chats_filter_groups">Groups</string>
+    <string name="chats_filter_channels">Channels</string>
+    <string name="chats_preview_photo">Photo</string>
+    <string name="chats_preview_video">Video</string>
+    <string name="chats_preview_voice">Voice</string>
+    <string name="chats_preview_gif">GIF</string>
+    <string name="chats_preview_sticker">Sticker</string>
+    <string name="cd_settings">Settings</string>
+    <string name="cd_new_chat">New chat</string>
+    <string name="cd_online">Online</string>
 
     <!-- Contacts Screen -->
     <string name="contacts_search_placeholder">Search by name or username</string>
@@ -541,4 +553,51 @@
     <string name="mod_disabled_subtitle">Your account has been permanently disabled after exhausting appeal attempts. Access to Telefam features cannot be restored.</string>
     <string name="mod_status_badge_disabled">Disabled</string>
     <string name="mod_sign_out_btn">Sign Out</string>
+
+    <!-- Redesigned Create Post & Upload Progress -->
+    <string name="create_post_title">Create Post</string>
+    <string name="create_post_add_photos">Add Photos</string>
+    <string name="create_post_add_video">Add Video</string>
+    <string name="create_post_background">Background</string>
+    <string name="create_post_fonts">Fonts</string>
+    <string name="create_post_settings">Settings</string>
+    <string name="create_post_who_can_see">Who can see this post?</string>
+    <string name="create_post_allow_comments">Allow comments</string>
+    <string name="create_post_who_can_comment">Who can comment</string>
+    <string name="create_post_allow_downloads">Allow downloads</string>
+    <string name="create_post_ai_content">AI-generated content</string>
+    <string name="create_post_cta">Post</string>
+    <string name="create_post_add_song">Song</string>
+    <string name="create_post_tag_friends">Tag</string>
+    <string name="create_post_cover">Cover</string>
+    <string name="create_post_custom_cover">Upload cover</string>
+    <string name="create_post_auto_trimmed">Auto-trimmed to fit 200 MB</string>
+    <string name="create_post_ph_1">What\'s on your mind?</string>
+    <string name="create_post_ph_2">Share a moment…</string>
+    <string name="create_post_ph_3">Post an update…</string>
+    <string name="create_post_ph_4">Write something inspiring…</string>
+    <string name="cd_post_emoji">Emoji</string>
+    <string name="cd_post_visibility">Post visibility</string>
+    <string name="cd_post_verified">Verified</string>
+    <string name="post_progress_title">Posting your content...</string>
+    <string name="post_progress_done_title">Posted</string>
+    <string name="post_progress_failed_title">Upload failed</string>
+    <string name="post_progress_subtitle">Please wait while we publish your post</string>
+    <string name="post_step_uploading_title">Uploading media</string>
+    <string name="post_step_processing_title">Processing content</string>
+    <string name="post_step_processing_sub">Adding details...</string>
+    <string name="post_step_publishing_title">Publishing post</string>
+    <string name="post_step_publishing_sub">Almost done...</string>
+    <string name="post_progress_wait_chip">This may take a few seconds</string>
+    <string name="post_ready_photo">Photo ready</string>
+    <string name="post_ready_photos">%1$d photos ready</string>
+    <string name="post_ready_video">Video ready</string>
+    <string name="post_ready_text">Text ready</string>
+    <string name="post_blocked_title">Post blocked</string>
+    <string name="post_duplicate_title">Matching content found</string>
+    <string name="post_duplicate_preview_cd">Original content preview</string>
+    <string name="post_duplicate_unknown_owner">Original creator</string>
+    <string name="post_duplicate_remove">Remove</string>
+    <string name="post_duplicate_appeal">Appeal</string>
+    <string name="post_duplicate_post_anyway">Post anyway</string>
 </resources>

@@ -326,6 +326,7 @@ internal fun DesktopHomeFeedScreen(
   onDeleteOwnerPost: (String) -> Unit,
   onTapHashtag: (String, SharedPostMode) -> Unit,
   onTapAudio: (SharedSongTrack, SharedPostMode) -> Unit,
+  onPostViewed: (String) -> Unit = {},
 ) {
   val listState = rememberLazyListState()
   var menuPost by remember { mutableStateOf<DesktopFeedPost?>(null) }
@@ -343,6 +344,19 @@ internal fun DesktopHomeFeedScreen(
         onLoadMore()
       }
     }
+  }
+
+  LaunchedEffect(listState, items) {
+    if (items.isEmpty()) return@LaunchedEffect
+    snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+      .collect { indices ->
+        if (indices.isNotEmpty()) {
+          kotlinx.coroutines.delay(450L)
+          listState.layoutInfo.visibleItemsInfo.forEach { info ->
+            items.getOrNull(info.index)?.let { onPostViewed(it.postId) }
+          }
+        }
+      }
   }
 
   Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -754,6 +768,7 @@ private fun DesktopHomePostCard(
               SharedPostPrivacy.PUBLIC -> DesktopIconKind.GLOBE
               SharedPostPrivacy.FRIENDS -> DesktopIconKind.FRIENDS_GROUP
               SharedPostPrivacy.PRIVATE -> DesktopIconKind.LOCK
+              SharedPostPrivacy.SUBSCRIBERS -> DesktopIconKind.FRIENDS_GROUP
             }
             DesktopSvgIcon(privIcon, MaterialTheme.colorScheme.onSurfaceVariant, 12.5.dp)
           }
@@ -776,12 +791,15 @@ private fun DesktopHomePostCard(
           theme = theme,
           modifier = Modifier
             .fillMaxWidth()
-            .height(260.dp)
+            .heightIn(min = 240.dp)
             .clip(RoundedCornerShape(16.dp)),
         ) {
           val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
           Box(
-            modifier = Modifier.fillMaxSize().padding(22.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 240.dp)
+              .padding(22.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
@@ -790,31 +808,52 @@ private fun DesktopHomePostCard(
                 fontSize = 22.sp,
                 textAlign = TextAlign.Center,
               ),
-              maxLines = 8,
+              maxLines = if (isTextExpanded) Int.MAX_VALUE else 5,
               overflow = TextOverflow.Ellipsis,
+              onTextLayout = { res ->
+                if (res.hasVisualOverflow) textOverflowDetected = true
+              },
             )
           }
         }
+        val canExpand = textOverflowDetected || isTextExpanded || displayText.length > 140 || displayText.count { it == '\n' } >= 4
         if (rawBody.isNotBlank()) {
           Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-              .clip(RoundedCornerShape(6.dp))
-              .clickable(enabled = !isTranslating, onClick = triggerTranslate)
-              .padding(vertical = 2.dp, horizontal = 2.dp),
           ) {
-            DesktopCommentLucideIcon(DesktopCommentLucide.TRANSLATE, HomeBrandCrimson, 14.dp)
-            Text(
-              text = when {
-                isTranslating -> "Translating..."
-                showTranslated -> "See original"
-                else -> "Translate"
-              },
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              fontSize = 12.5.sp,
-              fontWeight = FontWeight.SemiBold,
-            )
+            if (canExpand) {
+              Text(
+                text = if (isTextExpanded) "Read less" else "Read more",
+                color = HomeBrandCrimson,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(6.dp))
+                  .clickable { isTextExpanded = !isTextExpanded }
+                  .padding(vertical = 2.dp),
+              )
+            }
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = !isTranslating, onClick = triggerTranslate)
+                .padding(vertical = 2.dp, horizontal = 2.dp),
+            ) {
+              DesktopCommentLucideIcon(DesktopCommentLucide.TRANSLATE, HomeBrandCrimson, 14.dp)
+              Text(
+                text = when {
+                  isTranslating -> "Translating..."
+                  showTranslated -> "See original"
+                  else -> "Translate"
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
           }
         }
       } else if (rawBody.isNotBlank()) {

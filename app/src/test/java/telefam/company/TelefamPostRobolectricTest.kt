@@ -213,7 +213,7 @@ class TelefamPostRobolectricTest {
   }
 
   @Test
-  fun `photo compression renames with uuid computes fingerprints and caps at 10 photos`() = runTest {
+  fun `photo compression renames with uuid computes fingerprints and caps at 20 photos`() = runTest {
     val bmp = Bitmap.createBitmap(2000, 1200, Bitmap.Config.ARGB_8888).apply {
       eraseColor(Color.RED)
     }
@@ -228,8 +228,8 @@ class TelefamPostRobolectricTest {
     assertTrue(File(processed.localFilePath).name.endsWith(".jpg"))
     assertTrue(runCatching { UUID.fromString(processed.localId) }.isSuccess)
 
-    // Verify 10-photo limit enforcement via compressPostPhotos with 12 URIs when 3 already selected
-    val photoFiles = (1..12).map { idx ->
+    // Verify 20-photo limit enforcement via compressPostPhotos with 22 URIs when 3 already selected
+    val photoFiles = (1..22).map { idx ->
       val f = File(context.cacheDir, "pic_$idx.jpg")
       val b = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
       FileOutputStream(f).use { out -> b.compress(Bitmap.CompressFormat.JPEG, 80, out) }
@@ -238,7 +238,7 @@ class TelefamPostRobolectricTest {
     }
     try {
       val added = repository.compressPostPhotos(photoFiles.map { Uri.fromFile(it) }, existingCount = 3)
-      assertEquals(7, added.size) // 3 existing + 7 added = 10 max
+      assertEquals(17, added.size) // 3 existing + 17 added = 20 max
     } finally {
       photoFiles.forEach { it.delete() }
     }

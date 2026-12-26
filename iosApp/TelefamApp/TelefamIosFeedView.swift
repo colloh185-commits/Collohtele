@@ -379,6 +379,8 @@ final class TelefamIosFeedStore: ObservableObject {
     private var pendingQueue: [TelefamIosPendingFeedOp] = []
     private var preloadedAssets: [String: AVURLAsset] = [:]
     private var preloadedImageURLs: Set<String> = []
+    private var recordedSessionViewIds: Set<String> = []
+    private var lastViewTrackingTokenSuffix: String = ""
     private let pathMonitor = NWPathMonitor()
     private static var configuredURLCache = false
 
@@ -1054,10 +1056,17 @@ final class TelefamIosFeedStore: ObservableObject {
     }
 
     func recordView(postId: String) {
-        mutateItem(postId: postId) { item in
+        let tokenSuffix = String(bearerToken.suffix(16))
+        if tokenSuffix != lastViewTrackingTokenSuffix {
+            lastViewTrackingTokenSuffix = tokenSuffix
+            recordedSessionViewIds.removeAll()
+        }
+        let cleanId = postId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, recordedSessionViewIds.insert(cleanId).inserted else { return }
+        mutateItem(postId: cleanId) { item in
             item.viewsCount += 1
         }
-        Task { await sendInteraction(postId: postId, action: "view") }
+        Task { await sendInteraction(postId: cleanId, action: "view") }
     }
 
     func downloadVideoToFiles(item: TelefamIosFeedItem) async {
@@ -1659,19 +1668,46 @@ struct TelefamIosFeedView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if item.themeId == "plain" || item.themeId.isEmpty {
+                    let txState = store.homeTranslationsByPostId[item.postId]
+                    let isTxActive = txState != nil && !(txState!.translatedText.isEmpty) && !(txState!.showOriginal)
+                    let displayText = isTxActive ? txState!.translatedText : (item.textContent.isEmpty ? item.caption : item.textContent)
+                    let isTextExpanded = expandedPostIds.contains(item.postId)
+                    let showTextToggle = isTextExpanded || displayText.count > 140 || displayText.filter { $0 == "\n" }.count >= 4
                     ZStack {
                         Color(red: 0.05, green: 0.06, blue: 0.08).ignoresSafeArea()
                         ScrollView {
-                            Text(item.textContent)
-                                .font(.system(size: 19, weight: .medium))
-                                .foregroundColor(.white)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 28)
-                                .padding(.vertical, 96)
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(displayText)
+                                    .font(.system(size: 19, weight: .medium))
+                                    .foregroundColor(.white)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(isTextExpanded ? nil : 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if showTextToggle {
+                                    Button {
+                                        if isTextExpanded {
+                                            expandedPostIds.remove(item.postId)
+                                        } else {
+                                            expandedPostIds.insert(item.postId)
+                                        }
+                                    } label: {
+                                        Text(isTextExpanded ? "Read less" : "Read more")
+                                            .font(.system(size: 13.5, weight: .bold))
+                                            .foregroundColor(TelefamPalette.crimson)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 96)
                         }
                     }
                 } else {
+                    let txState = store.homeTranslationsByPostId[item.postId]
+                    let isTxActive = txState != nil && !(txState!.translatedText.isEmpty) && !(txState!.showOriginal)
+                    let displayText = isTxActive ? txState!.translatedText : (item.textContent.isEmpty ? item.caption : item.textContent)
+                    let isTextExpanded = expandedPostIds.contains(item.postId)
+                    let showTextToggle = isTextExpanded || displayText.count > 140 || displayText.filter { $0 == "\n" }.count >= 4
                     let theme = TelefamIosPostTheme.all.first { $0.id == item.themeId } ?? TelefamIosPostTheme.all[1]
                     let font = TelefamIosPostFont(rawValue: item.fontId) ?? .classic
                     ZStack {
@@ -1684,11 +1720,36 @@ struct TelefamIosFeedView: View {
                             endPoint: .bottomTrailing
                         )
                         .ignoresSafeArea()
-                        Text(item.textContent)
-                            .font(font.swiftFont)
-                            .foregroundColor(theme.isLightInk ? .white : Color(red: 0.11, green: 0.12, blue: 0.15))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 40)
+                        VStack(spacing: 12) {
+                            ScrollView(.vertical, showsIndicators: false) {
+                                Text(displayText)
+                                    .font(font.swiftFont)
+                                    .foregroundColor(theme.isLightInk ? .white : Color(red: 0.11, green: 0.12, blue: 0.15))
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(isTextExpanded ? nil : 5)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .frame(maxHeight: isTextExpanded ? 320 : 220)
+                            if showTextToggle {
+                                Button {
+                                    if isTextExpanded {
+                                        expandedPostIds.remove(item.postId)
+                                    } else {
+                                        expandedPostIds.insert(item.postId)
+                                    }
+                                } label: {
+                                    Text(isTextExpanded ? "Read less" : "Read more")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.32))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 40)
                     }
                 }
 
@@ -1984,7 +2045,12 @@ struct TelefamIosFeedView: View {
             }
             .buttonStyle(.plain)
 
-            let captionText = item.caption.isEmpty ? (item.mode != "text" ? item.textContent : "") : item.caption
+            let txState = store.homeTranslationsByPostId[item.postId]
+            let isTxActive = txState != nil && !(txState!.translatedText.isEmpty) && !(txState!.showOriginal)
+            let rawCaption = item.caption.isEmpty ? (item.mode != "text" ? item.textContent : "") : item.caption
+            let captionText = (item.mode != "text" && isTxActive) ? txState!.translatedText : rawCaption
+            let sourceText = item.mode == "text" ? (item.textContent.isEmpty ? item.caption : item.textContent) : (item.caption.isEmpty ? item.textContent : item.caption)
+
             if !captionText.isEmpty {
                 let isExpanded = expandedPostIds.contains(item.postId)
                 let showToggle = isExpanded || captionText.count > 75 || captionText.contains("\n")
@@ -2018,6 +2084,28 @@ struct TelefamIosFeedView: View {
                         .buttonStyle(.plain)
                     }
                 }
+            }
+
+            if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    let lang = Locale.current.language.languageCode?.identifier ?? "en"
+                    Task { await store.translatePost(postId: item.postId, targetLang: lang) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if txState?.isTranslating == true {
+                            ProgressView().scaleEffect(0.65).tint(.white)
+                            Text("Translating...")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color.white.opacity(0.84))
+                        } else {
+                            Text(isTxActive ? "See original" : "Translate")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color.white.opacity(0.86))
+                        }
+                    }
+                }
+                .disabled(txState?.isTranslating == true)
+                .buttonStyle(.plain)
             }
 
             if !item.hashtags.isEmpty {
@@ -2082,6 +2170,7 @@ struct TelefamIosFeedView: View {
             return
         }
         let active = list[index]
+        store.recordView(postId: active.postId)
         let prefs = settingsStore.bundle.contentPreferences
         let shouldAutoplay = prefs.autoplayVideos
         isPaused = !shouldAutoplay

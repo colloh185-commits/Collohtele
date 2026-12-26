@@ -439,14 +439,17 @@ struct TelefamIosCommentsOverlayView: View {
                     ForEach(topLevelComments) { parent in
                         let children = repliesByParent[parent.commentId] ?? []
                         let isHidden = commentsStore.hiddenReplyThreadIds.contains(parent.commentId)
-                        let visibleChildren = isHidden ? [] : children
+                        let isExpanded = commentsStore.expandedReplyThreadIds.contains(parent.commentId)
+                        let visibleChildren = isHidden ? [] : (isExpanded ? children : Array(children.prefix(1)))
+                        let totalReplies = max(parent.repliesCount, Int64(children.count))
+                        let remaining = max(0, totalReplies - Int64(visibleChildren.count))
 
                         VStack(alignment: .leading, spacing: 10) {
                             IosCommentItemRow(
                                 comment: parent,
                                 postIsOwner: postIsOwner,
                                 isNested: false,
-                                showLineDown: !visibleChildren.isEmpty || (!isHidden && parent.repliesCount > 0),
+                                showLineDown: !visibleChildren.isEmpty || (!isHidden && totalReplies > 0),
                                 isTranslating: commentsStore.translatingCommentIds.contains(parent.commentId),
                                 showOriginal: commentsStore.showingOriginalIds.contains(parent.commentId),
                                 primaryText: primaryText,
@@ -506,10 +509,9 @@ struct TelefamIosCommentsOverlayView: View {
                                 )
                             }
 
-                            let remaining = max(0, parent.repliesCount - Int64(children.count))
                             let isLoadingReps = commentsStore.loadingReplyParentIds.contains(parent.commentId)
                             let hasMoreReps = commentsStore.hasMoreRepliesByParent[parent.commentId] ?? false
-                            if parent.repliesCount > 0 || !children.isEmpty {
+                            if totalReplies > 0 || !children.isEmpty {
                                 HStack(spacing: 10) {
                                     if isLoadingReps {
                                         ProgressView().scaleEffect(0.75).tint(iosCmtCrimson)
@@ -517,10 +519,11 @@ struct TelefamIosCommentsOverlayView: View {
                                             .font(.system(size: 11.5))
                                             .foregroundColor(secondaryText)
                                     } else if isHidden || remaining > 0 || hasMoreReps {
-                                        let showCount = isHidden ? max(parent.repliesCount, Int64(children.count)) : max(1, remaining)
+                                        let showCount = isHidden ? totalReplies : max(1, remaining)
+                                        let word = (visibleChildren.isEmpty || isHidden) ? (showCount == 1 ? "reply" : "replies") : (showCount == 1 ? "more reply" : "more replies")
                                         Button { commentsStore.loadMoreReplies(parentCommentId: parent.commentId) } label: {
                                             HStack(spacing: 4) {
-                                                Text("View \(showCount) \(showCount == 1 ? "reply" : "replies")")
+                                                Text("View \(showCount) \(word)")
                                                     .font(.system(size: 11.5, weight: .semibold))
                                                     .foregroundColor(iosCmtCrimson)
                                                 IosCommentLucideIcon(kind: .chevronDown, color: iosCmtCrimson, size: 12)
@@ -532,7 +535,7 @@ struct TelefamIosCommentsOverlayView: View {
                                             .overlay(Capsule().stroke(iosCmtCrimson.opacity(0.45), lineWidth: 0.8))
                                         }
                                     }
-                                    if !isHidden && (commentsStore.expandedReplyThreadIds.contains(parent.commentId) || !children.isEmpty) {
+                                    if !isHidden && isExpanded && !children.isEmpty {
                                         Button { commentsStore.hideReplies(parentCommentId: parent.commentId) } label: {
                                             HStack(spacing: 3) {
                                                 Text("Hide")

@@ -425,6 +425,7 @@ class TelefamMainActivity : ComponentActivity() {
                   onTapFeedHashtag = viewModel::openPostWithHashtag,
                   onTapFeedAudio = viewModel::openPostWithSong,
                   onRecordFeedWatchProgress = viewModel::onRecordFeedWatchProgress,
+                  onRecordPostView = viewModel::recordPostViewOnce,
                   onShowFeedToast = viewModel::showFeedToast,
                   onDismissFeedToast = viewModel::dismissFeedToast,
                   onOpenUserProfile = viewModel::openUserProfile,
@@ -460,7 +461,7 @@ class TelefamMainActivity : ComponentActivity() {
                   onUndoChatBatch = viewModel.chatController::undoLastBatchAction,
                   onDismissChatBatchUndo = viewModel.chatController::dismissUndoBatch,
                   onSelectHomeFeedTab = viewModel::selectHomeFeedTab,
-                  onRefreshHomeFeed = { viewModel.refreshHomeFeed() },
+                  onRefreshHomeFeed = { viewModel.refreshHomeFeed(isPullRefresh = true) },
                   onLoadNextHomeFeedPage = { viewModel.loadNextHomeFeedPage() },
                   onToggleHomeReadMore = viewModel::toggleHomeReadMore,
                   onTranslateHomePost = viewModel::translateHomePost,
@@ -637,6 +638,9 @@ class TelefamMainActivity : ComponentActivity() {
               onTapHashtag = viewModel::openPostWithHashtag,
               onTapAudio = viewModel::openPostWithSong,
               onRecordWatchProgress = viewModel::onRecordFeedWatchProgress,
+              onRecordPostView = viewModel::recordPostViewOnce,
+              translationsByPostId = uiState.homeFeedState.translationsByPostId,
+              onTranslatePost = viewModel::translateHomePost,
               onOpenAuthorProfile = { uid ->
                 viewModel.closeSearchResultViewer()
                 viewModel.openUserProfile(uid)
@@ -778,6 +782,9 @@ class TelefamMainActivity : ComponentActivity() {
                   viewModel.openPostWithSong(song, mode)
                 },
                 onRecordWatchProgress = viewModel::onRecordFeedWatchProgress,
+                onRecordPostView = viewModel::recordPostViewOnce,
+                translationsByPostId = uiState.homeFeedState.translationsByPostId,
+                onTranslatePost = viewModel::translateHomePost,
                 onOpenAuthorProfile = { uid ->
                   viewModel.closeProfilePostViewer()
                   viewModel.openUserProfile(uid)
@@ -795,20 +802,32 @@ class TelefamMainActivity : ComponentActivity() {
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
           ) {
+            val authorDisplay = uiState.ownProfileState?.fullName?.ifBlank { uiState.profileForm.fullName }
+              ?: uiState.profileForm.fullName
+            val authorAvatar = uiState.ownProfileState?.avatarUrl ?: uiState.savedAvatarLocalPath
             TelefamPostScreen(
               state = uiState.postComposer,
+              authorName = authorDisplay,
+              authorAvatarUrl = authorAvatar,
+              authorIsVerified = uiState.ownProfileState?.isOwner == true && uiState.ownProfileState?.isBlocked == false,
               onClose = viewModel::closePostComposer,
               onSelectMode = viewModel::onPostModeSelected,
               onTextChanged = viewModel::onPostTextChanged,
               onCaptionChanged = viewModel::onPostCaptionChanged,
               onSelectTheme = viewModel::onPostThemeSelected,
               onSelectFont = viewModel::onPostFontSelected,
+              onSelectPrivacy = viewModel::onPostPrivacySelected,
+              onAllowCommentsChanged = viewModel::onPostAllowCommentsChanged,
+              onWhoCanCommentSelected = viewModel::onPostWhoCanCommentSelected,
+              onAllowDownloadsChanged = viewModel::onPostAllowDownloadsChanged,
+              onAiGeneratedChanged = viewModel::onPostAiGeneratedChanged,
               onPhotosPicked = viewModel::onPostPhotosPicked,
               onRemovePhoto = viewModel::removePostPhoto,
               onVideoPicked = viewModel::onPostVideoPicked,
               onClearVideo = viewModel::clearPostVideo,
               onTrimChanged = viewModel::onVideoTrimChanged,
               onSelectThumbnailFrame = viewModel::onSelectVideoThumbnailFrame,
+              onCustomThumbnailPicked = viewModel::onPostCustomThumbnailPicked,
               onToggleMuteOriginalAudio = viewModel::onToggleMuteOriginalAudio,
               onOpenSongSheet = viewModel::openSongSheet,
               onDismissSongSheet = viewModel::dismissSongSheet,
@@ -826,6 +845,10 @@ class TelefamMainActivity : ComponentActivity() {
               onHashtagQueryChanged = viewModel::onHashtagSearchChanged,
               onToggleHashtag = viewModel::toggleHashtagSelection,
               onShare = viewModel::sharePost,
+              onDuplicateRemove = viewModel::onDuplicateRemove,
+              onDuplicateAppeal = viewModel::onDuplicateAppeal,
+              onDuplicatePostAnyway = viewModel::onDuplicatePostAnyway,
+              onBlockedAppeal = viewModel::onBlockedContentAppeal,
             )
           }
 

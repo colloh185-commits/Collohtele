@@ -38,12 +38,20 @@ enum class SharedFeedAction(val apiValue: String) {
 enum class SharedPostPrivacy(val apiValue: String, val label: String) {
   PUBLIC("public", "Public"),
   FRIENDS("friends", "Friends"),
-  PRIVATE("private", "Private");
+  PRIVATE("private", "Private"),
+  SUBSCRIBERS("subscribers", "Subscribers");
 
   companion object {
     fun fromApi(raw: String): SharedPostPrivacy =
       entries.firstOrNull { it.apiValue.equals(raw.trim(), ignoreCase = true) } ?: PUBLIC
   }
+}
+
+enum class SharedWhoCanComment(val apiValue: String, val label: String) {
+  EVERYONE("everyone", "Everyone"),
+  FRIENDS("friends", "Friends"),
+  SUBSCRIBERS("subscribers", "Subscribers"),
+  NONE("none", "No one"),
 }
 
 enum class SharedOwnerProfileTab(val label: String) {

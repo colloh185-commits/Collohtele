@@ -98,9 +98,13 @@ import telefam.company.core.PostSongTrack
 import telefam.company.core.ProfilePostFilter
 import telefam.company.core.ProfilePostSort
 import telefam.company.ui.components.CompactThemeToggleChip
+import telefam.company.ui.components.LucideChatBubbleDotsIcon
+import telefam.company.ui.components.LucideHomeNavIcon
+import telefam.company.ui.components.LucideReelsNavIcon
 import telefam.company.ui.theme.LocalTelefamDarkTheme
 import telefam.company.ui.theme.TelefamBlushWave
 import telefam.company.ui.theme.TelefamCrimson
+import telefam.company.ui.theme.TelefamCrimsonBright
 import telefam.company.ui.theme.TelefamDarkBlush
 import telefam.company.ui.theme.TelefamPureWhite
 import telefam.company.ui.viewmodel.FeedUiItem
@@ -144,6 +148,7 @@ fun TelefamHomeScreen(
   onTapFeedHashtag: (String, PostMode) -> Unit = { _, _ -> },
   onTapFeedAudio: (PostSongTrack, PostMode) -> Unit = { _, _ -> },
   onRecordFeedWatchProgress: (String, Long, Long) -> Unit = { _, _, _ -> },
+  onRecordPostView: (String) -> Unit = {},
   onShowFeedToast: (String) -> Unit = {},
   onDismissFeedToast: () -> Unit = {},
   onOpenUserProfile: (String) -> Unit = {},
@@ -233,9 +238,11 @@ fun TelefamHomeScreen(
   val isDark = LocalTelefamDarkTheme.current
   val blushBg = if (isDark) TelefamDarkBlush else TelefamBlushWave
   val isHomeTab = uiState.activeHomeTab == HomeTab.HOME
+  val isChatsTab = uiState.activeHomeTab == HomeTab.CHATS
   val isContactsTab = uiState.activeHomeTab == HomeTab.CONTACTS
   val isFeedsTab = uiState.activeHomeTab == HomeTab.FEEDS
   val isProfileTab = uiState.activeHomeTab == HomeTab.PROFILE
+  val chatsSurfaceBg = if (isDark) Color.Black else TelefamPureWhite
 
   Box(
     modifier = Modifier
@@ -243,6 +250,7 @@ fun TelefamHomeScreen(
       .background(
         when {
           isFeedsTab -> Color(0xFF07080B)
+          isChatsTab -> chatsSurfaceBg
           isProfileTab || isHomeTab -> MaterialTheme.colorScheme.background
           else -> TelefamCrimson
         },
@@ -265,6 +273,11 @@ fun TelefamHomeScreen(
           onSearchClick = onOpenHomePostSearch,
           onNotificationsClick = onOpenNotifications,
           onContactsClick = { onSelectTab(HomeTab.CONTACTS) },
+        )
+      } else if (isChatsTab) {
+        ChatsBrandTopHeader(
+          onSearchClick = onOpenHomeChatSearch,
+          onSettingsClick = onOpenProfileSettings,
         )
       } else if (!isFeedsTab && !isProfileTab) {
         // Red Top Bar matching Image 2 (pill Search Bar + 3-dots menu)
@@ -333,12 +346,16 @@ fun TelefamHomeScreen(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth(),
-        shape = if (isHomeTab || isContactsTab || isFeedsTab || isProfileTab) {
+        shape = if (isHomeTab || isChatsTab || isContactsTab || isFeedsTab || isProfileTab) {
           RoundedCornerShape(0.dp)
         } else {
           RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         },
-        color = if (isFeedsTab) Color(0xFF07080B) else MaterialTheme.colorScheme.background,
+        color = when {
+          isFeedsTab -> Color(0xFF07080B)
+          isChatsTab -> chatsSurfaceBg
+          else -> MaterialTheme.colorScheme.background
+        },
       ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
           val isWideScreen = maxWidth >= 680.dp
@@ -397,6 +414,7 @@ fun TelefamHomeScreen(
                   onTapFeedHashtag = onTapFeedHashtag,
                   onTapFeedAudio = onTapFeedAudio,
                   onRecordFeedWatchProgress = onRecordFeedWatchProgress,
+                  onRecordPostView = onRecordPostView,
                   onShowFeedToast = onShowFeedToast,
                   onOpenUserProfile = onOpenUserProfile,
                   onToggleProfileFollow = onToggleProfileFollow,
@@ -475,6 +493,7 @@ fun TelefamHomeScreen(
                   onTapFeedHashtag = onTapFeedHashtag,
                   onTapFeedAudio = onTapFeedAudio,
                   onRecordFeedWatchProgress = onRecordFeedWatchProgress,
+                  onRecordPostView = onRecordPostView,
                   onShowFeedToast = onShowFeedToast,
                   onOpenUserProfile = onOpenUserProfile,
                   onToggleProfileFollow = onToggleProfileFollow,
@@ -576,6 +595,7 @@ private fun HomeTabContent(
   onTapFeedHashtag: (String, PostMode) -> Unit,
   onTapFeedAudio: (PostSongTrack, PostMode) -> Unit,
   onRecordFeedWatchProgress: (String, Long, Long) -> Unit,
+  onRecordPostView: (String) -> Unit = {},
   onShowFeedToast: (String) -> Unit,
   onOpenUserProfile: (String) -> Unit,
   onToggleProfileFollow: (String) -> Unit,
@@ -645,6 +665,7 @@ private fun HomeTabContent(
       onDeleteOwnerPost = onDeleteOwnerFeedPost,
       onTapHashtag = onTapFeedHashtag,
       onTapAudio = onTapFeedAudio,
+      onPostViewed = onRecordPostView,
       onShowToast = onShowFeedToast,
     )
   }
@@ -818,6 +839,9 @@ private fun HomeTabContent(
         onTapHashtag = onTapFeedHashtag,
         onTapAudio = onTapFeedAudio,
         onRecordWatchProgress = onRecordFeedWatchProgress,
+        onRecordPostView = onRecordPostView,
+        translationsByPostId = uiState.homeFeedState.translationsByPostId,
+        onTranslatePost = onTranslateHomePost,
         onOpenAuthorProfile = onOpenUserProfile,
         autoplayVideos = uiState.settings.contentPreferences.autoplayVideos,
         captionsEnabled = uiState.settings.contentPreferences.captionsEnabled,
@@ -1091,81 +1115,105 @@ private fun TelefamHomeBottomBar(
   unreadNotifications: Int,
   onSelectTab: (HomeTab) -> Unit,
 ) {
+  val isDark = LocalTelefamDarkTheme.current
+  val barBg = if (isDark) Color.Black else TelefamPureWhite
+  val dividerColor = if (isDark) Color(0xFF1F2127) else Color(0xFFE8EAEE)
+  val inactiveTint = if (isDark) Color(0xFFD1D5DB) else Color(0xFF5B616E)
+
   Surface(
-    color = MaterialTheme.colorScheme.surface,
-    shadowElevation = 6.dp,
+    color = barBg,
+    shadowElevation = 0.dp,
   ) {
     Column(modifier = Modifier.navigationBarsPadding()) {
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+      HorizontalDivider(thickness = 0.7.dp, color = dividerColor)
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(68.dp)
-          .padding(horizontal = 6.dp),
+          .height(70.dp)
+          .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceAround,
       ) {
         BottomNavItem(
           label = stringResource(R.string.nav_home),
-          icon = if (activeTab == HomeTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
           selected = activeTab == HomeTab.HOME,
+          inactiveTint = inactiveTint,
           onClick = { onSelectTab(HomeTab.HOME) },
           testTag = "nav_home",
+          iconContent = { tint, selected ->
+            LucideHomeNavIcon(tint = tint, filled = selected, size = 23.dp)
+          },
         )
         BottomNavItem(
           label = stringResource(R.string.nav_feeds),
-          icon = Icons.Outlined.Movie,
           selected = activeTab == HomeTab.FEEDS,
+          inactiveTint = inactiveTint,
           onClick = { onSelectTab(HomeTab.FEEDS) },
           testTag = "nav_feeds",
+          iconContent = { tint, selected ->
+            LucideReelsNavIcon(tint = tint, filled = selected, size = 23.dp)
+          },
         )
 
         // Elevated circular crimson Post "+" button
         Column(
           modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable { onSelectTab(HomeTab.POST) }
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
             .testTag("nav_post"),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
           Box(
             modifier = Modifier
-              .size(40.dp)
+              .size(44.dp)
               .shadow(6.dp, CircleShape)
               .clip(CircleShape)
-              .background(TelefamCrimson),
+              .background(TelefamCrimsonBright),
             contentAlignment = Alignment.Center,
           ) {
             Icon(
               imageVector = Icons.Filled.Add,
               contentDescription = stringResource(R.string.nav_post),
               tint = TelefamPureWhite,
-              modifier = Modifier.size(22.dp),
+              modifier = Modifier.size(26.dp),
             )
           }
           Spacer(modifier = Modifier.height(2.dp))
           Text(
             text = stringResource(R.string.nav_post),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = if (activeTab == HomeTab.POST) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontSize = 11.sp,
+              fontWeight = if (activeTab == HomeTab.POST) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (activeTab == HomeTab.POST) TelefamCrimsonBright else inactiveTint,
           )
         }
 
         BottomNavItem(
           label = stringResource(R.string.nav_chats),
-          icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
           selected = activeTab == HomeTab.CHATS,
+          inactiveTint = inactiveTint,
           onClick = { onSelectTab(HomeTab.CHATS) },
           testTag = "nav_chats",
+          iconContent = { tint, selected ->
+            LucideChatBubbleDotsIcon(
+              tint = tint,
+              dotTint = barBg,
+              filled = selected,
+              size = 24.dp,
+            )
+          },
         )
 
         // Profile avatar nav item with crimson unread dot when notifications exist
         Column(
           modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(12.dp))
             .clickable { onSelectTab(HomeTab.PROFILE) }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag("nav_profile"),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1173,25 +1221,36 @@ private fun TelefamHomeBottomBar(
             AvatarThumb(
               avatarPath = avatarPath,
               selected = activeTab == HomeTab.PROFILE,
-              size = 24.dp,
+              size = 26.dp,
             )
             if (unreadNotifications > 0) {
               Box(
                 modifier = Modifier
                   .align(Alignment.TopEnd)
                   .offset(x = 2.dp, y = (-2).dp)
-                  .size(8.dp)
+                  .size(9.dp)
                   .clip(CircleShape)
-                  .background(TelefamCrimson)
-                  .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                  .background(TelefamCrimsonBright)
+                  .border(1.5.dp, barBg, CircleShape),
               )
             }
           }
           Spacer(modifier = Modifier.height(3.dp))
           Text(
             text = stringResource(R.string.nav_profile),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = if (activeTab == HomeTab.PROFILE) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontSize = 11.sp,
+              fontWeight = if (activeTab == HomeTab.PROFILE) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (activeTab == HomeTab.PROFILE) TelefamCrimsonBright else inactiveTint,
+          )
+          Spacer(modifier = Modifier.height(3.dp))
+          Box(
+            modifier = Modifier
+              .width(30.dp)
+              .height(2.5.dp)
+              .clip(RoundedCornerShape(2.dp))
+              .background(if (activeTab == HomeTab.PROFILE) TelefamCrimsonBright else Color.Transparent),
           )
         }
       }
@@ -1206,11 +1265,15 @@ private fun TelefamHomeSideRail(
   unreadNotifications: Int,
   onSelectTab: (HomeTab) -> Unit,
 ) {
+  val isDark = LocalTelefamDarkTheme.current
+  val railBg = if (isDark) Color.Black else TelefamPureWhite
+  val inactiveTint = if (isDark) Color(0xFFD1D5DB) else Color(0xFF5B616E)
+
   Column(
     modifier = Modifier
       .width(86.dp)
       .fillMaxHeight()
-      .background(MaterialTheme.colorScheme.surface)
+      .background(railBg)
       .navigationBarsPadding()
       .padding(vertical = 20.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1218,39 +1281,50 @@ private fun TelefamHomeSideRail(
   ) {
     BottomNavItem(
       label = stringResource(R.string.nav_home),
-      icon = if (activeTab == HomeTab.HOME) Icons.Filled.Home else Icons.Outlined.Home,
       selected = activeTab == HomeTab.HOME,
+      inactiveTint = inactiveTint,
       onClick = { onSelectTab(HomeTab.HOME) },
       testTag = "rail_home",
+      iconContent = { tint, selected ->
+        LucideHomeNavIcon(tint = tint, filled = selected, size = 23.dp)
+      },
     )
     BottomNavItem(
       label = stringResource(R.string.nav_feeds),
-      icon = Icons.Outlined.Movie,
       selected = activeTab == HomeTab.FEEDS,
+      inactiveTint = inactiveTint,
       onClick = { onSelectTab(HomeTab.FEEDS) },
       testTag = "rail_feeds",
+      iconContent = { tint, selected ->
+        LucideReelsNavIcon(tint = tint, filled = selected, size = 23.dp)
+      },
     )
     Box(
       modifier = Modifier
-        .size(44.dp)
+        .minimumInteractiveComponentSize()
+        .size(46.dp)
         .shadow(6.dp, CircleShape)
         .clip(CircleShape)
-        .background(TelefamCrimson)
+        .background(TelefamCrimsonBright)
         .clickable { onSelectTab(HomeTab.POST) }
         .testTag("rail_post"),
       contentAlignment = Alignment.Center,
     ) {
-      Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.nav_post), tint = TelefamPureWhite)
+      Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.nav_post), tint = TelefamPureWhite, modifier = Modifier.size(26.dp))
     }
     BottomNavItem(
       label = stringResource(R.string.nav_chats),
-      icon = if (activeTab == HomeTab.CHATS) Icons.Filled.ChatBubble else Icons.AutoMirrored.Outlined.Chat,
       selected = activeTab == HomeTab.CHATS,
+      inactiveTint = inactiveTint,
       onClick = { onSelectTab(HomeTab.CHATS) },
       testTag = "rail_chats",
+      iconContent = { tint, selected ->
+        LucideChatBubbleDotsIcon(tint = tint, dotTint = railBg, filled = selected, size = 24.dp)
+      },
     )
     Column(
       modifier = Modifier
+        .minimumInteractiveComponentSize()
         .clip(RoundedCornerShape(12.dp))
         .clickable { onSelectTab(HomeTab.PROFILE) }
         .padding(8.dp)
@@ -1264,18 +1338,21 @@ private fun TelefamHomeSideRail(
             modifier = Modifier
               .align(Alignment.TopEnd)
               .offset(x = 2.dp, y = (-2).dp)
-              .size(8.dp)
+              .size(9.dp)
               .clip(CircleShape)
-              .background(TelefamCrimson)
-              .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+              .background(TelefamCrimsonBright)
+              .border(1.5.dp, railBg, CircleShape),
           )
         }
       }
       Spacer(modifier = Modifier.height(3.dp))
       Text(
         text = stringResource(R.string.nav_profile),
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-        color = if (activeTab == HomeTab.PROFILE) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontSize = 11.sp,
+          fontWeight = if (activeTab == HomeTab.PROFILE) FontWeight.SemiBold else FontWeight.Medium,
+        ),
+        color = if (activeTab == HomeTab.PROFILE) TelefamCrimsonBright else inactiveTint,
       )
     }
   }
@@ -1284,34 +1361,39 @@ private fun TelefamHomeSideRail(
 @Composable
 private fun BottomNavItem(
   label: String,
-  icon: ImageVector,
   selected: Boolean,
+  inactiveTint: Color,
   onClick: () -> Unit,
   testTag: String,
+  iconContent: @Composable (tint: Color, selected: Boolean) -> Unit,
 ) {
-  val tint = if (selected) TelefamCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+  val tint = if (selected) TelefamCrimsonBright else inactiveTint
   Column(
     modifier = Modifier
+      .minimumInteractiveComponentSize()
       .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick)
-      .padding(horizontal = 10.dp, vertical = 6.dp)
+      .padding(horizontal = 8.dp, vertical = 4.dp)
       .testTag(testTag),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = label,
-      tint = tint,
-      modifier = Modifier.size(22.dp),
-    )
+    iconContent(tint, selected)
     Spacer(modifier = Modifier.height(3.dp))
     Text(
       text = label,
       style = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 10.5.sp,
+        fontSize = 11.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
       ),
       color = tint,
+    )
+    Spacer(modifier = Modifier.height(3.dp))
+    Box(
+      modifier = Modifier
+        .width(30.dp)
+        .height(2.5.dp)
+        .clip(RoundedCornerShape(2.dp))
+        .background(if (selected) TelefamCrimsonBright else Color.Transparent),
     )
   }
 }

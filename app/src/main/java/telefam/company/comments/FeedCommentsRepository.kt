@@ -26,6 +26,8 @@ import telefam.company.data.network.TelefamApiService
 import telefam.company.data.network.ToggleCommentBoolDto
 import telefam.company.data.network.TranslateCommentRequestDto
 import telefam.company.media.MediaUploadProcessor
+import telefam.company.translation.OnDeviceTranslationOutcome
+import telefam.company.translation.TelefamOnDeviceTranslator
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -61,6 +63,8 @@ class FeedCommentsRepository(
   private val baseHttpUrl: String,
   private val deviceFingerprintProvider: suspend () -> String,
 ) {
+  private val onDeviceTranslator by lazy { TelefamOnDeviceTranslator(appContext) }
+
   fun observeCommentsForPost(postId: String): Flow<List<FeedCommentEntity>> =
     dao.observeCommentsForPost(postId)
 
@@ -427,9 +431,12 @@ class FeedCommentsRepository(
       return@withContext Result.failure(IllegalStateException("Only top-level comments can be pinned by post owner"))
     }
     val wantPin = !existing.isPinned
-    dao.upsertFeedComment(existing.copy(isPinned = wantPin, updatedAtMs = System.currentTimeMillis()))
-    val opId = "pin_${UUID.randomUUID()}"
     val now = System.currentTimeMillis()
+    if (wantPin) {
+      dao.unpinOtherCommentsForPost(existing.postId, commentId)
+    }
+    dao.upsertFeedComment(existing.copy(isPinned = wantPin, updatedAtMs = now))
+    val opId = "pin_${UUID.randomUUID()}"
     dao.enqueueCommentOp(
       PendingCommentOpEntity(
         opId = opId,
@@ -467,22 +474,46 @@ class FeedCommentsRepository(
   }
 
   suspend fun translateComment(commentId: String, targetLang: String): Result<CommentTranslateResponseDto> = withContext(Dispatchers.IO) {
-    val api = apiService ?: return@withContext Result.failure(IllegalStateException("Network unavailable"))
+    val cleanLang = targetLang.trim().lowercase().take(16).ifBlank { "en" }
+    val api = apiService
     val token = identityStore.sessionFlow.first().accessToken?.trim().orEmpty()
-    if (token.isBlank()) return@withContext Result.failure(IllegalStateException("Sign in required"))
-    if (networkMonitor.networkTier.value == NetworkTier.OFFLINE) {
-      return@withContext Result.failure(IllegalStateException("Offline"))
+    if (api != null && token.isNotBlank() && networkMonitor.networkTier.value != NetworkTier.OFFLINE) {
+      val fp = deviceFingerprintProvider()
+      val resp = runCatching {
+        api.translatePostComment("Bearer $token", fp, commentId, TranslateCommentRequestDto(targetLang = cleanLang))
+      }.getOrNull()
+      val body = resp?.body()
+      if (resp != null && resp.isSuccessful && body != null && body.success && body.translatedText.isNotBlank()) {
+        dao.updateCommentTranslation(commentId, body.translatedText, body.targetLang.ifBlank { cleanLang })
+        return@withContext Result.success(body)
+      }
     }
-    val fp = deviceFingerprintProvider()
-    val resp = runCatching {
-      api.translatePostComment("Bearer $token", fp, commentId, TranslateCommentRequestDto(targetLang = targetLang))
-    }.getOrElse { return@withContext Result.failure(it) }
-    val body = resp.body()
-    if (resp.isSuccessful && body != null && body.success && body.translatedText.isNotBlank()) {
-      dao.updateCommentTranslation(commentId, body.translatedText, body.targetLang)
-      Result.success(body)
-    } else {
-      Result.failure(IllegalStateException("Translation service unavailable"))
+
+    val existingComment = dao.getFeedComment(commentId)
+      ?: return@withContext Result.failure(IllegalStateException("Translation service unavailable"))
+    val sourceText = existingComment.text.trim()
+    if (sourceText.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("No text to translate"))
+    }
+    when (val localRes = onDeviceTranslator.translateOnDemand(sourceText, cleanLang, wifiOnlyDownloads = false)) {
+      is OnDeviceTranslationOutcome.Success -> {
+        dao.updateCommentTranslation(commentId, localRes.translatedText, localRes.targetLang)
+        Result.success(
+          CommentTranslateResponseDto(
+            success = true,
+            commentId = commentId,
+            targetLang = localRes.targetLang,
+            detectedLang = localRes.detectedLang,
+            originalText = sourceText,
+            translatedText = localRes.translatedText,
+            cached = !localRes.downloadedOnDemand,
+            serverEpochMs = System.currentTimeMillis(),
+          ),
+        )
+      }
+      is OnDeviceTranslationOutcome.Failed -> {
+        Result.failure(IllegalStateException(localRes.reason.ifBlank { "Translation service unavailable" }))
+      }
     }
   }
 
@@ -624,8 +655,12 @@ class FeedCommentsRepository(
           api.toggleCommentPin("Bearer $token", fp, op.commentId, ToggleCommentBoolDto(pinned = wantPin))
         }.getOrNull()
         if (resp?.isSuccessful == true && resp.body()?.comment != null) {
+          val serverComment = resp.body()!!.comment!!
+          if (serverComment.isPinned) {
+            dao.unpinOtherCommentsForPost(op.postId, op.commentId)
+          }
           val existing = dao.getFeedComment(op.commentId)
-          dao.upsertFeedComment(mapDtoToEntity(resp.body()!!.comment!!, existing))
+          dao.upsertFeedComment(mapDtoToEntity(serverComment, existing))
           dao.deleteCommentOp(op.opId)
         } else if (resp != null && resp.code() in 400..499) {
           dao.deleteCommentOp(op.opId)

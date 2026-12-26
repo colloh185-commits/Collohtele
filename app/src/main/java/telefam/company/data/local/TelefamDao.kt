@@ -504,6 +504,9 @@ interface TelefamDao {
   @Query("UPDATE feed_comments SET authorIsFollowing = :isFollowing WHERE authorUserId = :authorUserId")
   suspend fun updateCommentAuthorFollowing(authorUserId: String, isFollowing: Boolean)
 
+  @Query("UPDATE feed_comments SET isPinned = 0, pinnedByUserId = '' WHERE postId = :postId AND commentId != :keepCommentId")
+  suspend fun unpinOtherCommentsForPost(postId: String, keepCommentId: String)
+
   @Query("UPDATE cached_feed_posts SET commentsCount = MAX(0, commentsCount + :delta) WHERE postId = :postId")
   suspend fun adjustCachedFeedPostCommentCount(postId: String, delta: Long)
 

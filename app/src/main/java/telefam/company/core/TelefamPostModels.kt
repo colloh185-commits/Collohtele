@@ -70,23 +70,55 @@ enum class PostUploadStatus {
   FAILED,
 }
 
+enum class PostUploadStage {
+  IDLE,
+  UPLOADING_MEDIA,
+  PROCESSING_CONTENT,
+  PUBLISHING_POST,
+  DUPLICATE_FOUND,
+  BLOCKED,
+  COMPLETED,
+  FAILED,
+}
+
+data class DuplicateContentClaim(
+  val claimId: String,
+  val uploadId: String,
+  val originalPostId: String,
+  val originalOwnerId: String,
+  val originalOwnerName: String,
+  val originalOwnerAvatarUrl: String = "",
+  val originalPreviewUrl: String = "",
+  val originalMediaKind: String = "video",
+  val matchKind: String = "near_match",
+  val similarityPct: Float = 0f,
+)
+
 object TelefamPostRules {
   const val PLAIN_THEME_ID = "plain"
   const val MAX_TEXT_POST_CHARS = 280
-  const val MAX_CAPTION_CHARS = 2200
-  const val MAX_PHOTOS_COUNT = 10
+  const val MAX_CAPTION_CHARS = 5000
+  const val MAX_PHOTOS_COUNT = 20
   const val MAX_VIDEO_BYTES = 200L * 1024L * 1024L // 200 MB
   const val MAX_TAGGED_PEOPLE = 25
   const val MAX_HASHTAGS = 20
+  const val DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024 // 2 MB
 
-  fun isPlainTheme(themeId: String): Boolean =
-    themeId.trim().equals(PLAIN_THEME_ID, ignoreCase = true)
+  fun isPlainTheme(themeId: String): Boolean {
+    val clean = themeId.trim().lowercase(Locale.US)
+    return clean.isEmpty() || clean == PLAIN_THEME_ID || clean == "none"
+  }
 
   fun maxCharsForTheme(themeId: String): Int =
     if (isPlainTheme(themeId)) MAX_CAPTION_CHARS else MAX_TEXT_POST_CHARS
 
   val backgroundThemes: List<PostBackgroundTheme> = listOf(
-    // Core solid / gradient circles matching Ref Image 1
+    // Reference 1 swatches in exact visual order (none/plain is rendered as first tile)
+    PostBackgroundTheme("crimson_glow", "Crimson Glow", PostThemeKind.GRADIENT, 0xFF68080D, 0xFF1A0506, 0xFFFF2436, true),
+    PostBackgroundTheme("scene_aurora", "Aurora", PostThemeKind.IMAGE_SCENE, 0xFF2B2E8C, 0xFF5D1D99, 0xFF4CC9FF, true),
+    PostBackgroundTheme("scene_sunset", "Sunset", PostThemeKind.IMAGE_SCENE, 0xFF1E3A5F, 0xFFFF7A2F, 0xFFFFD166, true),
+    PostBackgroundTheme("dark_diagonal", "Carbon", PostThemeKind.GRADIENT, 0xFF141416, 0xFF2C2C30, 0xFF3E3E44, true),
+    PostBackgroundTheme("silver_light", "Silver", PostThemeKind.GRADIENT, 0xFFF2F3F7, 0xFFCFD4DE, 0xFF111216, false),
     PostBackgroundTheme("crimson", "Crimson", PostThemeKind.GRADIENT, 0xFFB8080D, 0xFFE31B23, 0xFFFFFFFF, true),
     PostBackgroundTheme("coral", "Coral", PostThemeKind.GRADIENT, 0xFFFF6A45, 0xFFFFB057, 0xFFFFFFFF, true),
     PostBackgroundTheme("ocean", "Ocean", PostThemeKind.GRADIENT, 0xFF0077CC, 0xFF1BB8F5, 0xFFFFFFFF, true),
@@ -95,8 +127,6 @@ object TelefamPostRules {
     PostBackgroundTheme("obsidian", "Obsidian", PostThemeKind.GRADIENT, 0xFF141821, 0xFF262D3B, 0xFFFFFFFF, true),
     PostBackgroundTheme("cream", "Cream", PostThemeKind.GRADIENT, 0xFFFAF3E0, 0xFFF2E6CA, 0xFF1E222A, false),
     PostBackgroundTheme("blush", "Blush", PostThemeKind.GRADIENT, 0xFFFFAEC0, 0xFFFFCFD9, 0xFF2A1419, false),
-    // Image-based scenic & textured themes
-    PostBackgroundTheme("scene_aurora", "Aurora", PostThemeKind.IMAGE_SCENE, 0xFF0A1628, 0xFF163D4E, 0xFF42E6B5, true),
     PostBackgroundTheme("scene_crimson_silk", "Silk", PostThemeKind.IMAGE_SCENE, 0xFF7B0509, 0xFFD91820, 0xFFFF6B6B, true),
     PostBackgroundTheme("scene_dunes", "Dunes", PostThemeKind.IMAGE_SCENE, 0xFF7F2A22, 0xFFF28E4B, 0xFFFFD180, true),
     PostBackgroundTheme("scene_waves", "Waves", PostThemeKind.IMAGE_SCENE, 0xFF0B3C5D, 0xFF1D7898, 0xFF7FD8EA, true),

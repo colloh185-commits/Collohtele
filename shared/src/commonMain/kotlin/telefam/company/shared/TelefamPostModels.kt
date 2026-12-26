@@ -51,12 +51,14 @@ data class SharedHashtagItem(
 object SharedPostRules {
   const val PLAIN_THEME_ID = "plain"
   const val MAX_TEXT_CHARS = 280
-  const val MAX_CAPTION_CHARS = 2200
-  const val MAX_PHOTOS = 10
+  const val MAX_CAPTION_CHARS = 5000
+  const val MAX_PHOTOS = 20
   const val MAX_VIDEO_BYTES = 200L * 1024L * 1024L
 
-  fun isPlainTheme(themeId: String): Boolean =
-    themeId.trim().equals(PLAIN_THEME_ID, ignoreCase = true)
+  fun isPlainTheme(themeId: String): Boolean {
+    val clean = themeId.trim().lowercase()
+    return clean.isEmpty() || clean == PLAIN_THEME_ID || clean == "none"
+  }
 
   fun maxCharsForTheme(themeId: String): Int =
     if (isPlainTheme(themeId)) MAX_CAPTION_CHARS else MAX_TEXT_CHARS

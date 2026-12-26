@@ -58,11 +58,14 @@ import telefam.company.core.OfflineSyncStatusSnapshot
 import telefam.company.core.OwnerProfileTab
 import telefam.company.core.PhotoDimension
 import telefam.company.core.SyncPreferencesState
+import telefam.company.core.DuplicateContentClaim
 import telefam.company.core.PostFontOption
 import telefam.company.core.PostMode
 import telefam.company.core.PostPrivacy
 import telefam.company.core.PostSongTrack
+import telefam.company.core.PostUploadStage
 import telefam.company.core.PostUploadStatus
+import telefam.company.core.WhoCanComment
 import telefam.company.core.PrivacySettingsState
 import telefam.company.core.ProfileBackgroundItem
 import telefam.company.core.ProfilePostFilter
@@ -251,6 +254,7 @@ data class HomeFeedUiState(
   val forYouItems: List<FeedUiItem> = emptyList(),
   val followingItems: List<FeedUiItem> = emptyList(),
   val isLoading: Boolean = false,
+  val isRefreshing: Boolean = false,
   val isLoadingMore: Boolean = false,
   val followingPage: Int = 1,
   val forYouPage: Int = 1,
@@ -402,12 +406,19 @@ data class PostComposerUiState(
   val editingPostId: String? = null,
   val editingThumbnailUrl: String = "",
   val mode: PostMode = PostMode.TEXT,
+  val privacy: PostPrivacy = PostPrivacy.PUBLIC,
+  val allowComments: Boolean = true,
+  val whoCanComment: WhoCanComment = WhoCanComment.EVERYONE,
+  val allowDownloads: Boolean = true,
+  val aiGenerated: Boolean = false,
   val textContent: String = "",
   val caption: String = "",
-  val selectedThemeId: String = "crimson",
+  val selectedThemeId: String = TelefamPostRules.PLAIN_THEME_ID,
   val selectedFont: PostFontOption = PostFontOption.CLASSIC,
   val photos: List<ProcessedPostPhoto> = emptyList(),
   val video: PreparedPostVideo? = null,
+  val customThumbnailPath: String? = null,
+  val videoAutoTrimmed: Boolean = false,
   val videoTrimStartMs: Long = 0L,
   val videoTrimEndMs: Long = 0L,
   val muteOriginalAudio: Boolean = false,
@@ -428,17 +439,22 @@ data class PostComposerUiState(
   val hashtagResults: List<HashtagItem> = emptyList(),
   val isSearchingHashtags: Boolean = false,
   val uploadStatus: PostUploadStatus = PostUploadStatus.IDLE,
+  val uploadStage: PostUploadStage = PostUploadStage.IDLE,
+  val uploadStatusDetail: String = "",
   val uploadProgressPct: Int = 0,
+  val duplicateClaim: DuplicateContentClaim? = null,
   val pendingQueueCount: Int = 0,
   val errorMessage: String? = null,
 ) {
+  val hasMedia: Boolean get() = photos.isNotEmpty() || video != null || editingThumbnailUrl.isNotBlank()
   val canShare: Boolean
     get() = uploadStatus != PostUploadStatus.PREPARING &&
       uploadStatus != PostUploadStatus.UPLOADING &&
-      when (mode) {
-        PostMode.TEXT -> textContent.trim().isNotEmpty()
-        PostMode.PHOTOS -> photos.isNotEmpty() || editingPostId != null
-        PostMode.VIDEO -> (video != null && videoTrimEndMs > videoTrimStartMs) || editingPostId != null
+      when {
+        video != null -> videoTrimEndMs > videoTrimStartMs || editingPostId != null
+        photos.isNotEmpty() -> true
+        editingPostId != null -> true
+        else -> textContent.trim().isNotEmpty()
       }
 }
 
@@ -566,6 +582,7 @@ class TelefamViewModel(
   private val profileMutationEpoch = mutableMapOf<String, Long>()
   private val preloadedHomePages = mutableMapOf<Pair<FeedTab, Int>, FeedPageFetchResult>()
   private val preloadingHomePageKeys = mutableSetOf<Pair<FeedTab, Int>>()
+  private val recordedSessionViewPostIds = HashSet<String>()
 
   val chatController = ChatFeatureController(viewModelScope, repository, _uiState)
   val starsController = StarsFeatureController(viewModelScope, repository, _uiState)
@@ -607,6 +624,9 @@ class TelefamViewModel(
 
         val userChanged = activeObservedUserId != userId
         activeObservedUserId = userId
+        if (userChanged || !isAuthenticated || userId.isBlank()) {
+          recordedSessionViewPostIds.clear()
+        }
 
         _uiState.update { current ->
           if (!isAuthenticated || userId.isBlank()) {
@@ -1590,17 +1610,34 @@ class TelefamViewModel(
     logClientAction("home_feed_tab_${tab.apiParam}")
   }
 
-  fun refreshHomeFeed(tab: FeedTab = _uiState.value.homeFeedState.activeTab) {
+  fun refreshHomeFeed(
+    tab: FeedTab = _uiState.value.homeFeedState.activeTab,
+    isPullRefresh: Boolean = false,
+  ) {
     if (!_uiState.value.isAuthenticated) return
     preloadedHomePages.keys.filter { it.first == tab }.toList().forEach { preloadedHomePages.remove(it) }
+    val existingEmpty = if (tab == FeedTab.FOLLOWING) {
+      _uiState.value.homeFeedState.followingItems.isEmpty()
+    } else {
+      _uiState.value.homeFeedState.forYouItems.isEmpty()
+    }
     viewModelScope.launch {
-      _uiState.update { it.copy(homeFeedState = it.homeFeedState.copy(isLoading = true, networkError = false)) }
+      _uiState.update {
+        it.copy(
+          homeFeedState = it.homeFeedState.copy(
+            isLoading = existingEmpty && !isPullRefresh,
+            isRefreshing = isPullRefresh || !existingEmpty,
+            networkError = false,
+          ),
+        )
+      }
       val res = repository.loadHomeFeedPage(tab = tab, page = 1, pageSize = 15)
       _uiState.update { cur ->
         cur.copy(
           homeFeedState = if (tab == FeedTab.FOLLOWING) {
             cur.homeFeedState.copy(
               isLoading = false,
+              isRefreshing = false,
               followingPage = res.page,
               hasMoreFollowing = res.hasMore,
               networkError = res.networkUnreachable && cur.homeFeedState.followingItems.isEmpty(),
@@ -1608,6 +1645,7 @@ class TelefamViewModel(
           } else {
             cur.homeFeedState.copy(
               isLoading = false,
+              isRefreshing = false,
               forYouPage = res.page,
               hasMoreForYou = res.hasMore,
               networkError = res.networkUnreachable && cur.homeFeedState.forYouItems.isEmpty(),
@@ -1714,6 +1752,19 @@ class TelefamViewModel(
     }
     if (existing?.isTranslating == true) return
 
+    val curState = _uiState.value
+    val matchedItem = curState.homeFeedState.forYouItems.firstOrNull { it.postId == cleanId }
+      ?: curState.homeFeedState.followingItems.firstOrNull { it.postId == cleanId }
+      ?: curState.feedsState.forYouItems.firstOrNull { it.postId == cleanId }
+      ?: curState.feedsState.followingItems.firstOrNull { it.postId == cleanId }
+      ?: curState.feedsState.searchResults.firstOrNull { it.postId == cleanId }
+      ?: curState.feedsState.searchViewerItems?.firstOrNull { it.postId == cleanId }
+      ?: curState.profileViewerItems?.firstOrNull { it.postId == cleanId }
+    val sourceTextHint = matchedItem?.let {
+      if (it.mode == PostMode.TEXT) it.textContent.ifBlank { it.caption } else it.caption.ifBlank { it.textContent }
+    }.orEmpty()
+    val wifiOnlyDownloads = curState.settings.contentPreferences.dataSaver
+
     val targetLang = Locale.getDefault().language.ifBlank { "en" }
     _uiState.update { cur ->
       val nextMap = cur.homeFeedState.translationsByPostId.toMutableMap()
@@ -1722,7 +1773,12 @@ class TelefamViewModel(
     }
 
     viewModelScope.launch {
-      val res = repository.translatePost(cleanId, targetLang)
+      val res = repository.translatePost(
+        postId = cleanId,
+        targetLang = targetLang,
+        sourceTextHint = sourceTextHint,
+        wifiOnlyDownloads = wifiOnlyDownloads,
+      )
       _uiState.update { cur ->
         val nextMap = cur.homeFeedState.translationsByPostId.toMutableMap()
         if (res != null && res.translatedText.isNotBlank()) {
@@ -2117,6 +2173,15 @@ class TelefamViewModel(
         }
         else -> Unit
       }
+    }
+  }
+
+  fun recordPostViewOnce(postId: String) {
+    val cleanId = postId.trim()
+    if (cleanId.isBlank() || !_uiState.value.isAuthenticated) return
+    if (!recordedSessionViewPostIds.add(cleanId)) return
+    viewModelScope.launch {
+      repository.recordPostView(cleanId)
     }
   }
 
@@ -2681,27 +2746,54 @@ class TelefamViewModel(
   }
 
   fun onPostTextChanged(value: String) {
-    val limit = TelefamPostRules.maxCharsForTheme(_uiState.value.postComposer.selectedThemeId)
-    val limited = value.take(limit)
+    val curTheme = _uiState.value.postComposer.selectedThemeId
+    val hasMedia = _uiState.value.postComposer.hasMedia
+    // Automatically revert themed background to normal plain text if char limit is exceeded.
+    val nextTheme = if (!hasMedia && !TelefamPostRules.isPlainTheme(curTheme) && value.length > TelefamPostRules.MAX_TEXT_POST_CHARS) {
+      TelefamPostRules.PLAIN_THEME_ID
+    } else {
+      curTheme
+    }
+    val limited = value.take(TelefamPostRules.MAX_CAPTION_CHARS)
+    val autoTags = Regex("#([A-Za-z0-9_]{1,40})").findAll(limited)
+      .map { TelefamPostRules.sanitizeHashtag(it.groupValues[1]) }
+      .filter { it.isNotBlank() }
+      .distinct()
+      .take(TelefamPostRules.MAX_HASHTAGS)
+      .toList()
     _uiState.update {
-      it.copy(postComposer = it.postComposer.copy(textContent = limited, errorMessage = null))
+      val mergedTags = (it.postComposer.selectedHashtags + autoTags).distinct().take(TelefamPostRules.MAX_HASHTAGS)
+      it.copy(
+        postComposer = it.postComposer.copy(
+          textContent = limited,
+          caption = if (hasMedia) limited else it.postComposer.caption,
+          selectedThemeId = nextTheme,
+          selectedHashtags = mergedTags,
+          errorMessage = null,
+        ),
+      )
     }
   }
 
   fun onPostCaptionChanged(value: String) {
     val limited = value.take(TelefamPostRules.MAX_CAPTION_CHARS)
     _uiState.update {
-      it.copy(postComposer = it.postComposer.copy(caption = limited, errorMessage = null))
+      it.copy(postComposer = it.postComposer.copy(caption = limited, textContent = limited, errorMessage = null))
     }
   }
 
   fun onPostThemeSelected(themeId: String) {
-    val limit = TelefamPostRules.maxCharsForTheme(themeId)
     _uiState.update {
+      val nextTheme = if (!TelefamPostRules.isPlainTheme(themeId) &&
+        it.postComposer.textContent.length > TelefamPostRules.MAX_TEXT_POST_CHARS
+      ) {
+        TelefamPostRules.PLAIN_THEME_ID
+      } else {
+        themeId
+      }
       it.copy(
         postComposer = it.postComposer.copy(
-          selectedThemeId = themeId,
-          textContent = it.postComposer.textContent.take(limit),
+          selectedThemeId = nextTheme,
           errorMessage = null,
         ),
       )
@@ -2714,12 +2806,53 @@ class TelefamViewModel(
     }
   }
 
+  fun onPostPrivacySelected(privacy: PostPrivacy) {
+    _uiState.update { it.copy(postComposer = it.postComposer.copy(privacy = privacy)) }
+  }
+
+  fun onPostAllowCommentsChanged(enabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        postComposer = it.postComposer.copy(
+          allowComments = enabled,
+          whoCanComment = if (!enabled) WhoCanComment.NONE else if (it.postComposer.whoCanComment == WhoCanComment.NONE) WhoCanComment.EVERYONE else it.postComposer.whoCanComment,
+        ),
+      )
+    }
+  }
+
+  fun onPostWhoCanCommentSelected(who: WhoCanComment) {
+    _uiState.update {
+      it.copy(
+        postComposer = it.postComposer.copy(
+          whoCanComment = who,
+          allowComments = who != WhoCanComment.NONE,
+        ),
+      )
+    }
+  }
+
+  fun onPostAllowDownloadsChanged(enabled: Boolean) {
+    _uiState.update { it.copy(postComposer = it.postComposer.copy(allowDownloads = enabled)) }
+  }
+
+  fun onPostAiGeneratedChanged(enabled: Boolean) {
+    _uiState.update { it.copy(postComposer = it.postComposer.copy(aiGenerated = enabled)) }
+  }
+
+  fun onPostCustomThumbnailPicked(uri: Uri?) {
+    if (uri == null) return
+    _uiState.update {
+      it.copy(postComposer = it.postComposer.copy(customThumbnailPath = uri.toString()))
+    }
+  }
+
   fun onPostPhotosPicked(uris: List<Uri>) {
     if (uris.isEmpty()) return
     val existingCount = _uiState.value.postComposer.photos.size
     if (existingCount >= TelefamPostRules.MAX_PHOTOS_COUNT) {
       _uiState.update {
-        it.copy(postComposer = it.postComposer.copy(errorMessage = "Up to 10 photos allowed"))
+        it.copy(postComposer = it.postComposer.copy(errorMessage = "Up to 20 photos allowed"))
       }
       return
     }
@@ -2732,7 +2865,10 @@ class TelefamViewModel(
         val merged = (state.postComposer.photos + compressed).take(TelefamPostRules.MAX_PHOTOS_COUNT)
         state.copy(
           postComposer = state.postComposer.copy(
+            mode = if (merged.isNotEmpty()) PostMode.PHOTOS else state.postComposer.mode,
             photos = merged,
+            video = null,
+            selectedThemeId = TelefamPostRules.PLAIN_THEME_ID,
             uploadStatus = PostUploadStatus.IDLE,
             errorMessage = if (compressed.isEmpty()) "Unable to process selected photos" else null,
           ),
@@ -2763,9 +2899,14 @@ class TelefamViewModel(
           _uiState.update { state ->
             state.copy(
               postComposer = state.postComposer.copy(
+                mode = PostMode.VIDEO,
+                photos = emptyList(),
                 video = vid,
+                customThumbnailPath = null,
+                selectedThemeId = TelefamPostRules.PLAIN_THEME_ID,
                 videoTrimStartMs = 0L,
                 videoTrimEndMs = vid.durationMs,
+                videoAutoTrimmed = vid.byteSize >= TelefamPostRules.MAX_VIDEO_BYTES,
                 uploadStatus = PostUploadStatus.IDLE,
                 errorMessage = null,
               ),
@@ -3135,18 +3276,23 @@ class TelefamViewModel(
     }
 
     val vid = post.video
+    val effectiveMode = when {
+      vid != null -> PostMode.VIDEO
+      post.photos.isNotEmpty() -> PostMode.PHOTOS
+      else -> PostMode.TEXT
+    }
     val input = PostSubmissionInput(
-      mode = post.mode,
-      textContent = post.textContent,
-      caption = post.caption,
-      themeId = post.selectedThemeId,
+      mode = effectiveMode,
+      textContent = if (effectiveMode == PostMode.TEXT) post.textContent else "",
+      caption = if (effectiveMode == PostMode.TEXT) "" else post.textContent.ifBlank { post.caption },
+      themeId = if (effectiveMode == PostMode.TEXT) post.selectedThemeId else TelefamPostRules.PLAIN_THEME_ID,
       fontId = post.selectedFont.id,
       song = post.selectedSong,
       taggedUserIds = post.taggedPeople.map { it.userId },
       hashtags = post.selectedHashtags,
       localPhotoPaths = post.photos.map { it.localFilePath },
       localVideoPath = vid?.localVideoPath,
-      localThumbnailPath = vid?.selectedThumbnailPath,
+      localThumbnailPath = post.customThumbnailPath ?: vid?.selectedThumbnailPath,
       frameHashes = vid?.frames?.map { it.dHashHex }.orEmpty(),
       durationMs = vid?.durationMs ?: 0L,
       trimStartMs = post.videoTrimStartMs,
@@ -3155,14 +3301,49 @@ class TelefamViewModel(
       height = vid?.height ?: 720,
       muteOriginalAudio = post.muteOriginalAudio,
       contentId = vid?.contentId ?: post.photos.firstOrNull()?.contentId.orEmpty(),
+      privacy = post.privacy,
+      allowComments = post.allowComments,
+      whoCanComment = post.whoCanComment,
+      allowDownloads = post.allowDownloads,
+      aiGenerated = post.aiGenerated,
+      duplicateClaimId = post.duplicateClaim?.claimId.orEmpty(),
+    )
+
+    _uiState.update { s ->
+      s.copy(
+        postComposer = s.postComposer.copy(
+          uploadStage = PostUploadStage.UPLOADING_MEDIA,
+          uploadStatusDetail = "Please wait while we publish your post",
+        ),
+      )
+    }
+    repository.notifyUploadProgress(
+      title = "Posting your content...",
+      detail = "Uploading media",
+      progressPct = 5,
     )
 
     viewModelScope.launch {
       val result = repository.submitOrQueuePost(input) { pct ->
+        val nextStage = when {
+          pct < 70 -> PostUploadStage.UPLOADING_MEDIA
+          pct < 92 -> PostUploadStage.PROCESSING_CONTENT
+          else -> PostUploadStage.PUBLISHING_POST
+        }
+        repository.notifyUploadProgress(
+          title = "Posting your content...",
+          detail = when (nextStage) {
+            PostUploadStage.UPLOADING_MEDIA -> "Uploading media ($pct%)"
+            PostUploadStage.PROCESSING_CONTENT -> "Processing content..."
+            else -> "Publishing post..."
+          },
+          progressPct = pct,
+        )
         _uiState.update { s ->
           s.copy(
             postComposer = s.postComposer.copy(
               uploadStatus = PostUploadStatus.UPLOADING,
+              uploadStage = nextStage,
               uploadProgressPct = pct,
             ),
           )
@@ -3171,10 +3352,12 @@ class TelefamViewModel(
 
       when (result) {
         is PostPublishResult.Uploaded -> {
+          repository.notifyUploadCompleted()
           _uiState.update { s ->
             s.copy(
               postComposer = s.postComposer.copy(
                 uploadStatus = PostUploadStatus.UPLOADED,
+                uploadStage = PostUploadStage.COMPLETED,
                 uploadProgressPct = 100,
               ),
             )
@@ -3190,10 +3373,11 @@ class TelefamViewModel(
               comingSoonMessage = "Uploaded",
             )
           }
-          if (post.mode == PostMode.VIDEO) refreshFeeds() else refreshHomeFeed()
+          if (effectiveMode == PostMode.VIDEO) refreshFeeds() else refreshHomeFeed()
         }
 
         is PostPublishResult.QueuedOffline -> {
+          repository.notifyUploadCancelled()
           _uiState.update { s ->
             s.copy(
               postComposer = PostComposerUiState(
@@ -3207,15 +3391,87 @@ class TelefamViewModel(
         }
 
         is PostPublishResult.Rejected -> {
+          repository.notifyUploadCancelled()
           _uiState.update { s ->
             s.copy(
               postComposer = s.postComposer.copy(
                 uploadStatus = PostUploadStatus.FAILED,
+                uploadStage = PostUploadStage.FAILED,
+                uploadStatusDetail = result.message,
                 errorMessage = result.message,
               ),
             )
           }
         }
+      }
+    }
+  }
+
+  fun onDuplicateRemove(claim: DuplicateContentClaim) {
+    viewModelScope.launch {
+      repository.submitDuplicateClaimAction(claim.claimId, "remove")
+      repository.notifyUploadCancelled()
+      _uiState.update { s ->
+        s.copy(
+          postComposer = PostComposerUiState(
+            isOpen = false,
+            allDirectoryPeople = s.postComposer.allDirectoryPeople,
+            pendingQueueCount = s.postComposer.pendingQueueCount,
+          ),
+        )
+      }
+    }
+  }
+
+  fun onDuplicateAppeal(claim: DuplicateContentClaim) {
+    viewModelScope.launch {
+      val ok = repository.submitDuplicateClaimAction(
+        claimId = claim.claimId,
+        action = "appeal",
+        explanation = "Original creator ownership dispute",
+      )
+      _uiState.update { s ->
+        s.copy(
+          postComposer = s.postComposer.copy(
+            duplicateClaim = null,
+            uploadStage = PostUploadStage.IDLE,
+            uploadStatus = PostUploadStatus.IDLE,
+            isOpen = false,
+          ),
+          comingSoonMessage = if (ok) "Appeal submitted" else "Unable to submit appeal",
+        )
+      }
+    }
+  }
+
+  fun onDuplicatePostAnyway(claim: DuplicateContentClaim) {
+    viewModelScope.launch {
+      repository.submitDuplicateClaimAction(claim.claimId, "post_anyway")
+      _uiState.update { s ->
+        s.copy(
+          postComposer = s.postComposer.copy(
+            duplicateClaim = claim,
+            uploadStage = PostUploadStage.PUBLISHING_POST,
+            uploadStatus = PostUploadStatus.IDLE,
+          ),
+        )
+      }
+      sharePost()
+    }
+  }
+
+  fun onBlockedContentAppeal() {
+    viewModelScope.launch {
+      val ok = repository.submitContentAppeal(explanation = "Requested review for blocked post")
+      _uiState.update { s ->
+        s.copy(
+          postComposer = s.postComposer.copy(
+            isOpen = false,
+            uploadStage = PostUploadStage.IDLE,
+            uploadStatus = PostUploadStatus.IDLE,
+          ),
+          comingSoonMessage = if (ok) "Appeal submitted" else "Unable to submit appeal",
+        )
       }
     }
   }
@@ -4313,23 +4569,34 @@ class TelefamViewModel(
     if (posts.isEmpty()) return
     val safeIndex = index.coerceIn(0, posts.lastIndex)
     val clicked = posts[safeIndex]
+    val shouldCount = recordedSessionViewPostIds.add(clicked.postId)
     val updatedList = posts.mapIndexed { idx, item ->
-      if (idx == safeIndex) item.copy(viewsCount = item.viewsCount + 1L) else item
+      if (idx == safeIndex && shouldCount) item.copy(viewsCount = item.viewsCount + 1L) else item
     }
     _uiState.update { s ->
       s.copy(
         profileViewerItems = updatedList,
         profileViewerInitialIndex = safeIndex,
-        profileBackStack = s.profileBackStack.map { p ->
-          p.copy(posts = p.posts.map { if (it.postId == clicked.postId) it.copy(viewsCount = it.viewsCount + 1L) else it })
+        profileBackStack = if (shouldCount) {
+          s.profileBackStack.map { p ->
+            p.copy(posts = p.posts.map { if (it.postId == clicked.postId) it.copy(viewsCount = it.viewsCount + 1L) else it })
+          }
+        } else {
+          s.profileBackStack
         },
-        ownProfileState = s.ownProfileState?.let { p ->
-          p.copy(posts = p.posts.map { if (it.postId == clicked.postId) it.copy(viewsCount = it.viewsCount + 1L) else it })
+        ownProfileState = if (shouldCount) {
+          s.ownProfileState?.let { p ->
+            p.copy(posts = p.posts.map { if (it.postId == clicked.postId) it.copy(viewsCount = it.viewsCount + 1L) else it })
+          }
+        } else {
+          s.ownProfileState
         },
       )
     }
-    viewModelScope.launch {
-      repository.recordPostView(clicked.postId)
+    if (shouldCount) {
+      viewModelScope.launch {
+        repository.recordPostView(clicked.postId)
+      }
     }
   }
 
@@ -4457,6 +4724,7 @@ class TelefamViewModel(
     profileMutationEpoch.clear()
     preloadedHomePages.clear()
     preloadingHomePageKeys.clear()
+    recordedSessionViewPostIds.clear()
     commentsController.close()
     chatController.resetForSignOut()
     moderationController.resetForSignOut()

@@ -53,15 +53,24 @@ enum class ProfilePostSort(val label: String) {
 enum class PostPrivacy(val apiValue: String, val label: String) {
   PUBLIC("public", "Public"),
   FRIENDS("friends", "Friends"),
-  PRIVATE("private", "Private");
+  PRIVATE("private", "Private"),
+  SUBSCRIBERS("subscribers", "Subscribers");
 
   companion object {
     fun fromApi(raw: String?): PostPrivacy = when (raw?.trim()?.lowercase()) {
       "friends" -> FRIENDS
       "private" -> PRIVATE
+      "subscribers" -> SUBSCRIBERS
       else -> PUBLIC
     }
   }
+}
+
+enum class WhoCanComment(val apiValue: String, val label: String) {
+  EVERYONE("everyone", "Everyone"),
+  FRIENDS("friends", "Friends"),
+  SUBSCRIBERS("subscribers", "Subscribers"),
+  NONE("none", "No one"),
 }
 
 enum class OwnerProfileTab(val label: String) {

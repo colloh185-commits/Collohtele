@@ -250,6 +250,50 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     postId: String,
   ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
 
+  override suspend fun initChunkedUpload(
+    bearer: String,
+    deviceFingerprint: String,
+    body: telefam.company.data.network.InitChunkedUploadRequestDto,
+  ): Response<telefam.company.data.network.InitChunkedUploadResponseDto> =
+    Response.success(telefam.company.data.network.InitChunkedUploadResponseDto(success = true))
+
+  override suspend fun uploadPostChunk(
+    bearer: String,
+    deviceFingerprint: String,
+    chunkSha256: String,
+    uploadId: String,
+    chunkIndex: Int,
+    chunkBody: RequestBody,
+  ): Response<telefam.company.data.network.UploadChunkResponseDto> =
+    Response.success(telefam.company.data.network.UploadChunkResponseDto(success = true))
+
+  override suspend fun completeChunkedUpload(
+    bearer: String,
+    deviceFingerprint: String,
+    uploadId: String,
+    body: telefam.company.data.network.CompleteChunkedUploadRequestDto,
+  ): Response<telefam.company.data.network.CompleteChunkedUploadResponseDto> =
+    Response.success(telefam.company.data.network.CompleteChunkedUploadResponseDto(success = true))
+
+  override suspend fun cancelChunkedUpload(
+    bearer: String,
+    deviceFingerprint: String,
+    uploadId: String,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
+
+  override suspend fun submitDuplicateClaimAction(
+    bearer: String,
+    deviceFingerprint: String,
+    claimId: String,
+    body: telefam.company.data.network.DuplicateClaimActionRequestDto,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
+
+  override suspend fun submitContentAppeal(
+    bearer: String,
+    deviceFingerprint: String,
+    body: telefam.company.data.network.ContentAppealRequestDto,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
+
   override suspend fun getFeeds(
     bearer: String,
     deviceFingerprint: String,

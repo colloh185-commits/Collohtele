@@ -2,8 +2,11 @@ package telefam.company.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -173,6 +177,7 @@ private fun ZoomablePhotoPage(
     if (!isActive) {
       scale = 1f
       offset = Offset.Zero
+      onScaleChanged(1f)
     }
   }
 
@@ -204,12 +209,32 @@ private fun ZoomablePhotoPage(
         )
       }
       .pointerInput(imageUrl) {
-        detectTransformGestures { _, pan, zoom, _ ->
-          val nextScale = (scale * zoom).coerceIn(1f, 4f)
-          if (nextScale > 1.02f || zoom != 1f) {
-            scale = nextScale
-            offset = clampOffset(offset + pan, nextScale)
-            onScaleChanged(nextScale)
+        awaitEachGesture {
+          awaitFirstDown(requireUnconsumed = false)
+          do {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            val canceled = event.changes.any { it.isConsumed }
+            if (!canceled && (pressedCount >= 2 || scale > 1.02f)) {
+              val zoom = event.calculateZoom()
+              val pan = event.calculatePan()
+              val nextScale = (scale * zoom).coerceIn(1f, 4f)
+              if (nextScale > 1.02f || scale > 1.02f || zoom != 1f) {
+                scale = nextScale
+                offset = if (nextScale <= 1.02f) Offset.Zero else clampOffset(offset + pan, nextScale)
+                onScaleChanged(nextScale)
+                event.changes.forEach { change ->
+                  if (change.positionChanged()) {
+                    change.consume()
+                  }
+                }
+              }
+            }
+          } while (event.changes.any { it.pressed })
+          if (scale <= 1.02f && scale != 1f) {
+            scale = 1f
+            offset = Offset.Zero
+            onScaleChanged(1f)
           }
         }
       },

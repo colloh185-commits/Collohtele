@@ -124,20 +124,26 @@ private fun buildThreadedRenderRows(state: FeedCommentsUiState): List<CommentRen
   val rows = ArrayList<CommentRenderRow>(state.comments.size + 12)
   for (root in topLevel) {
     val hidden = root.commentId in state.hiddenReplyThreadIds
-    val children = if (hidden) emptyList() else collectOrderedThreadDescendants(root.commentId, byParent)
-    val totalDescendants = maxOf(root.repliesCount.toInt(), children.size)
-    val remaining = (totalDescendants - children.size).coerceAtLeast(0)
-    val showToggle = !hidden && remaining > 0 || (hidden && totalDescendants > 0) ||
-      (!hidden && children.size > 2 && root.commentId in state.expandedReplyThreadIds)
+    val isExpanded = root.commentId in state.expandedReplyThreadIds && !hidden
+    val allChildren = if (hidden) emptyList() else collectOrderedThreadDescendants(root.commentId, byParent)
+    val visibleChildren = when {
+      hidden -> emptyList()
+      isExpanded -> allChildren
+      else -> allChildren.take(1)
+    }
+    val totalDescendants = maxOf(root.repliesCount.toInt(), allChildren.size)
+    val remaining = (totalDescendants - visibleChildren.size).coerceAtLeast(0)
+    val canHide = !hidden && isExpanded && remaining == 0 && allChildren.isNotEmpty()
+    val showToggle = (hidden && totalDescendants > 0) || remaining > 0 || canHide
 
     rows += CommentRenderRow.CommentItem(
       comment = root,
       indentLevel = 0,
-      hasContinuationBelow = children.isNotEmpty() || showToggle,
+      hasContinuationBelow = visibleChildren.isNotEmpty() || showToggle,
     )
 
-    children.forEachIndexed { idx, (child, depth) ->
-      val hasMoreAfter = idx < children.lastIndex || showToggle
+    visibleChildren.forEachIndexed { idx, (child, depth) ->
+      val hasMoreAfter = idx < visibleChildren.lastIndex || showToggle
       rows += CommentRenderRow.CommentItem(
         comment = child,
         indentLevel = depth.coerceIn(1, 2),
@@ -147,9 +153,9 @@ private fun buildThreadedRenderRows(state: FeedCommentsUiState): List<CommentRen
 
     if (hidden && totalDescendants > 0) {
       val label = if (totalDescendants == 1) {
-        "View 1 more reply"
+        "View 1 reply"
       } else {
-        "View $totalDescendants more replies"
+        "View $totalDescendants replies"
       }
       rows += CommentRenderRow.RepliesControl(
         parentComment = root,
@@ -159,10 +165,11 @@ private fun buildThreadedRenderRows(state: FeedCommentsUiState): List<CommentRen
         isLoading = root.commentId in state.loadingReplyParentIds,
       )
     } else if (remaining > 0) {
-      val label = if (remaining == 1) {
-        "View 1 more reply"
-      } else {
-        "View $remaining more replies"
+      val label = when {
+        visibleChildren.isEmpty() && remaining == 1 -> "View 1 reply"
+        visibleChildren.isEmpty() -> "View $remaining replies"
+        remaining == 1 -> "View 1 more reply"
+        else -> "View $remaining more replies"
       }
       rows += CommentRenderRow.RepliesControl(
         parentComment = root,
@@ -171,7 +178,7 @@ private fun buildThreadedRenderRows(state: FeedCommentsUiState): List<CommentRen
         isExpanded = false,
         isLoading = root.commentId in state.loadingReplyParentIds,
       )
-    } else if (children.size > 2 && root.commentId in state.expandedReplyThreadIds) {
+    } else if (canHide) {
       rows += CommentRenderRow.RepliesControl(
         parentComment = root,
         indentLevel = 1,

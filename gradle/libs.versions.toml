@@ -44,6 +44,8 @@ media3 = "1.6.1"
 libsignal = "0.86.5"
 desugarJdkLibs = "2.1.5"
 mlkitFaceDetection = "16.1.7"
+mlkitTranslate = "17.0.3"
+mlkitLanguageId = "17.0.6"
 
 
 [libraries]
@@ -107,6 +109,8 @@ libsignal-android = { group = "org.signal", name = "libsignal-android", version.
 libsignal-client = { group = "org.signal", name = "libsignal-client", version.ref = "libsignal" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
+mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
+mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 
 
 [plugins]

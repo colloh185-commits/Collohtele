@@ -62,6 +62,7 @@ import telefam.company.core.TelefamProfileSanitizer
 import telefam.company.core.TelefamSettingsContentCatalog
 import telefam.company.core.VideoQualityOption
 import telefam.company.core.VisibilityOption
+import telefam.company.core.WhoCanComment
 import telefam.company.data.local.AuditLogEntity
 import telefam.company.data.local.CachedChatPrivacyEntity
 import telefam.company.data.local.CachedContactEntity
@@ -93,9 +94,11 @@ import telefam.company.data.network.ContactActionDto
 import telefam.company.data.network.ContactItemDto
 import telefam.company.data.network.ContactSyncActionDto
 import telefam.company.data.network.ContactSyncBatchRequestDto
+import telefam.company.data.network.ContentAppealRequestDto
 import telefam.company.data.network.ContentPreferencesDto
 import telefam.company.data.network.CreatePostRequestDto
 import telefam.company.data.network.DeviceContextTelemetryDto
+import telefam.company.data.network.DuplicateClaimActionRequestDto
 import telefam.company.data.network.FeedInteractionBatchRequestDto
 import telefam.company.data.network.FeedInteractionRequestDto
 import telefam.company.data.network.FeedItemDto
@@ -141,6 +144,8 @@ import telefam.company.security.DeviceContextCollector
 import telefam.company.security.DeviceContextSnapshot
 import telefam.company.security.EncryptedTokenVault
 import telefam.company.security.SecurityIntegrityGuard
+import telefam.company.translation.OnDeviceTranslationOutcome
+import telefam.company.translation.TelefamOnDeviceTranslator
 import telefam.company.data.local.CachedModerationStateEntity
 import telefam.company.data.model.CountryCatalog
 import telefam.company.data.model.CountryDialOption
@@ -263,6 +268,12 @@ data class PostSubmissionInput(
   val height: Int,
   val muteOriginalAudio: Boolean,
   val contentId: String,
+  val privacy: PostPrivacy = PostPrivacy.PUBLIC,
+  val allowComments: Boolean = true,
+  val whoCanComment: WhoCanComment = WhoCanComment.EVERYONE,
+  val allowDownloads: Boolean = true,
+  val aiGenerated: Boolean = false,
+  val duplicateClaimId: String = "",
 )
 
 sealed class PostPublishResult {
@@ -330,9 +341,69 @@ class TelefamRepository(
   private val deviceContextAdapter = moshi.adapter(DeviceContextSnapshot::class.java)
   private val songAdapter = moshi.adapter(SongTrackDto::class.java)
   private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val onDeviceTranslator by lazy { TelefamOnDeviceTranslator(appContext) }
 
   private val _moderationUpdates = MutableStateFlow<ModerationStatusSnapshot?>(null)
   val moderationUpdates: StateFlow<ModerationStatusSnapshot?> = _moderationUpdates.asStateFlow()
+
+  private data class PendingPostSettingsOverride(
+    val allowComments: Boolean,
+    val whoCanComment: String,
+    val allowDownloads: Boolean,
+    val aiGenerated: Boolean,
+    val duplicateClaimId: String,
+  )
+
+  private val pendingPrivacyOverride = java.util.concurrent.ConcurrentHashMap<String, String>()
+  private val pendingSettingsOverride = java.util.concurrent.ConcurrentHashMap<String, PendingPostSettingsOverride>()
+
+  suspend fun submitDuplicateClaimAction(claimId: String, action: String, explanation: String = ""): Boolean {
+    val api = apiService ?: return false
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    if (token.isBlank()) return false
+    val resp = executeWithWeakNetworkRetry {
+      api.submitDuplicateClaimAction(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        claimId = claimId,
+        body = DuplicateClaimActionRequestDto(action = action, explanation = explanation),
+      )
+    }
+    return resp != null && resp.isSuccessful
+  }
+
+  suspend fun submitContentAppeal(postId: String = "", mediaId: String = "", explanation: String): Boolean {
+    val api = apiService ?: return false
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    if (token.isBlank()) return false
+    val resp = executeWithWeakNetworkRetry {
+      api.submitContentAppeal(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        body = ContentAppealRequestDto(postId = postId, mediaId = mediaId, explanation = explanation),
+      )
+    }
+    return resp != null && resp.isSuccessful
+  }
+
+  fun notifyUploadProgress(title: String, detail: String, progressPct: Int) {
+    telefam.company.media.TelefamBackgroundUploadService.updateProgress(
+      context = appContext,
+      title = title,
+      detail = detail,
+      progressPct = progressPct,
+    )
+  }
+
+  fun notifyUploadCompleted() {
+    telefam.company.media.TelefamBackgroundUploadService.markCompleted(appContext)
+  }
+
+  fun notifyUploadCancelled() {
+    telefam.company.media.TelefamBackgroundUploadService.cancel(appContext)
+  }
 
   val networkTier: StateFlow<NetworkTier> = networkMonitor.networkTier
   val sessionFlow: Flow<StoredSession> = identityStore.sessionFlow
@@ -1944,6 +2015,14 @@ class TelefamRepository(
       createdAtMs = nowMs,
     )
     dao.upsertPendingPostUpload(entity)
+    pendingPrivacyOverride[clientOpId] = input.privacy.apiValue
+    pendingSettingsOverride[clientOpId] = PendingPostSettingsOverride(
+      allowComments = input.allowComments,
+      whoCanComment = input.whoCanComment.apiValue,
+      allowDownloads = input.allowDownloads,
+      aiGenerated = input.aiGenerated,
+      duplicateClaimId = input.duplicateClaimId,
+    )
 
     val session = identityStore.sessionFlow.first()
     val userId = session.userId.orEmpty()
@@ -2091,6 +2170,12 @@ class TelefamRepository(
           trimEndMs = entity.trimEndMs,
           muteOriginalAudio = entity.muteOriginalAudio,
           contentId = verifiedContentId,
+          privacy = pendingPrivacyOverride[entity.clientOpId] ?: "public",
+          allowComments = pendingSettingsOverride[entity.clientOpId]?.allowComments ?: true,
+          whoCanComment = pendingSettingsOverride[entity.clientOpId]?.whoCanComment ?: "everyone",
+          allowDownloads = pendingSettingsOverride[entity.clientOpId]?.allowDownloads ?: true,
+          aiGenerated = pendingSettingsOverride[entity.clientOpId]?.aiGenerated ?: false,
+          duplicateClaimId = pendingSettingsOverride[entity.clientOpId]?.duplicateClaimId.orEmpty(),
         ),
       )
     }
@@ -2469,24 +2554,59 @@ class TelefamRepository(
     )
   }
 
-  suspend fun translatePost(postId: String, targetLang: String): PostTranslateResponseDto? {
+  suspend fun translatePost(
+    postId: String,
+    targetLang: String,
+    sourceTextHint: String = "",
+    wifiOnlyDownloads: Boolean = false,
+  ): PostTranslateResponseDto? {
     val cleanId = postId.trim()
     val cleanLang = targetLang.trim().lowercase().take(16).ifBlank { "en" }
-    if (cleanId.isBlank() || networkTier.value == NetworkTier.OFFLINE) return null
-    val api = apiService ?: return null
+    if (cleanId.isBlank()) return null
+
+    val api = apiService
     val token = identityStore.sessionFlow.first().accessToken.orEmpty()
-    if (token.isBlank()) return null
-    val deviceFp = buildDeviceFingerprint()
-    val resp = executeWithWeakNetworkRetry {
-      api.translatePost(
-        bearer = "Bearer $token",
-        deviceFingerprint = deviceFp,
-        postId = cleanId,
-        body = PostTranslateRequestDto(targetLang = cleanLang),
-      )
+    if (api != null && token.isNotBlank() && networkTier.value != NetworkTier.OFFLINE) {
+      val deviceFp = buildDeviceFingerprint()
+      val resp = executeWithWeakNetworkRetry {
+        api.translatePost(
+          bearer = "Bearer $token",
+          deviceFingerprint = deviceFp,
+          postId = cleanId,
+          body = PostTranslateRequestDto(targetLang = cleanLang),
+        )
+      }
+      val body = if (resp != null && resp.isSuccessful) resp.body() else null
+      if (body != null && body.success && body.translatedText.isNotBlank()) {
+        return body
+      }
     }
-    val body = if (resp != null && resp.isSuccessful) resp.body() else null
-    return body?.takeIf { it.success && it.translatedText.isNotBlank() }
+
+    val cached = dao.getFeedPost(cleanId)
+    val sourceText = sourceTextHint.trim().ifBlank {
+      if (cached != null) {
+        if (cached.mode == PostMode.TEXT.apiValue) {
+          cached.textContent.ifBlank { cached.caption }
+        } else {
+          cached.caption.ifBlank { cached.textContent }
+        }
+      } else ""
+    }.trim()
+    if (sourceText.isBlank()) return null
+
+    return when (val localRes = onDeviceTranslator.translateOnDemand(sourceText, cleanLang, wifiOnlyDownloads)) {
+      is OnDeviceTranslationOutcome.Success -> PostTranslateResponseDto(
+        success = true,
+        postId = cleanId,
+        targetLang = localRes.targetLang,
+        sourceLang = localRes.detectedLang,
+        detectedLang = localRes.detectedLang,
+        originalText = sourceText,
+        translatedText = localRes.translatedText,
+        cached = !localRes.downloadedOnDemand,
+      )
+      is OnDeviceTranslationOutcome.Failed -> null
+    }
   }
 
   suspend fun fetchNotifications(page: Int = 1, pageSize: Int = 25): NotificationsPageResult {
@@ -2644,6 +2764,7 @@ class TelefamRepository(
                 favouritesCount = body.favouritesCount,
                 repostsCount = body.repostsCount,
                 sharesCount = body.sharesCount,
+                viewsCount = if (body.viewsCount > 0L) maxOf(current.viewsCount, body.viewsCount) else current.viewsCount,
                 isLiked = body.isLiked,
                 isFavourited = body.isFavourited,
                 isReposted = body.isReposted,
@@ -3412,7 +3533,6 @@ class TelefamRepository(
 
   suspend fun recordPostView(postId: String) {
     if (postId.isBlank()) return
-    dao.incrementCachedFeedPostView(postId)
     performFeedInteraction(postId = postId, action = FeedInteractionAction.VIEW)
   }
 

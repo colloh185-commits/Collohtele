@@ -350,6 +350,92 @@ data class CreatePostRequestDto(
   @Json(name = "trim_end_ms") val trimEndMs: Long = 0L,
   @Json(name = "mute_original_audio") val muteOriginalAudio: Boolean = false,
   @Json(name = "content_id") val contentId: String = "",
+  @Json(name = "allow_comments") val allowComments: Boolean = true,
+  @Json(name = "who_can_comment") val whoCanComment: String = "everyone",
+  @Json(name = "allow_downloads") val allowDownloads: Boolean = true,
+  @Json(name = "ai_generated") val aiGenerated: Boolean = false,
+  @Json(name = "duplicate_claim_id") val duplicateClaimId: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class InitChunkedUploadRequestDto(
+  @Json(name = "client_op_id") val clientOpId: String,
+  val mode: String,
+  @Json(name = "media_kind") val mediaKind: String,
+  @Json(name = "mime_type") val mimeType: String,
+  @Json(name = "sha256_expected") val sha256Expected: String,
+  @Json(name = "expected_total_bytes") val expectedTotalBytes: Long,
+  @Json(name = "chunk_size_bytes") val chunkSizeBytes: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class InitChunkedUploadResponseDto(
+  val success: Boolean = false,
+  @Json(name = "upload_id") val uploadId: String = "",
+  @Json(name = "chunk_size_bytes") val chunkSizeBytes: Int = 0,
+  @Json(name = "total_chunks") val totalChunks: Int = 0,
+  val stage: String = "",
+  @Json(name = "expires_at_ms") val expiresAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class UploadChunkResponseDto(
+  val success: Boolean = false,
+  @Json(name = "upload_id") val uploadId: String = "",
+  @Json(name = "received_chunks") val receivedChunks: Int = 0,
+  @Json(name = "total_chunks") val totalChunks: Int = 0,
+  val stage: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class CompleteChunkedUploadRequestDto(
+  @Json(name = "frame_hashes") val frameHashes: List<String> = emptyList(),
+  val caption: String = "",
+  val hashtags: List<String> = emptyList(),
+  @Json(name = "source_width") val sourceWidth: Int = 0,
+  @Json(name = "source_height") val sourceHeight: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class DuplicateClaimDto(
+  @Json(name = "claim_id") val claimId: String = "",
+  @Json(name = "upload_id") val uploadId: String = "",
+  @Json(name = "original_post_id") val originalPostId: String = "",
+  @Json(name = "original_media_id") val originalMediaId: String = "",
+  @Json(name = "original_owner_id") val originalOwnerId: String = "",
+  @Json(name = "original_owner_name") val originalOwnerName: String = "",
+  @Json(name = "original_owner_avatar") val originalOwnerAvatar: String = "",
+  @Json(name = "original_preview_url") val originalPreviewUrl: String = "",
+  @Json(name = "original_media_kind") val originalMediaKind: String = "video",
+  @Json(name = "match_kind") val matchKind: String = "near_match",
+  @Json(name = "similarity_pct") val similarityPct: Double = 0.0,
+  @Json(name = "user_action") val userAction: String = "pending",
+)
+
+@JsonClass(generateAdapter = true)
+data class CompleteChunkedUploadResponseDto(
+  val success: Boolean = false,
+  @Json(name = "upload_id") val uploadId: String = "",
+  val stage: String = "",
+  @Json(name = "media_id") val mediaId: String = "",
+  @Json(name = "extracted_audio_key") val extractedAudioKey: String = "",
+  val topics: List<String> = emptyList(),
+  @Json(name = "duplicate_claim") val duplicateClaim: DuplicateClaimDto? = null,
+  @Json(name = "can_appeal") val canAppeal: Boolean = false,
+  val message: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class DuplicateClaimActionRequestDto(
+  val action: String,
+  val explanation: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class ContentAppealRequestDto(
+  @Json(name = "post_id") val postId: String = "",
+  @Json(name = "media_id") val mediaId: String = "",
+  val explanation: String,
 )
 
 @JsonClass(generateAdapter = true)
@@ -771,6 +857,7 @@ data class FeedInteractionResponseDto(
   @Json(name = "favourites_count") val favouritesCount: Long = 0L,
   @Json(name = "reposts_count") val repostsCount: Long = 0L,
   @Json(name = "shares_count") val sharesCount: Long = 0L,
+  @Json(name = "views_count") val viewsCount: Long = 0L,
   @Json(name = "is_liked") val isLiked: Boolean = false,
   @Json(name = "is_favourited") val isFavourited: Boolean = false,
   @Json(name = "is_reposted") val isReposted: Boolean = false,
@@ -1815,6 +1902,53 @@ interface TelefamApiService {
     @Header("Authorization") bearer: String,
     @Header("X-Telefam-Device-FP") deviceFingerprint: String,
     @Path("id") postId: String,
+  ): Response<GenericSuccessDto>
+
+  @POST("v1/posts/uploads/init")
+  suspend fun initChunkedUpload(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body body: InitChunkedUploadRequestDto,
+  ): Response<InitChunkedUploadResponseDto>
+
+  @PUT("v1/posts/uploads/{uploadId}/chunks/{index}")
+  suspend fun uploadPostChunk(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("X-Telefam-Chunk-Sha256") chunkSha256: String,
+    @Path("uploadId") uploadId: String,
+    @Path("index") chunkIndex: Int,
+    @Body chunkBody: RequestBody,
+  ): Response<UploadChunkResponseDto>
+
+  @POST("v1/posts/uploads/{uploadId}/complete")
+  suspend fun completeChunkedUpload(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("uploadId") uploadId: String,
+    @Body body: CompleteChunkedUploadRequestDto,
+  ): Response<CompleteChunkedUploadResponseDto>
+
+  @DELETE("v1/posts/uploads/{uploadId}")
+  suspend fun cancelChunkedUpload(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("uploadId") uploadId: String,
+  ): Response<GenericSuccessDto>
+
+  @POST("v1/posts/duplicates/{claimId}/action")
+  suspend fun submitDuplicateClaimAction(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("claimId") claimId: String,
+    @Body body: DuplicateClaimActionRequestDto,
+  ): Response<GenericSuccessDto>
+
+  @POST("v1/posts/appeals")
+  suspend fun submitContentAppeal(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body body: ContentAppealRequestDto,
   ): Response<GenericSuccessDto>
 
   @GET("v1/feeds")

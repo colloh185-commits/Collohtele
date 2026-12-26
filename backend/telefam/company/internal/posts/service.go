@@ -30,9 +30,10 @@ const (
 type PostPrivacy string
 
 const (
-	PrivacyPublic  PostPrivacy = "public"
-	PrivacyFriends PostPrivacy = "friends"
-	PrivacyPrivate PostPrivacy = "private"
+	PrivacyPublic      PostPrivacy = "public"
+	PrivacyFriends     PostPrivacy = "friends"
+	PrivacyPrivate     PostPrivacy = "private"
+	PrivacySubscribers PostPrivacy = "subscribers"
 )
 
 func NormalizePrivacy(raw string) PostPrivacy {
@@ -41,6 +42,8 @@ func NormalizePrivacy(raw string) PostPrivacy {
 		return PrivacyFriends
 	case "private":
 		return PrivacyPrivate
+	case "subscribers":
+		return PrivacySubscribers
 	default:
 		return PrivacyPublic
 	}
@@ -90,6 +93,18 @@ type CreatePostRequest struct {
 	DurationMs        int64       `json:"duration_ms,omitempty"`
 	MuteOriginalAudio bool        `json:"mute_original_audio,omitempty"`
 	ContentID         string      `json:"content_id,omitempty"`
+	AllowComments     *bool       `json:"allow_comments,omitempty"`
+	WhoCanComment     string      `json:"who_can_comment,omitempty"`
+	AllowDownloads    *bool       `json:"allow_downloads,omitempty"`
+	AIGenerated       bool        `json:"ai_generated,omitempty"`
+	ExtractedAudioKey string      `json:"extracted_audio_key,omitempty"`
+	TranscriptText    string      `json:"transcript_text,omitempty"`
+	Topics            []string    `json:"topics,omitempty"`
+	DuplicateClaimID  string      `json:"duplicate_claim_id,omitempty"`
+	// Internal moderation fields set strictly server-side; never trusted from client JSON.
+	InternalModerationStatus string `json:"-"`
+	InternalModerationReason string `json:"-"`
+	InternalReviewFlagged    bool   `json:"-"`
 }
 
 type UpdatePostRequest struct {
@@ -102,6 +117,10 @@ type UpdatePostRequest struct {
 	TaggedUserIDs     []string    `json:"tagged_user_ids,omitempty"`
 	Hashtags          []string    `json:"hashtags,omitempty"`
 	MuteOriginalAudio *bool       `json:"mute_original_audio,omitempty"`
+	AllowComments     *bool       `json:"allow_comments,omitempty"`
+	WhoCanComment     string      `json:"who_can_comment,omitempty"`
+	AllowDownloads    *bool       `json:"allow_downloads,omitempty"`
+	AIGenerated       *bool       `json:"ai_generated,omitempty"`
 }
 
 type StoredPost struct {
@@ -126,9 +145,21 @@ type StoredPost struct {
 	Height            int                    `json:"height,omitempty"`
 	DurationMs        int64                  `json:"duration_ms,omitempty"`
 	MuteOriginalAudio bool                   `json:"mute_original_audio,omitempty"`
+	AllowComments     bool                   `json:"allow_comments"`
+	WhoCanComment     string                 `json:"who_can_comment"`
+	AllowDownloads    bool                   `json:"allow_downloads"`
+	AIGenerated       bool                   `json:"ai_generated"`
+	ExtractedAudioKey string                 `json:"extracted_audio_key,omitempty"`
+	Topics            []string               `json:"topics,omitempty"`
 	ContentID         string                 `json:"content_id,omitempty"`
 	Renditions        []media.VideoRendition `json:"renditions,omitempty"`
 	CreatedAtMs       int64                  `json:"created_at_ms"`
+	// Strictly hidden backend moderation fields (omitted from all client responses).
+	TranscriptText        string `json:"-"`
+	ModerationStatus      string `json:"-"`
+	ModerationReason      string `json:"-"`
+	ReviewFlagged         bool   `json:"-"`
+	ModerationUpdatedAtMs int64  `json:"-"`
 }
 
 type Service struct {
@@ -350,16 +381,16 @@ func (s *Service) CreatePost(authorUserID string, req CreatePostRequest, renditi
 
 	themeID := security.SanitizeText(req.ThemeID, 40, false)
 	maxTextChars := 280
-	if strings.EqualFold(themeID, "plain") {
-		maxTextChars = 2200
+	if themeID == "" || strings.EqualFold(themeID, "plain") {
+		maxTextChars = 5000
 	}
 	textContent := security.SanitizeText(req.TextContent, maxTextChars, true)
-	caption := security.SanitizeText(req.Caption, 2200, true)
+	caption := security.SanitizeText(req.Caption, 5000, true)
 
 	if req.Mode == ModeText && textContent == "" {
 		return nil, ErrInvalidPost
 	}
-	if req.Mode == ModePhotos && (len(req.PhotoMediaIDs) == 0 || len(req.PhotoMediaIDs) > 10) {
+	if req.Mode == ModePhotos && (len(req.PhotoMediaIDs) == 0 || len(req.PhotoMediaIDs) > 20) {
 		return nil, ErrInvalidPost
 	}
 	if req.Mode == ModeVideo && strings.TrimSpace(req.VideoMediaID) == "" {
@@ -424,32 +455,66 @@ func (s *Service) CreatePost(authorUserID string, req CreatePostRequest, renditi
 		}
 	}
 
+	allowComments := true
+	if req.AllowComments != nil {
+		allowComments = *req.AllowComments
+	}
+	allowDownloads := true
+	if req.AllowDownloads != nil {
+		allowDownloads = *req.AllowDownloads
+	}
+	whoCanComment := strings.ToLower(strings.TrimSpace(req.WhoCanComment))
+	switch whoCanComment {
+	case "friends", "subscribers", "none":
+	default:
+		whoCanComment = "everyone"
+	}
+	if !allowComments {
+		whoCanComment = "none"
+	}
+	modStatus := strings.TrimSpace(req.InternalModerationStatus)
+	if modStatus != "approved" && modStatus != "pending" && modStatus != "review_flagged" && modStatus != "blocked" {
+		modStatus = "pending"
+	}
+	nowMs := time.Now().UnixMilli()
+
 	postID := newPostID()
 	post := &StoredPost{
-		PostID:            postID,
-		ClientOpID:        clientOpID,
-		AuthorUserID:      authorUserID,
-		Mode:              req.Mode,
-		Privacy:           NormalizePrivacy(string(req.Privacy)),
-		TextContent:       textContent,
-		Caption:           caption,
-		ThemeID:           themeID,
-		FontID:            security.SanitizeText(req.FontID, 32, false),
-		Song:              cleanSong,
-		TaggedUserIDs:     cleanTags,
-		Hashtags:          cleanHashtags,
-		PhotoMediaIDs:     sanitizeIDList(req.PhotoMediaIDs, 10),
-		VideoMediaID:      security.SanitizeText(req.VideoMediaID, 64, false),
-		ThumbnailMediaID:  security.SanitizeText(req.ThumbnailMediaID, 64, false),
-		TrimStartMs:       max64(0, req.TrimStartMs),
-		TrimEndMs:         max64(0, req.TrimEndMs),
-		Width:             width,
-		Height:            height,
-		DurationMs:        max64(0, req.DurationMs),
-		MuteOriginalAudio: req.MuteOriginalAudio,
-		ContentID:         security.SanitizeText(req.ContentID, 80, false),
-		Renditions:        videoRenditions,
-		CreatedAtMs:       time.Now().UnixMilli(),
+		PostID:                postID,
+		ClientOpID:            clientOpID,
+		AuthorUserID:          authorUserID,
+		Mode:                  req.Mode,
+		Privacy:               NormalizePrivacy(string(req.Privacy)),
+		TextContent:           textContent,
+		Caption:               caption,
+		ThemeID:               themeID,
+		FontID:                security.SanitizeText(req.FontID, 32, false),
+		Song:                  cleanSong,
+		TaggedUserIDs:         cleanTags,
+		Hashtags:              cleanHashtags,
+		PhotoMediaIDs:         sanitizeIDList(req.PhotoMediaIDs, 20),
+		VideoMediaID:          security.SanitizeText(req.VideoMediaID, 64, false),
+		ThumbnailMediaID:      security.SanitizeText(req.ThumbnailMediaID, 64, false),
+		TrimStartMs:           max64(0, req.TrimStartMs),
+		TrimEndMs:             max64(0, req.TrimEndMs),
+		Width:                 width,
+		Height:                height,
+		DurationMs:            max64(0, req.DurationMs),
+		MuteOriginalAudio:     req.MuteOriginalAudio,
+		AllowComments:         allowComments,
+		WhoCanComment:         whoCanComment,
+		AllowDownloads:        allowDownloads,
+		AIGenerated:           req.AIGenerated,
+		ExtractedAudioKey:     security.SanitizeText(req.ExtractedAudioKey, 160, false),
+		Topics:                req.Topics,
+		ContentID:             security.SanitizeText(req.ContentID, 80, false),
+		Renditions:            videoRenditions,
+		CreatedAtMs:           nowMs,
+		TranscriptText:        security.SanitizeText(req.TranscriptText, 4000, true),
+		ModerationStatus:      modStatus,
+		ModerationReason:      security.SanitizeText(req.InternalModerationReason, 120, false),
+		ReviewFlagged:         req.InternalReviewFlagged || modStatus == "review_flagged",
+		ModerationUpdatedAtMs: nowMs,
 	}
 
 	s.mu.Lock()

@@ -24,7 +24,8 @@ var (
 )
 
 type TranslatePostRequest struct {
-	TargetLang string `json:"target_lang"`
+	TargetLang     string `json:"target_lang"`
+	TargetLanguage string `json:"target_language,omitempty"`
 }
 
 type PostTranslateResponse struct {
