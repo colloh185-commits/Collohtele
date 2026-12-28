@@ -176,6 +176,28 @@ func (h *Handler) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	sig := r.Header.Get("X-Paystack-Signature")
+	var envelope struct {
+		Data struct {
+			Reference string `json:"reference"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rawBody, &envelope)
+	if h.ensureCampaignsService().OwnsPaystackReference(envelope.Data.Reference) {
+		if err := h.ensureCampaignsService().HandlePaystackWebhook(rawBody, sig); err != nil {
+			writeCampaignErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"received": true})
+		return
+	}
+	if h.ensureSubscriptionsService().OwnsPaystackReference(envelope.Data.Reference) {
+		if err := h.ensureSubscriptionsService().HandlePaystackWebhook(rawBody, sig); err != nil {
+			writeSubErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"received": true})
+		return
+	}
 	if err := h.ensureStarsService().HandlePaystackWebhook(rawBody, sig); err != nil {
 		writeStarsErr(w, err)
 		return
@@ -187,6 +209,39 @@ func (h *Handler) handlePayPalWebhook(w http.ResponseWriter, r *http.Request) {
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "read_paypal_webhook", err, sanitizer.GenericErrorMessage)
+		return
+	}
+	var envelope struct {
+		EventType string `json:"event_type"`
+		Resource  struct {
+			ID            string `json:"id"`
+			CustomID      string `json:"custom_id"`
+			Supplementary struct {
+				RelatedIDs struct {
+					OrderID string `json:"order_id"`
+				} `json:"related_ids"`
+			} `json:"supplementary_data"`
+		} `json:"resource"`
+	}
+	_ = json.Unmarshal(rawBody, &envelope)
+	orderID := strings.TrimSpace(envelope.Resource.Supplementary.RelatedIDs.OrderID)
+	if orderID == "" && envelope.EventType == "CHECKOUT.ORDER.APPROVED" {
+		orderID = strings.TrimSpace(envelope.Resource.ID)
+	}
+	if strings.HasPrefix(strings.TrimSpace(envelope.Resource.CustomID), "cmp|") || h.ensureCampaignsService().OwnsPayPalOrder(orderID) {
+		if err := h.ensureCampaignsService().HandlePayPalWebhook(r.Header, rawBody); err != nil {
+			writeCampaignErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"received": true})
+		return
+	}
+	if strings.HasPrefix(strings.TrimSpace(envelope.Resource.CustomID), "sub|") || h.ensureSubscriptionsService().OwnsPayPalOrder(orderID) {
+		if err := h.ensureSubscriptionsService().HandlePayPalWebhook(r.Header, rawBody); err != nil {
+			writeSubErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"received": true})
 		return
 	}
 	if err := h.ensureStarsService().HandlePayPalWebhook(r.Header, rawBody); err != nil {

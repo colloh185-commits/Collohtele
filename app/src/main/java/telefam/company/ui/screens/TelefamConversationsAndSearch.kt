@@ -521,15 +521,25 @@ fun TelefamConversationsListPane(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                       ) {
-                        Text(
-                          text = conv.peerFullName.ifBlank { conv.peerUsername.ifBlank { "Telefam" } },
-                          fontWeight = FontWeight.SemiBold,
-                          fontSize = 16.sp,
-                          color = primaryText,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
+                        Row(
                           modifier = Modifier.weight(1f),
-                        )
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                          Text(
+                            text = conv.peerFullName.ifBlank { conv.peerUsername.ifBlank { "Telefam" } },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            color = primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                          )
+                          telefam.company.ui.components.UserVerificationBadgeById(
+                            userId = conv.peerUserId,
+                            size = 15.dp,
+                          )
+                        }
                         if (conv.isMuted) {
                           Icon(
                             imageVector = Icons.Filled.NotificationsOff,

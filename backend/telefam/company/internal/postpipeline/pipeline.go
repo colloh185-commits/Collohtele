@@ -553,6 +553,51 @@ func (s *Service) SubmitModerationAppeal(userID, postID, mediaID, explanation st
 	return appeal
 }
 
+// GetClaimForUser returns a duplicate match claim strictly if userID is either the uploader or original owner.
+func (s *Service) GetClaimForUser(userID, claimID string) (*DuplicateClaim, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	claim, ok := s.claims[claimID]
+	if !ok || claim == nil {
+		return nil, ErrClaimNotFound
+	}
+	if claim.UploaderUserID != userID && claim.OriginalOwnerID != userID {
+		return nil, ErrUploadForbidden
+	}
+	cp := *claim
+	return &cp, nil
+}
+
+// SubmitMatchAppeal allows either party to a verified duplicate match claim to file an appeal.
+func (s *Service) SubmitMatchAppeal(userID, claimID, explanation string) (*DuplicateClaim, *ContentAppeal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claim, ok := s.claims[claimID]
+	if !ok || claim == nil {
+		return nil, nil, ErrClaimNotFound
+	}
+	if claim.UploaderUserID != userID && claim.OriginalOwnerID != userID {
+		return nil, nil, ErrUploadForbidden
+	}
+	now := time.Now().UnixMilli()
+	claim.UserAction = "appealed"
+	claim.UpdatedAtMs = now
+	appeal := &ContentAppeal{
+		AppealID:    "cap_" + randomHex(10),
+		UserID:      userID,
+		ClaimID:     claimID,
+		PostID:      claim.OriginalPostID,
+		MediaID:     claim.OriginalMediaID,
+		AppealKind:  "duplicate_ownership",
+		Explanation: strings.TrimSpace(explanation),
+		Status:      "pending_review",
+		CreatedAtMs: now,
+	}
+	s.appeals[appeal.AppealID] = appeal
+	cp := *claim
+	return &cp, appeal, nil
+}
+
 // FilterBadWords runs zero-cost local profanity masking before paid moderation.
 func FilterBadWords(input string) (filtered string, changed bool) {
 	if strings.TrimSpace(input) == "" {

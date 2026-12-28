@@ -64,6 +64,7 @@ private data class DesktopProfileMenuItem(
   val subtitle: String,
   val icon: DesktopProfileMenuIconKind,
   val hasVerifyPillCta: Boolean = false,
+  val isComingSoon: Boolean = true,
 )
 
 private val DesktopProfileMenuItems = listOf(
@@ -72,6 +73,7 @@ private val DesktopProfileMenuItems = listOf(
     title = "Dashboard",
     subtitle = "View your performance, analytics and insights",
     icon = DesktopProfileMenuIconKind.DASHBOARD,
+    isComingSoon = false,
   ),
   DesktopProfileMenuItem(
     id = "stars",
@@ -84,6 +86,7 @@ private val DesktopProfileMenuItems = listOf(
     title = "Subscription",
     subtitle = "Manage your subscriptions and exclusive content",
     icon = DesktopProfileMenuIconKind.SUBSCRIPTION,
+    isComingSoon = false,
   ),
   DesktopProfileMenuItem(
     id = "monetization",
@@ -108,6 +111,7 @@ private val DesktopProfileMenuItems = listOf(
     title = "Create campaign",
     subtitle = "Collaborate with brands and grow your reach",
     icon = DesktopProfileMenuIconKind.CREATE_CAMPAIGN,
+    isComingSoon = false,
   ),
   DesktopProfileMenuItem(
     id = "get_verified",
@@ -122,7 +126,9 @@ private val DesktopProfileMenuItems = listOf(
 fun DesktopProfileMenuOverlay(
   isDark: Boolean,
   onBack: () -> Unit,
-  onOpenStars: () -> Unit = {},
+  onOpenDashboard: () -> Unit = {},
+  onOpenSubscription: () -> Unit = {},
+  onOpenCreateCampaign: () -> Unit = {},
   onToast: (String) -> Unit,
 ) {
   val bg = if (isDark) Color(0xFF0E1014) else Color(0xFFF3F5F9)
@@ -180,10 +186,11 @@ fun DesktopProfileMenuOverlay(
       ) {
         items(DesktopProfileMenuItems, key = { it.id }) { entry ->
           val handleClick = {
-            if (entry.id == "stars") {
-              onOpenStars()
-            } else {
-              onToast("${entry.title} — Coming soon")
+            when {
+              !entry.isComingSoon && entry.id == "dashboard" -> onOpenDashboard()
+              !entry.isComingSoon && entry.id == "subscription" -> onOpenSubscription()
+              !entry.isComingSoon && entry.id == "create_campaign" -> onOpenCreateCampaign()
+              else -> onToast("${entry.title} — Coming soon")
             }
           }
           Surface(
@@ -267,10 +274,29 @@ fun DesktopProfileMenuOverlay(
                   }
                 }
               } else {
-                DesktopMenuChevronRightVector(
-                  color = chevronTint,
-                  modifier = Modifier.size(14.dp),
-                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  if (entry.isComingSoon) {
+                    Surface(
+                      shape = CircleShape,
+                      color = chevronTint.copy(alpha = 0.14f),
+                    ) {
+                      Text(
+                        text = "Soon",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = chevronTint,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                      )
+                    }
+                  }
+                  DesktopMenuChevronRightVector(
+                    color = chevronTint,
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
               }
             }
           }

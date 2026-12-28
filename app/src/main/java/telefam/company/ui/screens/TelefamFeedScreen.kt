@@ -1125,20 +1125,31 @@ private fun FeedBottomLeftMetadata(
       }
     }
 
-    // Username matching screenshot bold style (tappable to view author profile)
-    Text(
-      text = item.authorUsername.ifBlank { item.authorFullName },
-      color = Color.White,
-      fontSize = 16.sp,
-      fontWeight = FontWeight.Bold,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
+    // Username + authoritative Grey/Red/Gold verification badge (tappable to view author profile)
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
       modifier = Modifier
         .clip(RoundedCornerShape(6.dp))
         .clickable(onClick = onClickAuthor)
-        .padding(vertical = 2.dp)
-        .testTag("feed_author_username"),
-    )
+        .padding(vertical = 2.dp),
+    ) {
+      Text(
+        text = item.authorUsername.ifBlank { item.authorFullName },
+        color = Color.White,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+          .weight(1f, fill = false)
+          .testTag("feed_author_username"),
+      )
+      telefam.company.ui.components.UserVerificationBadgeById(
+        userId = item.authorUserId,
+        size = 16.dp,
+      )
+    }
 
     val sourceTranslatableText = if (item.mode == PostMode.TEXT) {
       item.textContent.ifBlank { item.caption }

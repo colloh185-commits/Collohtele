@@ -508,9 +508,11 @@ private fun HomeFeedPostCard(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f, fill = false),
             )
-            if (item.isVerifiedAuthor) {
-              VerifiedCrimsonSealBadge(
-                contentDescription = stringResource(R.string.cd_verified_badge),
+            val feedBadgeTier = telefam.company.ui.components.LocalTelefamVerificationBadges.current[item.authorUserId]
+              ?: if (item.isVerifiedAuthor) telefam.company.core.VerificationTier.CREATOR else telefam.company.core.VerificationTier.NONE
+            if (feedBadgeTier != telefam.company.core.VerificationTier.NONE) {
+              telefam.company.ui.components.TelefamVerificationBadge(
+                tier = feedBadgeTier,
                 size = 16.dp,
               )
             }

@@ -150,30 +150,60 @@ func (e *PostTranslationEngine) TranslatePost(
 }
 
 type NotificationDTO struct {
-	NotificationID string `json:"notification_id"`
-	ActorUserID    string `json:"actor_user_id"`
-	ActorUsername  string `json:"actor_username"`
-	ActorFullName  string `json:"actor_full_name"`
-	ActorAvatarURL string `json:"actor_avatar_url,omitempty"`
-	ActorVerified  bool   `json:"actor_verified"`
-	Kind           string `json:"kind"`
-	Title          string `json:"title"`
-	Body           string `json:"body"`
-	PostID         string `json:"post_id,omitempty"`
-	CommentID      string `json:"comment_id,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	IsRead         bool   `json:"is_read"`
-	CreatedAtMs    int64  `json:"created_at_ms"`
+	NotificationID    string `json:"notification_id"`
+	ActorUserID       string `json:"actor_user_id"`
+	ActorUsername     string `json:"actor_username"`
+	ActorFullName     string `json:"actor_full_name"`
+	ActorAvatarURL    string `json:"actor_avatar_url,omitempty"`
+	ActorVerified     bool   `json:"actor_verified"`
+	ActorIsFollowing  bool   `json:"actor_is_following"`
+	Kind              string `json:"kind"`
+	Title             string `json:"title"`
+	Body              string `json:"body"`
+	PostID            string `json:"post_id,omitempty"`
+	CommentID         string `json:"comment_id,omitempty"`
+	ConversationID    string `json:"conversation_id,omitempty"`
+	MediaThumbnailURL string `json:"media_thumbnail_url,omitempty"`
+	TargetMode        string `json:"target_mode,omitempty"`
+	DeepLink          string `json:"deep_link,omitempty"`
+	GroupKey          string `json:"group_key,omitempty"`
+	GroupCount        int    `json:"group_count"`
+	MatchClaimID      string `json:"match_claim_id,omitempty"`
+	ViolationCaseID   string `json:"violation_case_id,omitempty"`
+	ReasonCode        string `json:"reason_code,omitempty"`
+	IsRead            bool   `json:"is_read"`
+	CreatedAtMs       int64  `json:"created_at_ms"`
+}
+
+type NotificationEmitOptions struct {
+	Kind              string
+	Title             string
+	Body              string
+	PostID            string
+	CommentID         string
+	ConversationID    string
+	MediaThumbnailURL string
+	TargetMode        string
+	DeepLink          string
+	GroupKey          string
+	DedupeKey         string
+	MatchClaimID      string
+	ViolationCaseID   string
+	ReasonCode        string
+	AllowSelf         bool
 }
 
 type storedNotification struct {
 	RecipientUserID string
+	DedupeKey       string
+	IsCleared       bool
 	DTO             NotificationDTO
 }
 
 type NotificationsPageResponse struct {
 	Success       bool              `json:"success"`
 	Items         []NotificationDTO `json:"items"`
+	Filter        string            `json:"filter"`
 	Page          int               `json:"page"`
 	PageSize      int               `json:"page_size"`
 	HasMore       bool              `json:"has_more"`
@@ -208,52 +238,163 @@ func (n *NotificationEngine) Emit(
 	actor AuthorSummary,
 	kind, title, body, postID, commentID, conversationID string,
 ) {
+	_, _ = n.EmitRich(recipientUserID, actor, NotificationEmitOptions{
+		Kind:           kind,
+		Title:          title,
+		Body:           body,
+		PostID:         postID,
+		CommentID:      commentID,
+		ConversationID: conversationID,
+	})
+}
+
+func (n *NotificationEngine) EmitRich(
+	recipientUserID string,
+	actor AuthorSummary,
+	opts NotificationEmitOptions,
+) (NotificationDTO, bool) {
 	recipient := strings.TrimSpace(recipientUserID)
-	if recipient == "" || recipient == actor.UserID {
-		return
+	if recipient == "" || (!opts.AllowSelf && recipient == actor.UserID) {
+		return NotificationDTO{}, false
 	}
-	cleanKind := strings.ToLower(security.SanitizeText(kind, 32, false))
+	cleanKind := strings.ToLower(security.SanitizeText(opts.Kind, 32, false))
 	if cleanKind == "" {
 		cleanKind = "system"
 	}
-	cleanTitle := security.SanitizeText(title, 120, false)
-	cleanBody := security.SanitizeText(body, 280, true)
-
-	item := &storedNotification{
-		RecipientUserID: recipient,
-		DTO: NotificationDTO{
-			NotificationID: newNotificationID(),
-			ActorUserID:    actor.UserID,
-			ActorUsername:  actor.Username,
-			ActorFullName:  actor.FullName,
-			ActorAvatarURL: actor.AvatarURL,
-			ActorVerified:  actor.IsVerified,
-			Kind:           cleanKind,
-			Title:          cleanTitle,
-			Body:           cleanBody,
-			PostID:         security.SanitizeText(postID, 80, false),
-			CommentID:      security.SanitizeText(commentID, 80, false),
-			ConversationID: security.SanitizeText(conversationID, 120, false),
-			IsRead:         false,
-			CreatedAtMs:    time.Now().UTC().UnixMilli(),
-		},
-	}
+	cleanTitle := security.SanitizeText(opts.Title, 120, false)
+	cleanBody := security.SanitizeText(opts.Body, 280, true)
+	cleanPostID := security.SanitizeText(opts.PostID, 80, false)
+	cleanCommentID := security.SanitizeText(opts.CommentID, 80, false)
+	cleanConvID := security.SanitizeText(opts.ConversationID, 120, false)
+	cleanGroupKey := security.SanitizeText(opts.GroupKey, 160, false)
+	cleanDedupeKey := security.SanitizeText(opts.DedupeKey, 160, false)
+	cleanThumb := security.SanitizeText(opts.MediaThumbnailURL, 512, false)
+	cleanTargetMode := strings.ToLower(security.SanitizeText(opts.TargetMode, 32, false))
+	cleanDeepLink := security.SanitizeText(opts.DeepLink, 240, false)
+	cleanClaimID := security.SanitizeText(opts.MatchClaimID, 80, false)
+	cleanCaseID := security.SanitizeText(opts.ViolationCaseID, 80, false)
+	cleanReason := security.SanitizeText(opts.ReasonCode, 80, false)
+	nowMs := time.Now().UTC().UnixMilli()
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	list := append(n.byRecipient[recipient], item)
+	list := n.byRecipient[recipient]
+
+	// Idempotent dedupe (e.g., first-time welcome message)
+	if cleanDedupeKey != "" {
+		for _, existing := range list {
+			if existing != nil && existing.DedupeKey == cleanDedupeKey {
+				return existing.DTO, false
+			}
+		}
+	}
+
+	// Smart grouping for likes, comments, replies, and reposts on the same post/video
+	if cleanGroupKey != "" {
+		for _, existing := range list {
+			if existing != nil && !existing.IsCleared && existing.DTO.GroupKey == cleanGroupKey {
+				existing.DTO.GroupCount++
+				if existing.DTO.GroupCount < 2 {
+					existing.DTO.GroupCount = 2
+				}
+				existing.DTO.ActorUserID = actor.UserID
+				existing.DTO.ActorUsername = actor.Username
+				existing.DTO.ActorFullName = actor.FullName
+				existing.DTO.ActorAvatarURL = actor.AvatarURL
+				existing.DTO.ActorVerified = actor.IsVerified
+				existing.DTO.Title = cleanTitle
+				existing.DTO.Body = cleanBody
+				if cleanCommentID != "" {
+					existing.DTO.CommentID = cleanCommentID
+				}
+				if cleanThumb != "" {
+					existing.DTO.MediaThumbnailURL = cleanThumb
+				}
+				if cleanDeepLink != "" {
+					existing.DTO.DeepLink = cleanDeepLink
+				}
+				existing.DTO.IsRead = false
+				existing.DTO.CreatedAtMs = nowMs
+				return existing.DTO, true
+			}
+		}
+	}
+
+	item := &storedNotification{
+		RecipientUserID: recipient,
+		DedupeKey:       cleanDedupeKey,
+		IsCleared:       false,
+		DTO: NotificationDTO{
+			NotificationID:    newNotificationID(),
+			ActorUserID:       actor.UserID,
+			ActorUsername:     actor.Username,
+			ActorFullName:     actor.FullName,
+			ActorAvatarURL:    actor.AvatarURL,
+			ActorVerified:     actor.IsVerified,
+			Kind:              cleanKind,
+			Title:             cleanTitle,
+			Body:              cleanBody,
+			PostID:            cleanPostID,
+			CommentID:         cleanCommentID,
+			ConversationID:    cleanConvID,
+			MediaThumbnailURL: cleanThumb,
+			TargetMode:        cleanTargetMode,
+			DeepLink:          cleanDeepLink,
+			GroupKey:          cleanGroupKey,
+			GroupCount:        1,
+			MatchClaimID:      cleanClaimID,
+			ViolationCaseID:   cleanCaseID,
+			ReasonCode:        cleanReason,
+			IsRead:            false,
+			CreatedAtMs:       nowMs,
+		},
+	}
+
+	list = append(list, item)
 	if len(list) > 500 {
 		list = list[len(list)-500:]
 	}
 	n.byRecipient[recipient] = list
+	return item.DTO, true
+}
+
+func matchesNotificationFilter(kind, filter string) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case "likes":
+		return kind == "like" || kind == "likes_removed"
+	case "comments":
+		return kind == "comment" || kind == "reply"
+	case "follows":
+		return kind == "follow"
+	case "alerts":
+		return kind == "video_removed" || kind == "likes_removed" || kind == "violation" ||
+			kind == "matched_video" || kind == "appeal_update" || kind == "system" || kind == "welcome"
+	default:
+		return true
+	}
 }
 
 func (n *NotificationEngine) List(recipientUserID string, page, pageSize int) NotificationsPageResponse {
+	return n.ListFiltered(recipientUserID, "all", page, pageSize, nil)
+}
+
+func (n *NotificationEngine) ListFiltered(
+	recipientUserID string,
+	filter string,
+	page, pageSize int,
+	enrichFollow func(actorUserID string) bool,
+) NotificationsPageResponse {
 	if page < 1 {
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 50 {
 		pageSize = 25
+	}
+	normFilter := strings.ToLower(strings.TrimSpace(filter))
+	if normFilter == "" {
+		normFilter = "all"
 	}
 	nowMs := time.Now().UTC().UnixMilli()
 
@@ -262,15 +403,26 @@ func (n *NotificationEngine) List(recipientUserID string, page, pageSize int) No
 	snapshot := make([]NotificationDTO, 0, len(raw))
 	unread := 0
 	for _, entry := range raw {
-		if entry == nil || entry.RecipientUserID != recipientUserID {
+		if entry == nil || entry.RecipientUserID != recipientUserID || entry.IsCleared {
 			continue
 		}
 		if !entry.DTO.IsRead {
 			unread++
 		}
+		if !matchesNotificationFilter(entry.DTO.Kind, normFilter) {
+			continue
+		}
 		snapshot = append(snapshot, entry.DTO)
 	}
 	n.mu.RUnlock()
+
+	if enrichFollow != nil {
+		for i := range snapshot {
+			if snapshot[i].Kind == "follow" && snapshot[i].ActorUserID != "" {
+				snapshot[i].ActorIsFollowing = enrichFollow(snapshot[i].ActorUserID)
+			}
+		}
+	}
 
 	sort.SliceStable(snapshot, func(i, j int) bool {
 		return snapshot[i].CreatedAtMs > snapshot[j].CreatedAtMs
@@ -281,6 +433,7 @@ func (n *NotificationEngine) List(recipientUserID string, page, pageSize int) No
 		return NotificationsPageResponse{
 			Success:       true,
 			Items:         []NotificationDTO{},
+			Filter:        normFilter,
 			Page:          page,
 			PageSize:      pageSize,
 			HasMore:       false,
@@ -292,6 +445,7 @@ func (n *NotificationEngine) List(recipientUserID string, page, pageSize int) No
 	return NotificationsPageResponse{
 		Success:       true,
 		Items:         snapshot[start:end],
+		Filter:        normFilter,
 		Page:          page,
 		PageSize:      pageSize,
 		HasMore:       end < len(snapshot),
@@ -313,7 +467,7 @@ func (n *NotificationEngine) MarkRead(recipientUserID string, ids []string, mark
 	defer n.mu.Unlock()
 	unread := 0
 	for _, entry := range n.byRecipient[recipientUserID] {
-		if entry == nil || entry.RecipientUserID != recipientUserID {
+		if entry == nil || entry.RecipientUserID != recipientUserID || entry.IsCleared {
 			continue
 		}
 		if markAll {
@@ -326,4 +480,20 @@ func (n *NotificationEngine) MarkRead(recipientUserID string, ids []string, mark
 		}
 	}
 	return unread
+}
+
+// ClearAll soft-clears a user's visible notifications without removing server audit trails.
+func (n *NotificationEngine) ClearAll(recipientUserID string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cleared := 0
+	for _, entry := range n.byRecipient[recipientUserID] {
+		if entry == nil || entry.RecipientUserID != recipientUserID || entry.IsCleared {
+			continue
+		}
+		entry.IsCleared = true
+		entry.DTO.IsRead = true
+		cleared++
+	}
+	return cleared
 }

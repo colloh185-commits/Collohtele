@@ -196,6 +196,39 @@
     <string name="notifications_title">Notifications</string>
     <string name="notifications_mark_all_read">Mark all read</string>
     <string name="notifications_empty">No notifications yet</string>
+    <string name="notifications_filter_all">All</string>
+    <string name="notifications_filter_likes">Likes</string>
+    <string name="notifications_filter_comments">Comments</string>
+    <string name="notifications_filter_follows">Follows</string>
+    <string name="notifications_filter_alerts">Alerts</string>
+    <string name="notifications_follow">Follow</string>
+    <string name="notifications_follow_back">Follow back</string>
+    <string name="notifications_following">Following</string>
+    <string name="notifications_settings_clear">Clear all</string>
+    <string name="notifications_settings_clear_title">Clear notifications?</string>
+    <string name="notifications_settings_clear_confirm">Clear</string>
+    <string name="notifications_settings_mute">Mute notifications</string>
+    <string name="notifications_settings_muted">Notifications muted</string>
+    <string name="notifications_settings_preferences">Notification preferences</string>
+    <string name="notifications_welcome_title">Telefam</string>
+    <string name="notifications_welcome_body">Welcome to Telefam!</string>
+    <string name="notifications_cancel">Cancel</string>
+    <string name="notifications_retry">Retry</string>
+    <string name="notifications_match_title">Video match</string>
+    <string name="notifications_match_exact">Exact match</string>
+    <string name="notifications_match_near">Near match</string>
+    <string name="notifications_match_original">Your original video</string>
+    <string name="notifications_match_watch">Watch</string>
+    <string name="notifications_match_appeal">Appeal</string>
+    <string name="notifications_match_appeal_hint">Explain why this match should be reviewed</string>
+    <string name="notifications_match_appeal_submit">Submit appeal</string>
+    <string name="notifications_match_appealed">Appeal submitted</string>
+    <string name="notif_channel_activity">Activity</string>
+    <string name="notif_channel_activity_desc">Likes, comments, follows, and reposts</string>
+    <string name="notif_channel_alerts">Alerts</string>
+    <string name="notif_channel_alerts_desc">Video matches, removals, and safety notices</string>
+    <string name="cd_notifications_settings">Notification settings</string>
+    <string name="cd_notifications_thumb">Post thumbnail</string>
     <string name="post_plain_label">Aa</string>
     <string name="cd_notifications">Notifications</string>
     <string name="cd_photo_gallery_close">Close photo viewer</string>
@@ -238,9 +271,12 @@
     <string name="cd_profile_subscribers">Subscribers coming soon</string>
 
     <!-- Owner Profile, Settings, Backgrounds & Edit Profile -->
-    <string name="profile_action_edit">Edit profile</string>
-    <string name="profile_action_share">Share profile</string>
+    <string name="profile_action_edit">Edit Profile</string>
+    <string name="profile_action_share">Share Profile</string>
     <string name="profile_edit_background">Edit background</string>
+    <string name="profile_change_background">Change\nBackground</string>
+    <string name="cd_change_background">Change background photo</string>
+    <string name="cd_change_avatar">Change profile photo</string>
     <string name="profile_tab_posts">Posts</string>
     <string name="profile_tab_saved">Saved</string>
     <string name="profile_tab_reposts">Reposts</string>
@@ -600,4 +636,30 @@
     <string name="post_duplicate_remove">Remove</string>
     <string name="post_duplicate_appeal">Appeal</string>
     <string name="post_duplicate_post_anyway">Post anyway</string>
+
+    <!-- Menu & Creator Dashboard -->
+    <string name="menu_soon_badge">Soon</string>
+    <string name="dashboard_title">Dashboard</string>
+    <string name="dashboard_kpi_views">Views</string>
+    <string name="dashboard_kpi_reach">Reach</string>
+    <string name="dashboard_kpi_engagement">Engagement</string>
+    <string name="dashboard_kpi_followers">Followers</string>
+    <string name="dashboard_chart_title">Performance</string>
+    <string name="dashboard_format_title">Content split</string>
+    <string name="dashboard_sources_title">Discovery</string>
+    <string name="dashboard_top_posts_title">Top posts</string>
+    <string name="dashboard_avg_watch">Avg watch</string>
+    <string name="dashboard_completion">Completion</string>
+    <string name="dashboard_rate">Rate</string>
+    <string name="dashboard_post_insights_title">Post insights</string>
+    <string name="dashboard_view_post">View post</string>
+    <string name="dashboard_load_more">Load more</string>
+    <string name="dashboard_retry">Retry</string>
+    <string name="dashboard_empty_title">No activity yet</string>
+    <string name="dashboard_error_title">Could not load</string>
+    <string name="dashboard_offline_badge">Offline</string>
+    <string name="dashboard_export_failed">Export unavailable</string>
+    <string name="cd_dashboard_refresh">Refresh dashboard</string>
+    <string name="cd_dashboard_export">Export CSV</string>
+    <string name="cd_dashboard_chart">Performance trend chart</string>
 </resources>

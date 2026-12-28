@@ -426,8 +426,11 @@ class TelefamHomeFeedRobolectricTest {
 
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("notifications_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("notifications_settings_button").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("notifications_mark_all_read").assertIsDisplayed().performClick()
     assertTrue(markedAll)
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("notification_row_n_101").assertIsDisplayed().performClick()
     assertEquals("n_101", clickedNotificationId)
   }
@@ -713,6 +716,7 @@ class TelefamHomeFeedRobolectricTest {
       deviceFingerprint: String,
       page: Int,
       pageSize: Int,
+      filter: String,
     ): Response<NotificationsPageResponseDto> {
       if (throwIoError.get()) throw IOException("Network unreachable")
       val unread = serverNotifications.count { !it.isRead }

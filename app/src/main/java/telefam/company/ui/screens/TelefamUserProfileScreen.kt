@@ -44,7 +44,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -110,7 +113,9 @@ import telefam.company.core.ProfileReportOptions
 import telefam.company.core.TelefamContactsRules
 import telefam.company.core.TelefamPostRules
 import telefam.company.core.formatProfileMetricCount
+import telefam.company.ui.components.OwnerProfileRedesignedHeader
 import telefam.company.ui.components.PostThemeCanvasBox
+import telefam.company.ui.components.VisitorProfileRedesignedHeader
 import telefam.company.ui.components.postCardTextStyle
 import telefam.company.ui.theme.LocalTelefamDarkTheme
 import telefam.company.ui.theme.TelefamBlushWave
@@ -153,6 +158,7 @@ fun TelefamUserProfileScreen(
   onShowToast: (String) -> Unit,
   onToggleTheme: () -> Unit = {},
   onSignOut: () -> Unit = {},
+  reducedMotion: Boolean = false,
 ) {
   val context = LocalContext.current
   val isDark = LocalTelefamDarkTheme.current
@@ -170,7 +176,10 @@ fun TelefamUserProfileScreen(
   var selectedReportCategory by remember { mutableStateOf<ProfileReportCategory?>(null) }
   var reportDetails by remember { mutableStateOf("") }
 
-  val showHeroBanner = !profile.isBlocked && (profile.isOwner || profile.backgrounds.isNotEmpty())
+  val isRedesignedOwner = profile.isOwner && !profile.isBlocked
+  val isRedesignedVisitor = !profile.isOwner && !profile.isBlocked
+  val isRedesignedProfile = isRedesignedOwner || isRedesignedVisitor
+  val showHeroBanner = !profile.isBlocked
 
   val profileLink = remember(profile.username, profile.userId) {
     val configuredBase = BuildConfig.TELEFAM_API_BASE_URL.trim().trimEnd('/')
@@ -306,19 +315,61 @@ fun TelefamUserProfileScreen(
             .widthIn(max = 920.dp)
             .testTag("profile_posts_grid"),
           contentPadding = PaddingValues(bottom = 24.dp + bottomChromePadding),
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
+          horizontalArrangement = Arrangement.spacedBy(if (isRedesignedProfile) 0.dp else 2.dp),
+          verticalArrangement = Arrangement.spacedBy(if (isRedesignedProfile) 8.dp else 2.dp),
         ) {
           item(
             key = "profile_header",
             span = { GridItemSpan(maxLineSpan) },
           ) {
-            Column(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              if (showHeroBanner) {
-                ProfileFadingHeroWithAvatar(
+            if (isRedesignedOwner) {
+              OwnerProfileRedesignedHeader(
+                profile = profile,
+                reducedMotion = reducedMotion,
+                onOpenEditProfile = onOpenEditProfile,
+                onOpenBackgrounds = onOpenBackgrounds,
+                onOpenSettings = onOpenSettings,
+                onOpenMenu = onOpenMenu,
+                onShareProfile = inviteFriendsShare,
+                onOpenConnections = onOpenConnections,
+                onSelectOwnerTab = onSelectOwnerTab,
+              )
+            } else if (isRedesignedVisitor) {
+              VisitorProfileRedesignedHeader(
+                profile = profile,
+                reducedMotion = reducedMotion,
+                isPrivateRestricted = isPrivateRestricted,
+                onBack = onBack,
+                onToggleFollow = onToggleFollow,
+                onMessageClick = onMessageClick,
+                onSubscribeClick = onSubscribeClick,
+                onOpenConnections = onOpenConnections,
+                onSelectTab = onSelectOwnerTab,
+                onShowToast = onShowToast,
+                moreMenuContent = {
+                  VisitorMoreMenuButton(
+                    expanded = showMoreMenu,
+                    isBlocked = profile.isBlocked,
+                    isMuted = profile.isMuted,
+                    accentCrimson = accentCrimson,
+                    iconTint = Color.White,
+                    onOpen = { showMoreMenu = true },
+                    onDismiss = { showMoreMenu = false },
+                    onCopyLink = copyProfileLink,
+                    onInviteFriends = inviteFriendsShare,
+                    onMuteToggle = onMuteToggle,
+                    onBlockToggle = { if (profile.isBlocked) onUnblockUser() else onBlockUser() },
+                    onReport = { showReportCategoryDialog = true },
+                  )
+                },
+              )
+            } else {
+              Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+              ) {
+                if (showHeroBanner) {
+                  ProfileFadingHeroWithAvatar(
                   profile = profile,
                   accentCrimson = accentCrimson,
                   onBack = onBack,
@@ -812,6 +863,7 @@ fun TelefamUserProfileScreen(
                 }
               }
             }
+            }
           }
 
           if (profile.isLoading && filteredPosts.isEmpty()) {
@@ -872,7 +924,7 @@ fun TelefamUserProfileScreen(
               key = "profile_empty_posts",
               span = { GridItemSpan(maxLineSpan) },
             ) {
-              val emptyRes = when (if (profile.isOwner) profile.activeOwnerTab else OwnerProfileTab.POSTS) {
+              val emptyRes = when (profile.activeOwnerTab) {
                 OwnerProfileTab.POSTS -> R.string.profile_posts_empty
                 OwnerProfileTab.SAVED -> R.string.profile_saved_empty
                 OwnerProfileTab.REPOSTS -> R.string.profile_reposts_empty
@@ -893,15 +945,47 @@ fun TelefamUserProfileScreen(
               }
             }
           } else if (!profile.isBlocked) {
-            itemsIndexed(
-              items = filteredPosts,
-              key = { _, item -> "${profile.activeOwnerTab.name}_${item.postId}" },
-            ) { idx, post ->
-              ProfilePostGridCard(
-                item = post,
-                showPrivacyBadge = profile.isOwner && post.privacy != PostPrivacy.PUBLIC,
-                onClick = { onOpenPostAtIndex(filteredPosts, idx) },
-              )
+            if (isRedesignedProfile) {
+              val rows = filteredPosts.chunked(gridColumns)
+              itemsIndexed(
+                items = rows,
+                key = { rowIdx, row -> "${profile.activeOwnerTab.name}_row_${rowIdx}_${row.firstOrNull()?.postId.orEmpty()}" },
+                span = { _, _ -> GridItemSpan(maxLineSpan) },
+              ) { rowIdx, rowItems ->
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  rowItems.forEachIndexed { colIdx, post ->
+                    val globalIdx = rowIdx * gridColumns + colIdx
+                    Box(modifier = Modifier.weight(1f)) {
+                      ProfilePostGridCard(
+                        item = post,
+                        showPrivacyBadge = profile.isOwner && post.privacy != PostPrivacy.PUBLIC,
+                        isRoundedOwnerCard = true,
+                        onClick = { onOpenPostAtIndex(filteredPosts, globalIdx) },
+                      )
+                    }
+                  }
+                  repeat(gridColumns - rowItems.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                  }
+                }
+              }
+            } else {
+              itemsIndexed(
+                items = filteredPosts,
+                key = { _, item -> "${profile.activeOwnerTab.name}_${item.postId}" },
+              ) { idx, post ->
+                ProfilePostGridCard(
+                  item = post,
+                  showPrivacyBadge = false,
+                  isRoundedOwnerCard = false,
+                  onClick = { onOpenPostAtIndex(filteredPosts, idx) },
+                )
+              }
             }
           }
         }
@@ -1714,13 +1798,14 @@ private fun ProfileRelationshipActionButton(
 private fun ProfilePostGridCard(
   item: FeedUiItem,
   showPrivacyBadge: Boolean = false,
+  isRoundedOwnerCard: Boolean = false,
   onClick: () -> Unit,
 ) {
   Box(
     modifier = Modifier
       .fillMaxWidth()
-      .aspectRatio(0.75f)
-      .clip(RoundedCornerShape(3.dp))
+      .aspectRatio(if (isRoundedOwnerCard) 0.94f else 0.75f)
+      .clip(RoundedCornerShape(if (isRoundedOwnerCard) 10.dp else 3.dp))
       .background(Color(0xFF141820))
       .clickable(onClick = onClick)
       .testTag("profile_post_tile_${item.postId}"),
@@ -1736,6 +1821,17 @@ private fun ProfilePostGridCard(
             modifier = Modifier.fillMaxSize(),
           )
         }
+        if (isRoundedOwnerCard) {
+          Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(20.dp),
+          )
+        }
       }
       PostMode.PHOTOS -> {
         val firstPhoto = item.photoUrls.firstOrNull().orEmpty()
@@ -1747,7 +1843,17 @@ private fun ProfilePostGridCard(
             modifier = Modifier.fillMaxSize(),
           )
         }
-        if (item.photoUrls.size > 1) {
+        if (isRoundedOwnerCard) {
+          Icon(
+            imageVector = Icons.Outlined.Image,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(7.dp)
+              .size(18.dp),
+          )
+        } else if (item.photoUrls.size > 1) {
           Box(
             modifier = Modifier
               .align(Alignment.TopEnd)
@@ -1811,17 +1917,33 @@ private fun ProfilePostGridCard(
     Row(
       modifier = Modifier
         .align(Alignment.BottomStart)
-        .padding(horizontal = 7.dp, vertical = 6.dp),
+        .padding(horizontal = 8.dp, vertical = 7.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      ProfilePlayOutlineSvgIcon(tint = Color.White, size = 13.dp)
-      Spacer(modifier = Modifier.width(4.dp))
-      Text(
-        text = formatProfileMetricCount(item.viewsCount),
-        color = Color.White,
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.SemiBold,
-      )
+      if (isRoundedOwnerCard) {
+        Icon(
+          imageVector = Icons.Filled.Favorite,
+          contentDescription = null,
+          tint = Color.White,
+          modifier = Modifier.size(14.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+          text = formatProfileMetricCount(item.likesCount),
+          color = Color.White,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold,
+        )
+      } else {
+        ProfilePlayOutlineSvgIcon(tint = Color.White, size = 13.dp)
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+          text = formatProfileMetricCount(item.viewsCount),
+          color = Color.White,
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
     }
   }
 }

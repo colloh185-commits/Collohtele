@@ -14,7 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"telefam.company/backend/internal/analytics"
 	"telefam.company/backend/internal/audit"
+	"telefam.company/backend/internal/campaigns"
 	"telefam.company/backend/internal/chat"
 	"telefam.company/backend/internal/contacts"
 	"telefam.company/backend/internal/errors"
@@ -23,12 +25,14 @@ import (
 	"telefam.company/backend/internal/mailer"
 	"telefam.company/backend/internal/media"
 	"telefam.company/backend/internal/moderation"
+	"telefam.company/backend/internal/notifications"
 	"telefam.company/backend/internal/postpipeline"
 	"telefam.company/backend/internal/posts"
 	"telefam.company/backend/internal/ratelimit"
 	"telefam.company/backend/internal/security"
 	"telefam.company/backend/internal/sms"
 	"telefam.company/backend/internal/stars"
+	"telefam.company/backend/internal/subscriptions"
 )
 
 type RequestOtpPayload struct {
@@ -206,8 +210,12 @@ type Handler struct {
 	notifications       *feeds.NotificationEngine
 	chat                *chat.Service
 	stars               *stars.Service
+	subscriptions       *subscriptions.Service
+	campaigns           *campaigns.Service
 	moderation          *moderation.Service
 	postPipeline        *postpipeline.Service
+	push                *notifications.PushService
+	analytics           *analytics.Service
 	mu                  sync.Mutex
 	profiles            map[string]storedProfile
 	usernames           map[string]string
@@ -255,6 +263,7 @@ func NewHandler(
 		comments:            feeds.NewCommentEngine(),
 		postTransl:          feeds.NewPostTranslationEngine(),
 		notifications:       feeds.NewNotificationEngine(),
+		analytics:           analytics.NewService(),
 		profiles:            make(map[string]storedProfile),
 		usernames:           make(map[string]string),
 		mediaMeta:           make(map[string]*media.ProcessedMedia),
@@ -338,12 +347,22 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/posts/uploads/{uploadId}", h.handleCancelUpload)
 	mux.HandleFunc("POST /v1/posts/duplicates/{claimId}/action", h.handleDuplicateClaimAction)
 	mux.HandleFunc("POST /v1/posts/appeals", h.handleSubmitContentAppeal)
+	mux.HandleFunc("GET /v1/matches/{claimId}", h.handleGetMatchClaim)
+	mux.HandleFunc("POST /v1/matches/{claimId}/appeal", h.handleSubmitMatchAppeal)
 	mux.HandleFunc("GET /v1/notifications", h.handleListNotifications)
 	mux.HandleFunc("POST /v1/notifications/read", h.handleMarkNotificationsRead)
+	mux.HandleFunc("POST /v1/notifications/clear", h.handleClearNotifications)
+	mux.HandleFunc("POST /v1/notifications/push-tokens", h.handleRegisterPushToken)
+	mux.HandleFunc("DELETE /v1/notifications/push-tokens", h.handleRevokePushToken)
 	mux.HandleFunc("GET /v1/feeds", h.handleGetFeeds)
 	mux.HandleFunc("GET /v1/feeds/search", h.handleSearchFeeds)
 	mux.HandleFunc("POST /v1/feeds/interact", h.handleFeedInteract)
 	mux.HandleFunc("POST /v1/feeds/interact/batch", h.handleFeedInteractBatch)
+	mux.HandleFunc("GET /v1/dashboard/overview", h.handleDashboardOverview)
+	mux.HandleFunc("GET /v1/dashboard/timeseries", h.handleDashboardTimeseries)
+	mux.HandleFunc("GET /v1/dashboard/posts", h.handleDashboardPosts)
+	mux.HandleFunc("GET /v1/dashboard/posts/{postId}", h.handleDashboardPostInsights)
+	mux.HandleFunc("GET /v1/dashboard/export", h.handleDashboardExport)
 	mux.HandleFunc("GET /v1/feeds/{id}/download", h.handleFeedDownload)
 	mux.HandleFunc("GET /v1/feeds/{id}/comments", h.handleListPostComments)
 	mux.HandleFunc("POST /v1/feeds/{id}/comments", h.handleCreatePostComment)
@@ -397,6 +416,31 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/stars/payments/verify", h.handleVerifyStarPayment)
 	mux.HandleFunc("POST /v1/stars/send", h.handleSendStars)
 	mux.HandleFunc("GET /v1/stars/callback", h.handleStarsCallbackPage)
+	mux.HandleFunc("GET /v1/subscriptions/creator/me", h.handleGetSubscriptionOwnerHub)
+	mux.HandleFunc("PUT /v1/subscriptions/creator/me/goal", h.handleUpdateSubscriptionGoal)
+	mux.HandleFunc("GET /v1/subscriptions/creator/me/subscribers", h.handleListMySubscribers)
+	mux.HandleFunc("GET /v1/subscriptions/creator/me/analytics", h.handleGetSubscriptionAnalytics)
+	mux.HandleFunc("GET /v1/subscriptions/me", h.handleListMySubscriptions)
+	mux.HandleFunc("GET /v1/subscriptions/creators/{creatorId}", h.handleGetCreatorSubscriptionPlans)
+	mux.HandleFunc("POST /v1/subscriptions/checkout", h.handleCreateSubscriptionCheckout)
+	mux.HandleFunc("GET /v1/subscriptions/intents/{intentId}", h.handleGetSubscriptionIntentStatus)
+	mux.HandleFunc("POST /v1/subscriptions/{subscriptionId}/unsubscribe", h.handleUnsubscribe)
+	mux.HandleFunc("GET /v1/subscriptions/status-window", h.handleSubscriptionStatusWindow)
+	mux.HandleFunc("GET /v1/series/me", h.handleListMySeries)
+	mux.HandleFunc("POST /v1/series", h.handleCreateSeries)
+	mux.HandleFunc("POST /v1/series/{seriesId}/items", h.handleAddSeriesItems)
+	mux.HandleFunc("GET /v1/campaigns/tiers", h.handleListCampaignTiers)
+	mux.HandleFunc("POST /v1/campaigns/quote", h.handleQuoteCampaign)
+	mux.HandleFunc("GET /v1/campaigns", h.handleListCampaigns)
+	mux.HandleFunc("POST /v1/campaigns", h.handleCreateCampaign)
+	mux.HandleFunc("GET /v1/campaigns/{campaignId}", h.handleGetCampaign)
+	mux.HandleFunc("PATCH /v1/campaigns/{campaignId}", h.handleUpdateCampaign)
+	mux.HandleFunc("POST /v1/campaigns/{campaignId}/checkout", h.handleCheckoutCampaign)
+	mux.HandleFunc("POST /v1/campaigns/{campaignId}/renew/checkout", h.handleRenewCampaignCheckout)
+	mux.HandleFunc("GET /v1/campaigns/intents/{intentId}", h.handleGetCampaignIntentStatus)
+	mux.HandleFunc("GET /v1/campaigns/{campaignId}/analytics", h.handleGetCampaignAnalytics)
+	mux.HandleFunc("POST /v1/campaigns/{campaignId}/submissions", h.handleSubmitCampaignForm)
+	mux.HandleFunc("GET /v1/campaigns/{campaignId}/submissions", h.handleListCampaignSubmissions)
 	mux.HandleFunc("POST /v1/webhooks/paystack", h.handlePaystackWebhook)
 	mux.HandleFunc("POST /v1/webhooks/paypal", h.handlePayPalWebhook)
 	mux.HandleFunc("PUT /v1/settings/notifications", h.handleUpdateNotificationSettings)
@@ -436,6 +480,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/appeals/submit", h.handleAppealSubmit)
 	mux.HandleFunc("GET /v1/admin/appeals/pending", h.handleAdminListPendingAppeals)
 	mux.HandleFunc("POST /v1/admin/appeals/{appealId}/verdict", h.handleAdminAppealVerdict)
+	mux.HandleFunc("PATCH /v1/admin/campaigns/tiers/{code}", h.handleAdminUpdateCampaignTier)
+	mux.HandleFunc("GET /v1/admin/campaigns/pending", h.handleAdminListPendingCampaigns)
+	mux.HandleFunc("POST /v1/admin/campaigns/{campaignId}/verdict", h.handleAdminCampaignVerdict)
 	mux.HandleFunc("GET /healthz", h.handleHealth)
 }
 
@@ -867,6 +914,8 @@ func (h *Handler) handleProfileSetup(w http.ResponseWriter, r *http.Request) {
 		AvatarMediaID: avatarID,
 		CreatedAt:     time.Now().UTC(),
 	}, deviceFP)
+
+	h.emitWelcomeNotification(claims.UserID)
 
 	h.audit.Record(claims.UserID, "profile_completed", deviceFP, ipFP, map[string]string{
 		"username": username,
@@ -1390,6 +1439,16 @@ func (h *Handler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 		savedItems, repostedItems = h.feeds.BuildOwnerSavedAndRepostedItems(claims.UserID, allPosts, func(uid string) feeds.AuthorSummary {
 			return h.resolveAuthorSummary(claims.UserID, uid)
 		})
+	} else if !isBlocked && !(targetPrivacy.IsPrivateAccount && !isFollowing) {
+		allPosts := h.posts.ListActivePosts()
+		_, rawReposts := h.feeds.BuildOwnerSavedAndRepostedItems(targetID, allPosts, func(uid string) feeds.AuthorSummary {
+			return h.resolveAuthorSummary(claims.UserID, uid)
+		})
+		for _, ri := range rawReposts {
+			if ri.Privacy == posts.PrivacyPublic {
+				repostedItems = append(repostedItems, ri)
+			}
+		}
 	}
 
 	videoItems := make([]UserProfileVideoItem, 0, len(feedItems))
@@ -1445,6 +1504,7 @@ func (h *Handler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 		RelationshipState:   string(contacts.ComputeRelationship(isFollowing, followsYou)),
 		Videos:              videoItems,
 		Posts:               feedItems,
+		RepostedPosts:       repostedItems,
 	}
 	if isOwner {
 		resp.Gender = sp.Gender
@@ -1453,7 +1513,6 @@ func (h *Handler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
 		resp.UsernameChangedAtMs = sp.UsernameChangedAtMs
 		resp.NextUsernameChangeMs = nextChangeMs
 		resp.SavedPosts = savedItems
-		resp.RepostedPosts = repostedItems
 		resp.LockedPosts = lockedItems
 	}
 
@@ -1687,6 +1746,7 @@ func (h *Handler) handleFollowMutation(w http.ResponseWriter, r *http.Request, w
 		actionName = "contact_follow"
 		h.emitUserNotification(targetID, claims.UserID, "follow", "New follower", "started following you", "", "", "")
 	}
+	h.ensureAnalyticsService().RecordFollowEvent(targetID, claims.UserID, wantFollow)
 	h.audit.Record(claims.UserID, actionName, deviceFP, ipFP, map[string]string{
 		"target_user_id": targetID,
 		"relationship":   string(res.RelationshipState),
@@ -2163,6 +2223,7 @@ func (h *Handler) handleFeedInteract(w http.ResponseWriter, r *http.Request) {
 	post, _ := h.posts.GetPost(req.PostID)
 	res := h.feeds.RecordInteraction(claims.UserID, post, req)
 	if post != nil && post.AuthorUserID != claims.UserID {
+		h.ensureAnalyticsService().RecordPostEvent(post.AuthorUserID, claims.UserID, post.PostID, res.Action, req.Source, req.WatchMs, req.DurationMs)
 		switch res.Action {
 		case "like":
 			h.emitUserNotification(post.AuthorUserID, claims.UserID, "like", "Post liked", "liked your post", post.PostID, "", "")
@@ -2200,7 +2261,10 @@ func (h *Handler) handleFeedInteractBatch(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		post, _ := h.posts.GetPost(op.PostID)
-		h.feeds.RecordInteraction(claims.UserID, post, op)
+		res := h.feeds.RecordInteraction(claims.UserID, post, op)
+		if post != nil && post.AuthorUserID != claims.UserID {
+			h.ensureAnalyticsService().RecordPostEvent(post.AuthorUserID, claims.UserID, post.PostID, res.Action, op.Source, op.WatchMs, op.DurationMs)
+		}
 		acked = append(acked, op.ClientOpID)
 	}
 	h.audit.Record(claims.UserID, "feed_batch_synced", deviceFP, ipFP, map[string]string{

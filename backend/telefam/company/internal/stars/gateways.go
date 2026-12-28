@@ -331,6 +331,80 @@ func (g *PaymentGateways) CreatePayPalOrder(idempotencyKey string, starAmount in
 	return out.ID, approveURL, nil
 }
 
+// CreatePayPalSubscriptionOrder creates an Orders v2 order for creator subscriptions without hardcoded client deeplinks.
+func (g *PaymentGateways) CreatePayPalSubscriptionOrder(idempotencyKey, description, currency, valueDecimal, returnURL, cancelURL, customID string) (string, string, error) {
+	cfg := g.getConfig()
+	tok, err := g.getPayPalAccessToken()
+	if err != nil {
+		return "", "", err
+	}
+	appCtx := map[string]any{
+		"brand_name":          "Telefam",
+		"user_action":         "PAY_NOW",
+		"shipping_preference": "NO_SHIPPING",
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(returnURL)), "https://") {
+		appCtx["return_url"] = strings.TrimSpace(returnURL)
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cancelURL)), "https://") {
+		appCtx["cancel_url"] = strings.TrimSpace(cancelURL)
+	}
+	payload := map[string]any{
+		"intent": "CAPTURE",
+		"purchase_units": []map[string]any{
+			{
+				"reference_id": "telefam_subscription",
+				"custom_id":    customID,
+				"description":  description,
+				"amount": map[string]any{
+					"currency_code": currency,
+					"value":         valueDecimal,
+				},
+			},
+		},
+		"application_context": appCtx,
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, cfg.PayPalAPIBase+"/v2/checkout/orders", bytes.NewReader(body))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("PayPal-Request-Id", idempotencyKey)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("%w: paypal sub order %d", ErrGatewayRejected, resp.StatusCode)
+	}
+	var out struct {
+		ID    string `json:"id"`
+		Links []struct {
+			Href string `json:"href"`
+			Rel  string `json:"rel"`
+		} `json:"links"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.ID == "" {
+		return "", "", fmt.Errorf("%w: paypal sub order missing id", ErrGatewayRejected)
+	}
+	approveURL := ""
+	for _, l := range out.Links {
+		if l.Rel == "approve" || l.Rel == "payer-action" {
+			approveURL = l.Href
+			break
+		}
+	}
+	if approveURL == "" {
+		return "", "", fmt.Errorf("%w: paypal sub missing approve link", ErrGatewayRejected)
+	}
+	return out.ID, approveURL, nil
+}
+
 type paypalOrderPayload struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`

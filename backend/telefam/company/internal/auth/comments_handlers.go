@@ -194,6 +194,7 @@ func (h *Handler) handleCreatePostComment(w http.ResponseWriter, r *http.Request
 			title = "New reply"
 		}
 		h.emitUserNotification(ctx.Post.AuthorUserID, claims.UserID, kind, title, resp.Comment.Text, postID, resp.Comment.CommentID, "")
+		h.ensureAnalyticsService().RecordPostEvent(ctx.Post.AuthorUserID, claims.UserID, postID, "comment", "for_you", 0, 0)
 	}
 
 	h.audit.Record(claims.UserID, "post_comment_created", deviceFP, ipFP, map[string]string{

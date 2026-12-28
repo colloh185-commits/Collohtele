@@ -88,6 +88,19 @@ func (h *Handler) ModerationService() *moderation.Service {
 func (h *Handler) recordModerationViolation(targetUserID, category, reason string, weight float64, actorID, targetRef string) moderation.ModerationSnapshot {
 	snap := h.ensureModerationService().RecordViolation(targetUserID, category, reason, weight, actorID, targetRef)
 	h.contacts.SetRiskScore(targetUserID, snap.RiskScore)
+	thumbURL, _ := h.resolvePostThumbnailAndMode(targetRef)
+	h.emitRichNotification(targetUserID, "telefam_official", feeds.NotificationEmitOptions{
+		Kind:              "violation",
+		Title:             "Violation notice",
+		Body:              security.SanitizeText(reason, 200, true),
+		PostID:            targetRef,
+		MediaThumbnailURL: thumbURL,
+		TargetMode:        "violation",
+		ReasonCode:        category,
+		ViolationCaseID:   targetRef,
+		DeepLink:          "telefam://moderation/appeal/" + targetRef,
+		AllowSelf:         true,
+	})
 	if snap.Status == moderation.StatusSuspended {
 		h.audit.Record(targetUserID, "account_auto_suspended", "", "", map[string]string{
 			"risk_score": strconv.FormatFloat(snap.RiskScore, 'f', 1, 64),

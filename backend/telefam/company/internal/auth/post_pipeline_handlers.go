@@ -164,6 +164,14 @@ func (h *Handler) handleCompleteChunkedUpload(w http.ResponseWriter, r *http.Req
 			"claim_id":  claim.ClaimID,
 			"original":  claim.OriginalPostID,
 		})
+		h.emitMatchedVideoNotification(
+			claim.OriginalOwnerID,
+			claims.UserID,
+			claim.ClaimID,
+			claim.OriginalPostID,
+			claim.MatchKind,
+			claim.OriginalPreviewURL,
+		)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":         true,
 			"upload_id":       sess.UploadID,
@@ -318,6 +326,72 @@ func (h *Handler) handleSubmitContentAppeal(w http.ResponseWriter, r *http.Reque
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
+		"appeal":  appeal,
+	})
+}
+
+func (h *Handler) handleGetMatchClaim(w http.ResponseWriter, r *http.Request) {
+	claims, _, _, ok := h.requireActiveUser(w, r)
+	if !ok {
+		return
+	}
+	claimID := security.SanitizeText(r.PathValue("claimId"), 64, false)
+	claim, err := h.ensurePostPipeline().GetClaimForUser(claims.UserID, claimID)
+	if err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, postpipeline.ErrUploadForbidden) {
+			status = http.StatusForbidden
+		}
+		sanitizer.WriteSanitizedError(w, status, "get_match_claim", err, sanitizer.GenericErrorMessage)
+		return
+	}
+	origThumb, _ := h.resolvePostThumbnailAndMode(claim.OriginalPostID)
+	reason := "Perceptual frame match detected against your uploaded video."
+	if claim.MatchKind == "exact" {
+		reason = "Exact video content match detected against your uploaded video."
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":                true,
+		"claim":                  claim,
+		"reason":                 reason,
+		"original_thumbnail_url": origThumb,
+	})
+}
+
+func (h *Handler) handleSubmitMatchAppeal(w http.ResponseWriter, r *http.Request) {
+	claims, deviceFP, ipFP, ok := h.requireActiveUser(w, r)
+	if !ok {
+		return
+	}
+	claimID := security.SanitizeText(r.PathValue("claimId"), 64, false)
+	var req struct {
+		Explanation string `json:"explanation"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "decode_match_appeal", err, sanitizer.GenericErrorMessage)
+		return
+	}
+	explanation := security.SanitizeText(req.Explanation, 1500, true)
+	if len(strings.TrimSpace(explanation)) < 5 {
+		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "match_appeal_short", nil, "Please provide a brief appeal reason.")
+		return
+	}
+	claim, appeal, err := h.ensurePostPipeline().SubmitMatchAppeal(claims.UserID, claimID, explanation)
+	if err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, postpipeline.ErrUploadForbidden) {
+			status = http.StatusForbidden
+		}
+		sanitizer.WriteSanitizedError(w, status, "submit_match_appeal", err, sanitizer.GenericErrorMessage)
+		return
+	}
+	h.audit.Record(claims.UserID, "match_appeal_submitted", deviceFP, ipFP, map[string]string{
+		"claim_id":  claim.ClaimID,
+		"appeal_id": appeal.AppealID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"claim":   claim,
 		"appeal":  appeal,
 	})
 }

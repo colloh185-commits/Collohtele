@@ -600,6 +600,14 @@ data class DesktopNotificationItem(
   val body: String,
   val isRead: Boolean,
   val createdAtMs: Long,
+  val actorIsFollowing: Boolean = false,
+  val mediaThumbnailUrl: String = "",
+  val targetMode: String = "post",
+  val deepLink: String = "",
+  val groupCount: Int = 1,
+  val matchClaimId: String = "",
+  val violationCaseId: String = "",
+  val reasonCode: String = "",
 )
 
 data class DesktopNotificationsPage(

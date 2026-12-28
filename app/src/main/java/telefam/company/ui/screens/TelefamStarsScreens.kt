@@ -87,6 +87,8 @@ import telefam.company.stars.StarCelebrationState
 import telefam.company.stars.StarScreenRoute
 import telefam.company.stars.TelefamStarsCatalog
 import telefam.company.stars.TelefamStarsUiState
+import telefam.company.ui.components.PayPalBrandMark
+import telefam.company.ui.components.PaystackBrandMark
 import telefam.company.ui.theme.LocalTelefamDarkTheme
 import telefam.company.ui.theme.TelefamCrimsonBright
 import telefam.company.ui.theme.TelefamDarkBg
@@ -1173,7 +1175,7 @@ private fun TelefamStarCheckoutScreen(
           subtitle = "Pay securely with M-Pesa, cards and bank transfers",
           cardBg = cardBg,
           border = border,
-          icon = { PaystackSvgMark(modifier = Modifier.size(34.dp)) },
+          icon = { PaystackBrandMark(modifier = Modifier.size(34.dp)) },
           onClick = { onSelectProvider("paystack") },
           tag = "checkout_method_paystack",
         )
@@ -1185,7 +1187,7 @@ private fun TelefamStarCheckoutScreen(
           subtitle = "Pay with your PayPal account or card",
           cardBg = cardBg,
           border = border,
-          icon = { PayPalSvgMark(modifier = Modifier.size(34.dp)) },
+          icon = { PayPalBrandMark(modifier = Modifier.size(34.dp)) },
           onClick = { onSelectProvider("paypal") },
           tag = "checkout_method_paypal",
         )
@@ -1854,50 +1856,5 @@ private fun StarShieldSvgIcon(color: Color, modifier: Modifier = Modifier) {
       lineTo(w * 0.68f, h * 0.39f)
     }
     drawPath(check, color = Color.White, style = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-  }
-}
-
-@Composable
-private fun PaystackSvgMark(modifier: Modifier = Modifier) {
-  Canvas(modifier = modifier) {
-    val w = size.width
-    val h = size.height
-    val cyan = Color(0xFF00C3F7)
-    val barH = h * 0.14f
-    val r = CornerRadius(barH * 0.5f, barH * 0.5f)
-    drawRoundRect(cyan, topLeft = Offset(w * 0.12f, h * 0.18f), size = Size(w * 0.76f, barH), cornerRadius = r)
-    drawRoundRect(cyan, topLeft = Offset(w * 0.12f, h * 0.37f), size = Size(w * 0.76f, barH), cornerRadius = r)
-    drawRoundRect(cyan, topLeft = Offset(w * 0.12f, h * 0.56f), size = Size(w * 0.52f, barH), cornerRadius = r)
-    drawRoundRect(cyan, topLeft = Offset(w * 0.12f, h * 0.75f), size = Size(w * 0.32f, barH), cornerRadius = r)
-  }
-}
-
-@Composable
-private fun PayPalSvgMark(modifier: Modifier = Modifier) {
-  Canvas(modifier = modifier) {
-    val w = size.width
-    val h = size.height
-    val navy = Color(0xFF003087)
-    val lightBlue = Color(0xFF0079C1)
-    val backP = Path().apply {
-      moveTo(w * 0.26f, h * 0.14f)
-      lineTo(w * 0.60f, h * 0.14f)
-      cubicTo(w * 0.80f, h * 0.14f, w * 0.84f, h * 0.48f, w * 0.58f, h * 0.52f)
-      lineTo(w * 0.40f, h * 0.52f)
-      lineTo(w * 0.34f, h * 0.82f)
-      lineTo(w * 0.18f, h * 0.82f)
-      close()
-    }
-    drawPath(backP, color = navy, style = Fill)
-    val frontP = Path().apply {
-      moveTo(w * 0.38f, h * 0.28f)
-      lineTo(w * 0.68f, h * 0.28f)
-      cubicTo(w * 0.86f, h * 0.28f, w * 0.88f, h * 0.60f, w * 0.64f, h * 0.64f)
-      lineTo(w * 0.48f, h * 0.64f)
-      lineTo(w * 0.42f, h * 0.90f)
-      lineTo(w * 0.28f, h * 0.90f)
-      close()
-    }
-    drawPath(frontP, color = lightBlue.copy(alpha = 0.92f), style = Fill)
   }
 }

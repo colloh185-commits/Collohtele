@@ -252,6 +252,9 @@ struct TelefamIosUserProfile: Codable, Equatable {
 
     func posts(for ownerTab: TelefamIosOwnerProfileTab) -> [TelefamIosFeedItem] {
         guard isOwner else {
+            if ownerTab == .reposts {
+                return repostedPosts.filter { $0.privacy.lowercased() == "public" || $0.privacy.isEmpty }
+            }
             return posts.filter { $0.privacy.lowercased() != "private" }
         }
         switch ownerTab {
@@ -861,6 +864,10 @@ struct TelefamIosProfileView: View {
     @State private var showBackgroundsSheet: Bool = false
     @State private var showEditProfileSheet: Bool = false
     @State private var showProfileMenuSheet: Bool = false
+    @State private var showDashboardSheet: Bool = false
+    @State private var showOwnerSubscriptionSheet: Bool = false
+    @State private var showVisitorSubscribeSheet: Bool = false
+    @State private var showCreateCampaignSheet: Bool = false
     @State private var heroIndex: Int = 0
     private let heroCycleTimer = Timer.publish(every: 5.0, on: .main, in: .common).autoconnect()
 
@@ -920,7 +927,7 @@ struct TelefamIosProfileView: View {
 
     var body: some View {
         let p = profileStore.profile
-        let showHeroBanner = !p.isBlocked && (p.isOwner || !p.backgrounds.isEmpty)
+        let showHeroBanner = !p.isBlocked
         let filteredPosts = p.filteredAndSortedPosts(
             ownerTab: activeOwnerTab,
             filter: selectedFilter,
@@ -934,48 +941,83 @@ struct TelefamIosProfileView: View {
                 }
 
                 GeometryReader { geo in
+                    let isRedesignedOwner = p.isOwner && !p.isBlocked
+                    let isRedesignedVisitor = !p.isOwner && !p.isBlocked
+                    let isRedesignedProfile = isRedesignedOwner || isRedesignedVisitor
                     let gridColumnsCount = geo.size.width >= 960 ? 5 : (geo.size.width >= 680 ? 4 : 3)
-                    let gridCols = Array(repeating: GridItem(.flexible(), spacing: 2), count: gridColumnsCount)
+                    let gridCols = Array(repeating: GridItem(.flexible(), spacing: isRedesignedProfile ? 8 : 2), count: gridColumnsCount)
 
                     ScrollView {
                         VStack(spacing: 0) {
-                            profileHeader(profile: p, showHeroBanner: showHeroBanner)
-
-                            // Owner 4 Tabs (Posts <count>, Saved, Reposts, Locked) or Visitor Posts Tab
-                            VStack(spacing: 0) {
-                                if p.isOwner {
-                                    HStack(spacing: 0) {
-                                        ForEach(TelefamIosOwnerProfileTab.allCases) { tab in
-                                            let selected = activeOwnerTab == tab
-                                            let tabColor = selected ? TelefamPalette.textPrimary(colorScheme) : TelefamPalette.textMuted(colorScheme)
-                                            Button {
-                                                activeOwnerTab = tab
-                                            } label: {
-                                                VStack(spacing: 10) {
-                                                    HStack(spacing: 5) {
-                                                        ownerTabIcon(tab: tab, color: tabColor)
-                                                            .frame(width: 15, height: 15)
-                                                        Text(
-                                                            tab == .posts
-                                                                ? "Posts \(formatTelefamProfileMetricCount(Int64(p.posts(for: .posts).count)))"
-                                                                : tab.label
-                                                        )
-                                                        .font(.system(size: 13.5, weight: selected ? .bold : .medium))
-                                                        .foregroundColor(tabColor)
-                                                        .lineLimit(1)
-                                                    }
-                                                    Rectangle()
-                                                        .fill(selected ? accentCrimson : Color.clear)
-                                                        .frame(height: 2.5)
-                                                }
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.top, 14)
-                                            }
-                                            .buttonStyle(.plain)
+                            if isRedesignedOwner {
+                                TelefamIosOwnerProfileHeader(
+                                    profile: p,
+                                    activeOwnerTab: activeOwnerTab,
+                                    reducedMotion: settingsStore.bundle.contentPreferences.reducedMotion,
+                                    feedStore: feedStore,
+                                    sessionStore: sessionStore,
+                                    onOpenEditProfile: { showEditProfileSheet = true },
+                                    onOpenBackgrounds: { showBackgroundsSheet = true },
+                                    onOpenSettings: { showSettingsSheet = true },
+                                    onOpenMenu: { showProfileMenuSheet = true },
+                                    onShareProfile: { presentInviteShare() },
+                                    onOpenConnections: { isFollowers in
+                                        Task {
+                                            await profileStore.openConnections(isFollowers: isFollowers)
+                                            showConnectionsSheet = true
                                         }
+                                    },
+                                    onSelectTab: { tab in activeOwnerTab = tab }
+                                )
+                            } else if isRedesignedVisitor {
+                                TelefamIosVisitorProfileHeader(
+                                    profile: p,
+                                    activeTab: activeOwnerTab,
+                                    reducedMotion: settingsStore.bundle.contentPreferences.reducedMotion,
+                                    feedStore: feedStore,
+                                    sessionStore: sessionStore,
+                                    onBack: onBack,
+                                    onToggleFollow: { profileStore.toggleFollow() },
+                                    onMessageClick: { onMessageUser?(p) },
+                                    onSubscribeClick: { showVisitorSubscribeSheet = true },
+                                    onOpenConnections: { isFollowers in
+                                        if p.isPrivateRestricted {
+                                            profileStore.showToast("This account is private")
+                                        } else if !isFollowers && p.followingVisibility == "only_me" {
+                                            profileStore.showToast("Following list is private")
+                                        } else {
+                                            Task {
+                                                await profileStore.openConnections(isFollowers: isFollowers)
+                                                showConnectionsSheet = true
+                                            }
+                                        }
+                                    },
+                                    onSelectTab: { tab in activeOwnerTab = tab }
+                                ) {
+                                    Menu {
+                                        Button("Copy link") {
+                                            UIPasteboard.general.string = profileStore.shareProfileURL().absoluteString
+                                            profileStore.showToast("Link copied")
+                                        }
+                                        Button("Invite friends") { presentInviteShare() }
+                                        if p.isMuted {
+                                            Button("Unmute") { Task { await profileStore.unmuteUser(settingsStore: settingsStore) } }
+                                        } else {
+                                            Button("Mute") { Task { await profileStore.muteUser(settingsStore: settingsStore) } }
+                                        }
+                                        Button("Block", role: .destructive) { Task { await profileStore.blockUser() } }
+                                        Button("Report", role: .destructive) { showReportCategorySheet = true }
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundColor(.white)
                                     }
-                                    .padding(.horizontal, 6)
-                                } else {
+                                }
+                            } else {
+                                profileHeader(profile: p, showHeroBanner: showHeroBanner)
+
+                                // Visitor Posts Tab
+                                VStack(spacing: 0) {
                                     HStack {
                                         Spacer()
                                         VStack(spacing: 10) {
@@ -995,57 +1037,57 @@ struct TelefamIosProfileView: View {
                                         Spacer()
                                     }
                                     .padding(.top, 18)
+
+                                    Divider().background(TelefamPalette.border(colorScheme))
                                 }
 
-                                Divider().background(TelefamPalette.border(colorScheme))
-                            }
-
-                            // Filter & Sort Toolbar ("All posts v" | Sort Sliders)
-                            HStack {
-                                Menu {
-                                    ForEach(TelefamIosProfilePostFilter.allCases) { f in
-                                        Button {
-                                            selectedFilter = f
-                                        } label: {
-                                            if selectedFilter == f {
-                                                Label(f.label, systemImage: "checkmark")
-                                            } else {
-                                                Text(f.label)
+                                // Filter & Sort Toolbar ("All posts v" | Sort Sliders)
+                                HStack {
+                                    Menu {
+                                        ForEach(TelefamIosProfilePostFilter.allCases) { f in
+                                            Button {
+                                                selectedFilter = f
+                                            } label: {
+                                                if selectedFilter == f {
+                                                    Label(f.label, systemImage: "checkmark")
+                                                } else {
+                                                    Text(f.label)
+                                                }
                                             }
                                         }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(selectedFilter.label)
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 11.5, weight: .bold))
+                                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                                        }
+                                        .frame(minHeight: 44)
                                     }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(selectedFilter.label)
-                                            .font(.system(size: 14, weight: .bold))
-                                            .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 11.5, weight: .bold))
-                                            .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                    }
-                                    .frame(minHeight: 44)
-                                }
 
-                                Spacer()
+                                    Spacer()
 
-                                Menu {
-                                    ForEach(TelefamIosProfilePostSort.allCases) { s in
-                                        Button {
-                                            selectedSort = s
-                                        } label: {
-                                            if selectedSort == s {
-                                                Label(s.label, systemImage: "checkmark")
-                                            } else {
-                                                Text(s.label)
+                                    Menu {
+                                        ForEach(TelefamIosProfilePostSort.allCases) { s in
+                                            Button {
+                                                selectedSort = s
+                                            } label: {
+                                                if selectedSort == s {
+                                                    Label(s.label, systemImage: "checkmark")
+                                                } else {
+                                                    Text(s.label)
+                                                }
                                             }
                                         }
+                                    } label: {
+                                        FilterSlidersSvgIcon(color: TelefamPalette.textPrimary(colorScheme))
+                                            .frame(width: 44, height: 44)
                                     }
-                                } label: {
-                                    FilterSlidersSvgIcon(color: TelefamPalette.textPrimary(colorScheme))
-                                        .frame(width: 44, height: 44)
                                 }
+                                .padding(.horizontal, 14)
                             }
-                            .padding(.horizontal, 14)
 
                             if profileStore.isLoading && filteredPosts.isEmpty {
                                 HStack {
@@ -1089,11 +1131,12 @@ struct TelefamIosProfileView: View {
                                 .padding(.horizontal, 28)
                                 .padding(.vertical, 36)
                             } else {
-                                LazyVGrid(columns: gridCols, spacing: 2) {
+                                LazyVGrid(columns: gridCols, spacing: isRedesignedProfile ? 8 : 2) {
                                     ForEach(Array(filteredPosts.enumerated()), id: \.element.postId) { idx, post in
                                         ProfilePostGridCell(
                                             post: post,
                                             isOwner: p.isOwner,
+                                            isRoundedOwnerCard: isRedesignedProfile,
                                             feedStore: feedStore,
                                             accentCrimson: accentCrimson
                                         ) {
@@ -1103,6 +1146,7 @@ struct TelefamIosProfileView: View {
                                         }
                                     }
                                 }
+                                .padding(.horizontal, isRedesignedProfile ? 16 : 0)
                             }
                         }
                         .frame(maxWidth: 920)
@@ -1221,10 +1265,60 @@ struct TelefamIosProfileView: View {
         }
         .fullScreenCover(isPresented: $showProfileMenuSheet) {
             TelefamIosProfileMenuView(
-                onOpenStars: {
+                onOpenDashboard: {
                     showProfileMenuSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onOpenStars?()
+                        showDashboardSheet = true
+                    }
+                },
+                onOpenSubscription: {
+                    showProfileMenuSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showOwnerSubscriptionSheet = true
+                    }
+                },
+                onOpenCreateCampaign: {
+                    showProfileMenuSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showCreateCampaignSheet = true
+                    }
+                }
+            )
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showCreateCampaignSheet) {
+            TelefamIosCampaignsView()
+                .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showOwnerSubscriptionSheet) {
+            TelefamIosOwnerSubscriptionView(
+                baseURL: feedStore.baseURL,
+                sessionStore: sessionStore,
+                reducedMotion: settingsStore.bundle.contentPreferences.reducedMotion
+            )
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showVisitorSubscribeSheet) {
+            TelefamIosVisitorSubscribeView(
+                creatorId: targetUserId,
+                baseURL: feedStore.baseURL,
+                sessionStore: sessionStore,
+                reducedMotion: settingsStore.bundle.contentPreferences.reducedMotion
+            )
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showDashboardSheet) {
+            TelefamIosDashboardView(
+                baseURL: feedStore.baseURL,
+                sessionStore: sessionStore,
+                reducedMotion: settingsStore.bundle.contentPreferences.reducedMotion,
+                onOpenPost: { postId in
+                    let candidates = p.posts + p.lockedPosts + feedStore.forYouItems + feedStore.followingItems
+                    if let idx = candidates.firstIndex(where: { $0.postId == postId }) {
+                        viewerPosts = candidates
+                        viewerStartIndex = idx
+                    } else {
+                        profileStore.showToast("Post unavailable right now")
                     }
                 }
             )
@@ -1641,7 +1735,7 @@ struct TelefamIosProfileView: View {
                     }
 
                     Button {
-                        profileStore.showToast("Subscribe — Coming soon")
+                        showVisitorSubscribeSheet = true
                     } label: {
                         HStack(spacing: 6) {
                             SubscribeCrownSvgIcon(color: .white)
@@ -1844,6 +1938,7 @@ struct TelefamIosProfileView: View {
 private struct ProfilePostGridCell: View {
     let post: TelefamIosFeedItem
     let isOwner: Bool
+    var isRoundedOwnerCard: Bool = false
     @ObservedObject var feedStore: TelefamIosFeedStore
     let accentCrimson: Color
     let onTap: () -> Void
@@ -1884,10 +1979,23 @@ private struct ProfilePostGridCell: View {
                     endPoint: .bottom
                 )
 
-                if isOwner && post.privacy.lowercased() != "public" && !post.privacy.isEmpty {
+                if isRoundedOwnerCard {
                     VStack {
                         HStack {
                             Spacer()
+                            Image(systemName: post.mode == .video ? "play.fill" : "photo")
+                                .font(.system(size: post.mode == .video ? 14 : 13, weight: .bold))
+                                .foregroundColor(.white)
+                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                                .padding(7)
+                        }
+                        Spacer()
+                    }
+                }
+
+                if isOwner && post.privacy.lowercased() != "public" && !post.privacy.isEmpty {
+                    VStack {
+                        HStack {
                             Group {
                                 if post.privacy.lowercased() == "private" {
                                     LockTabSvgIcon(color: .white)
@@ -1901,23 +2009,33 @@ private struct ProfilePostGridCell: View {
                             .background(Color.black.opacity(0.62))
                             .clipShape(Circle())
                             .padding(6)
+                            Spacer()
                         }
                         Spacer()
                     }
                 }
 
                 HStack(spacing: 4) {
-                    PlayOutlineSvgIcon()
-                        .frame(width: 13, height: 13)
-                    Text(formatTelefamProfileMetricCount(post.viewsCount))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white)
+                    if isRoundedOwnerCard {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(.white)
+                        Text(formatTelefamProfileMetricCount(post.likesCount))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                    } else {
+                        PlayOutlineSvgIcon()
+                            .frame(width: 13, height: 13)
+                        Text(formatTelefamProfileMetricCount(post.viewsCount))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
             }
-            .aspectRatio(3.0 / 4.0, contentMode: .fit)
-            .clipped()
+            .aspectRatio(isRoundedOwnerCard ? 0.94 : (3.0 / 4.0), contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: isRoundedOwnerCard ? 10 : 3))
         }
         .buttonStyle(.plain)
     }
@@ -3037,23 +3155,26 @@ private struct IosProfileMenuEntry: Identifiable {
     let subtitle: String
     let icon: IosProfileMenuIconKind
     let hasVerifyPillCta: Bool
+    var isComingSoon: Bool = true
 }
 
 private let iosProfileMenuEntries: [IosProfileMenuEntry] = [
-    IosProfileMenuEntry(id: "dashboard", title: "Dashboard", subtitle: "View your performance, analytics and insights", icon: .dashboard, hasVerifyPillCta: false),
+    IosProfileMenuEntry(id: "dashboard", title: "Dashboard", subtitle: "View your performance, analytics and insights", icon: .dashboard, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "stars", title: "Stars", subtitle: "Get support from your fans", icon: .stars, hasVerifyPillCta: false),
-    IosProfileMenuEntry(id: "subscription", title: "Subscription", subtitle: "Manage your subscriptions and exclusive content", icon: .subscription, hasVerifyPillCta: false),
+    IosProfileMenuEntry(id: "subscription", title: "Subscription", subtitle: "Manage your subscriptions and exclusive content", icon: .subscription, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "monetization", title: "Monetization", subtitle: "Earn from your content and creator programs", icon: .monetization, hasVerifyPillCta: false),
     IosProfileMenuEntry(id: "wallet", title: "Wallet", subtitle: "View your balance and transaction history", icon: .wallet, hasVerifyPillCta: false),
     IosProfileMenuEntry(id: "linked_device", title: "Linked device", subtitle: "Manage your linked devices", icon: .linkedDevice, hasVerifyPillCta: false),
-    IosProfileMenuEntry(id: "create_campaign", title: "Create campaign", subtitle: "Collaborate with brands and grow your reach", icon: .createCampaign, hasVerifyPillCta: false),
+    IosProfileMenuEntry(id: "create_campaign", title: "Create campaign", subtitle: "Collaborate with brands and grow your reach", icon: .createCampaign, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "get_verified", title: "Get Verified", subtitle: "Apply for a verified badge and build more trust with your audience.", icon: .verified, hasVerifyPillCta: true),
 ]
 
 struct TelefamIosProfileMenuView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    var onOpenStars: (() -> Void)? = nil
+    var onOpenDashboard: (() -> Void)? = nil
+    var onOpenSubscription: (() -> Void)? = nil
+    var onOpenCreateCampaign: (() -> Void)? = nil
     @State private var localToast: String? = nil
 
     private var screenBg: Color {
@@ -3099,9 +3220,15 @@ struct TelefamIosProfileMenuView: View {
                     VStack(spacing: 12) {
                         ForEach(iosProfileMenuEntries) { entry in
                             Button {
-                                if entry.id == "stars", let onOpenStars {
+                                if !entry.isComingSoon, entry.id == "dashboard", let onOpenDashboard {
                                     dismiss()
-                                    onOpenStars()
+                                    onOpenDashboard()
+                                } else if !entry.isComingSoon, entry.id == "subscription", let onOpenSubscription {
+                                    dismiss()
+                                    onOpenSubscription()
+                                } else if !entry.isComingSoon, entry.id == "create_campaign", let onOpenCreateCampaign {
+                                    dismiss()
+                                    onOpenCreateCampaign()
                                 } else {
                                     showToast("\(entry.title) — Coming soon")
                                 }
@@ -3143,9 +3270,20 @@ struct TelefamIosProfileMenuView: View {
                                         .background(badgeCrimson)
                                         .clipShape(Capsule())
                                     } else {
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                        HStack(spacing: 6) {
+                                            if entry.isComingSoon {
+                                                Text("Soon")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 3)
+                                                    .background(TelefamPalette.textMuted(colorScheme).opacity(0.14))
+                                                    .clipShape(Capsule())
+                                            }
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                        }
                                     }
                                 }
                                 .padding(.horizontal, 14)

@@ -114,6 +114,7 @@ type InteractionRequest struct {
 	Action     string `json:"action"` // like, unlike, favourite, unfavourite, repost, unrepost, share, not_interested, report, block, watch, skip
 	WatchMs    int64  `json:"watch_ms,omitempty"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
+	Source     string `json:"source,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Details    string `json:"details,omitempty"`
 }

@@ -78,6 +78,7 @@ private data class ProfileMenuEntry(
   val subtitle: String,
   val icon: ProfileMenuIconKind,
   val hasVerifyPillCta: Boolean = false,
+  val isComingSoon: Boolean = true,
 )
 
 private val ProfileMenuEntries = listOf(
@@ -86,6 +87,7 @@ private val ProfileMenuEntries = listOf(
     title = "Dashboard",
     subtitle = "View your performance, analytics and insights",
     icon = ProfileMenuIconKind.DASHBOARD,
+    isComingSoon = false,
   ),
   ProfileMenuEntry(
     id = "stars",
@@ -98,6 +100,7 @@ private val ProfileMenuEntries = listOf(
     title = "Subscription",
     subtitle = "Manage your subscriptions and exclusive content",
     icon = ProfileMenuIconKind.SUBSCRIPTION,
+    isComingSoon = false,
   ),
   ProfileMenuEntry(
     id = "monetization",
@@ -122,6 +125,7 @@ private val ProfileMenuEntries = listOf(
     title = "Create campaign",
     subtitle = "Collaborate with brands and grow your reach",
     icon = ProfileMenuIconKind.CREATE_CAMPAIGN,
+    isComingSoon = false,
   ),
   ProfileMenuEntry(
     id = "get_verified",
@@ -129,13 +133,17 @@ private val ProfileMenuEntries = listOf(
     subtitle = "Apply for a verified badge and build more trust with your audience.",
     icon = ProfileMenuIconKind.VERIFIED,
     hasVerifyPillCta = true,
+    isComingSoon = false,
   ),
 )
 
 @Composable
 fun TelefamProfileMenuScreen(
   onBack: () -> Unit,
-  onStarsClick: () -> Unit,
+  onDashboardClick: () -> Unit,
+  onSubscriptionClick: () -> Unit = {},
+  onCreateCampaignClick: () -> Unit = {},
+  onGetVerifiedClick: () -> Unit = {},
   onComingSoonItemClick: (itemTitle: String, analyticsTag: String) -> Unit,
 ) {
   BackHandler(enabled = true) {
@@ -206,11 +214,15 @@ fun TelefamProfileMenuScreen(
       ) {
         items(ProfileMenuEntries, key = { it.id }) { entry ->
           val handleClick = {
-            if (entry.id == "stars") {
-              onStarsClick()
-            } else {
-              Toast.makeText(context, "${entry.title} — Coming soon", Toast.LENGTH_SHORT).show()
-              onComingSoonItemClick(entry.title, "profile_menu_${entry.id}")
+            when (entry.id) {
+              "dashboard" -> onDashboardClick()
+              "subscription" -> onSubscriptionClick()
+              "create_campaign" -> onCreateCampaignClick()
+              "get_verified" -> onGetVerifiedClick()
+              else -> {
+                Toast.makeText(context, "${entry.title} — Coming soon", Toast.LENGTH_SHORT).show()
+                onComingSoonItemClick(entry.title, "profile_menu_${entry.id}")
+              }
             }
           }
           Surface(
@@ -249,12 +261,32 @@ fun TelefamProfileMenuScreen(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
               ) {
-                Text(
-                  text = entry.title,
-                  fontSize = 15.5.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = entry.title,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  if (entry.isComingSoon && !entry.hasVerifyPillCta) {
+                    Surface(
+                      shape = CircleShape,
+                      color = badgeCrimson.copy(alpha = if (isDark) 0.18f else 0.10f),
+                      border = BorderStroke(0.75.dp, badgeCrimson.copy(alpha = 0.28f)),
+                    ) {
+                      Text(
+                        text = "Soon",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeCrimson,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                      )
+                    }
+                  }
+                }
                 Text(
                   text = entry.subtitle,
                   fontSize = 13.sp,

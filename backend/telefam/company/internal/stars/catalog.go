@@ -111,6 +111,67 @@ func AuthoritativeGatewayQuote(countryISO, provider string, starAmount int64) (c
 	return gwRule.Currency, minor, display, paypalDecimal
 }
 
+// ConvertKesMinorDisplay converts an authoritative KES minor amount (100 = 1 KES) to the viewer's local currency display.
+func ConvertKesMinorDisplay(countryISO string, kesMinor int64) (currency, symbol string, minor int64, decimals int, display string, fxRateBps int64) {
+	rule := RuleForCountry(countryISO)
+	kesMajor := float64(kesMinor) / 100.0
+	localMajor := kesMajor * rule.RatePerStar
+	minor = int64(math.Round(localMajor * float64(rule.MinorFactor)))
+	if minor < 1 {
+		minor = 1
+	}
+	fxRateBps = int64(math.Round(rule.RatePerStar * 10000.0))
+	if fxRateBps < 1 {
+		fxRateBps = 1
+	}
+	return rule.Currency, rule.Symbol, minor, rule.Decimals, FormatCurrencyAmount(rule, localMajor), fxRateBps
+}
+
+// ConvertKesMinorForGateway converts an authoritative KES minor amount to the gateway's exact settlement currency and minor amount.
+func ConvertKesMinorForGateway(countryISO, provider string, kesMinor int64) (currency string, amountMinor int64, display string, paypalDecimal string, fxRateBps int64) {
+	local := RuleForCountry(countryISO)
+	targetCode := local.Currency
+
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "paystack":
+		switch targetCode {
+		case "KES", "NGN", "GHS", "ZAR", "USD":
+		default:
+			targetCode = "USD"
+		}
+	case "paypal":
+		switch targetCode {
+		case "USD", "EUR", "GBP", "CAD", "AUD", "JPY", "BRL", "MXN":
+		default:
+			targetCode = "USD"
+		}
+	default:
+		targetCode = "USD"
+	}
+
+	gwRule, ok := currencyRulesByCode[targetCode]
+	if !ok {
+		gwRule = currencyRulesByCode["USD"]
+	}
+	kesMajor := float64(kesMinor) / 100.0
+	majorVal := kesMajor * gwRule.RatePerStar
+	minor := int64(math.Round(majorVal * float64(gwRule.MinorFactor)))
+	if minor < 1 {
+		minor = 1
+	}
+	if gwRule.MinorFactor == 1 {
+		paypalDecimal = fmt.Sprintf("%d", minor)
+	} else {
+		paypalDecimal = fmt.Sprintf("%.2f", float64(minor)/float64(gwRule.MinorFactor))
+	}
+	fxRateBps = int64(math.Round(gwRule.RatePerStar * 10000.0))
+	if fxRateBps < 1 {
+		fxRateBps = 1
+	}
+	display = FormatCurrencyAmount(gwRule, majorVal)
+	return gwRule.Currency, minor, display, paypalDecimal, fxRateBps
+}
+
 func BuildPackagesForCountry(countryISO string) []StarPackageDTO {
 	rule := RuleForCountry(countryISO)
 	out := make([]StarPackageDTO, 0, len(AllowedStarTiers))

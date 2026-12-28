@@ -556,16 +556,26 @@ private fun ContactRowItem(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.Center,
       ) {
-        Text(
-          text = contact.fullName,
-          style = MaterialTheme.typography.titleMedium.copy(
-            fontSize = 15.5.sp,
-            fontWeight = FontWeight.Bold,
-          ),
-          color = MaterialTheme.colorScheme.onBackground,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Text(
+            text = contact.fullName,
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontSize = 15.5.sp,
+              fontWeight = FontWeight.Bold,
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          telefam.company.ui.components.UserVerificationBadgeById(
+            userId = contact.userId,
+            size = 15.dp,
+          )
+        }
         Spacer(modifier = Modifier.height(2.dp))
         val subLine = if (contact.countryDisplay.isNotBlank()) {
           "@${contact.username} · ${contact.countryDisplay}"

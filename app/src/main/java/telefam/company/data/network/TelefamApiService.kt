@@ -775,12 +775,21 @@ data class NotificationItemDto(
   @Json(name = "actor_full_name") val actorFullName: String = "",
   @Json(name = "actor_avatar_url") val actorAvatarUrl: String = "",
   @Json(name = "actor_verified") val actorVerified: Boolean = false,
+  @Json(name = "actor_is_following") val actorIsFollowing: Boolean = false,
   val kind: String = "",
   val title: String = "",
   val body: String = "",
   @Json(name = "post_id") val postId: String = "",
   @Json(name = "comment_id") val commentId: String = "",
   @Json(name = "conversation_id") val conversationId: String = "",
+  @Json(name = "media_thumbnail_url") val mediaThumbnailUrl: String = "",
+  @Json(name = "target_mode") val targetMode: String = "",
+  @Json(name = "deep_link") val deepLink: String = "",
+  @Json(name = "group_key") val groupKey: String = "",
+  @Json(name = "group_count") val groupCount: Int = 1,
+  @Json(name = "match_claim_id") val matchClaimId: String = "",
+  @Json(name = "violation_case_id") val violationCaseId: String = "",
+  @Json(name = "reason_code") val reasonCode: String = "",
   @Json(name = "is_read") val isRead: Boolean = false,
   @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
 )
@@ -789,6 +798,7 @@ data class NotificationItemDto(
 data class NotificationsPageResponseDto(
   val success: Boolean = false,
   val items: List<NotificationItemDto> = emptyList(),
+  val filter: String = "all",
   val page: Int = 1,
   @Json(name = "has_more") val hasMore: Boolean = false,
   @Json(name = "unread_count") val unreadCount: Int = 0,
@@ -804,6 +814,59 @@ data class MarkNotificationsReadRequestDto(
 data class MarkNotificationsReadResponseDto(
   val success: Boolean = false,
   @Json(name = "unread_count") val unreadCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class ClearNotificationsResponseDto(
+  val success: Boolean = false,
+  @Json(name = "cleared_count") val clearedCount: Int = 0,
+  @Json(name = "unread_count") val unreadCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class RegisterPushTokenRequestDto(
+  @Json(name = "device_id") val deviceId: String,
+  val platform: String = "android",
+  val token: String,
+  @Json(name = "app_version") val appVersion: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class RegisterPushTokenResponseDto(
+  val success: Boolean = false,
+  @Json(name = "token_id") val tokenId: String = "",
+  val platform: String = "",
+  @Json(name = "fcm_configured") val fcmConfigured: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class MatchClaimDto(
+  @Json(name = "claim_id") val claimId: String = "",
+  @Json(name = "upload_id") val uploadId: String = "",
+  @Json(name = "original_post_id") val originalPostId: String = "",
+  @Json(name = "original_media_id") val originalMediaId: String = "",
+  @Json(name = "original_owner_id") val originalOwnerId: String = "",
+  @Json(name = "original_owner_name") val originalOwnerName: String = "",
+  @Json(name = "original_owner_avatar") val originalOwnerAvatar: String = "",
+  @Json(name = "original_preview_url") val originalPreviewUrl: String = "",
+  @Json(name = "original_media_kind") val originalMediaKind: String = "video",
+  @Json(name = "match_kind") val matchKind: String = "near_match",
+  @Json(name = "similarity_pct") val similarityPct: Double = 0.0,
+  @Json(name = "user_action") val userAction: String = "pending",
+  @Json(name = "created_at_ms") val createdAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class MatchClaimResponseDto(
+  val success: Boolean = false,
+  val claim: MatchClaimDto? = null,
+  val reason: String = "",
+  @Json(name = "original_thumbnail_url") val originalThumbnailUrl: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class MatchAppealRequestDto(
+  val explanation: String,
 )
 
 @JsonClass(generateAdapter = true)
@@ -2005,6 +2068,7 @@ interface TelefamApiService {
     @Header("X-Telefam-Device-FP") deviceFingerprint: String,
     @Query("page") page: Int = 1,
     @Query("page_size") pageSize: Int = 25,
+    @Query("filter") filter: String = "all",
   ): Response<NotificationsPageResponseDto>
 
   @POST("v1/notifications/read")
@@ -2013,6 +2077,41 @@ interface TelefamApiService {
     @Header("X-Telefam-Device-FP") deviceFingerprint: String,
     @Body body: MarkNotificationsReadRequestDto,
   ): Response<MarkNotificationsReadResponseDto>
+
+  @POST("v1/notifications/clear")
+  suspend fun clearNotifications(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<ClearNotificationsResponseDto>
+
+  @POST("v1/notifications/push-tokens")
+  suspend fun registerPushToken(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body body: RegisterPushTokenRequestDto,
+  ): Response<RegisterPushTokenResponseDto>
+
+  @DELETE("v1/notifications/push-tokens")
+  suspend fun revokePushToken(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("device_id") deviceId: String = "",
+  ): Response<GenericSuccessDto>
+
+  @GET("v1/matches/{claimId}")
+  suspend fun getMatchClaim(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("claimId") claimId: String,
+  ): Response<MatchClaimResponseDto>
+
+  @POST("v1/matches/{claimId}/appeal")
+  suspend fun submitMatchAppeal(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("claimId") claimId: String,
+    @Body body: MatchAppealRequestDto,
+  ): Response<GenericSuccessDto>
 
   @POST("v1/feeds/interact")
   suspend fun interactFeed(
@@ -2682,6 +2781,274 @@ interface TelefamApiService {
     @Part frontDocument: MultipartBody.Part,
     @Part backDocument: MultipartBody.Part? = null,
   ): Response<AppealSubmitResponseDto>
+
+  @GET("v1/dashboard/overview")
+  suspend fun getDashboardOverview(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("range") range: String = "30d",
+  ): Response<DashboardOverviewResponseDto>
+
+  @GET("v1/dashboard/timeseries")
+  suspend fun getDashboardTimeseries(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("range") range: String = "30d",
+    @Query("metric") metric: String = "reach",
+  ): Response<DashboardTimeseriesResponseDto>
+
+  @GET("v1/dashboard/posts")
+  suspend fun getDashboardPosts(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("range") range: String = "30d",
+    @Query("sort") sort: String = "reach",
+    @Query("page") page: Int = 1,
+    @Query("page_size") pageSize: Int = 20,
+  ): Response<DashboardPostsPageResponseDto>
+
+  @GET("v1/dashboard/posts/{postId}/insights")
+  suspend fun getDashboardPostInsights(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("postId") postId: String,
+    @Query("range") range: String = "30d",
+  ): Response<DashboardPostInsightsResponseDto>
+
+  @GET("v1/dashboard/export")
+  suspend fun exportDashboardCsv(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("range") range: String = "30d",
+    @Query("sort") sort: String = "reach",
+  ): Response<ResponseBody>
+
+  @GET("v1/subscriptions/creator/me")
+  suspend fun getSubscriptionOwnerHub(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("country") country: String? = null,
+  ): Response<SubscriptionOwnerHubResponseDto>
+
+  @PUT("v1/subscriptions/creator/me/goal")
+  suspend fun updateSubscriptionGoal(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: UpdateSubscriptionGoalRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<SubscriptionOwnerHubResponseDto>
+
+  @GET("v1/subscriptions/creator/me/subscribers")
+  suspend fun getMySubscribers(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("cursor") cursor: String = "",
+    @Query("limit") limit: Int = 20,
+    @Query("country") country: String? = null,
+  ): Response<SubscribersPageResponseDto>
+
+  @GET("v1/subscriptions/creator/me/analytics")
+  suspend fun getSubscriptionAnalytics(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("range") range: String = "30d",
+    @Query("country") country: String? = null,
+  ): Response<SubscriptionAnalyticsResponseDto>
+
+  @GET("v1/subscriptions/me")
+  suspend fun getMySubscriptions(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("country") country: String? = null,
+  ): Response<MySubscriptionsResponseDto>
+
+  @GET("v1/subscriptions/creators/{creatorId}")
+  suspend fun getCreatorSubscriptionPlans(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("creatorId") creatorId: String,
+    @Query("country") country: String? = null,
+  ): Response<CreatorPublicPlansResponseDto>
+
+  @POST("v1/subscriptions/checkout")
+  suspend fun createSubscriptionCheckout(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("Idempotency-Key") idempotencyKey: String,
+    @Body request: CreateSubscriptionCheckoutRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<SubscriptionCheckoutIntentResponseDto>
+
+  @GET("v1/subscriptions/intents/{intentId}")
+  suspend fun getSubscriptionIntentStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("intentId") intentId: String,
+    @Query("country") country: String? = null,
+  ): Response<SubscriptionIntentStatusResponseDto>
+
+  @POST("v1/subscriptions/{subscriptionId}/unsubscribe")
+  suspend fun unsubscribeFromCreator(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("subscriptionId") subscriptionId: String,
+    @Query("country") country: String? = null,
+  ): Response<ActiveSubscriptionDto>
+
+  @GET("v1/series/me")
+  suspend fun getMySeries(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<SeriesListResponseDto>
+
+  @POST("v1/series")
+  suspend fun createSeries(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: CreateSeriesRequestDto,
+  ): Response<CreatorSeriesDto>
+
+  @GET("v1/campaigns/tiers")
+  suspend fun getCampaignTiers(
+    @Query("country") country: String? = null,
+  ): Response<CampaignTiersResponseDto>
+
+  @POST("v1/campaigns/quote")
+  suspend fun quoteCampaign(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: CampaignQuoteRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<CampaignQuoteResponseDto>
+
+  @GET("v1/campaigns")
+  suspend fun getMyCampaigns(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("status") status: String = "all",
+    @Query("country") country: String? = null,
+  ): Response<CampaignListResponseDto>
+
+  @POST("v1/campaigns")
+  suspend fun createCampaign(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: SaveCampaignRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<CampaignDto>
+
+  @PATCH("v1/campaigns/{campaignId}")
+  suspend fun updateCampaign(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("campaignId") campaignId: String,
+    @Body request: SaveCampaignRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<CampaignDto>
+
+  @POST("v1/campaigns/{campaignId}/checkout")
+  suspend fun checkoutCampaign(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("Idempotency-Key") idempotencyKey: String,
+    @Path("campaignId") campaignId: String,
+    @Body request: CampaignCheckoutRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<CampaignPaymentIntentDto>
+
+  @POST("v1/campaigns/{campaignId}/renew/checkout")
+  suspend fun renewCampaignCheckout(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("Idempotency-Key") idempotencyKey: String,
+    @Path("campaignId") campaignId: String,
+    @Body request: CampaignCheckoutRequestDto,
+    @Query("country") country: String? = null,
+  ): Response<CampaignPaymentIntentDto>
+
+  @GET("v1/campaigns/intents/{intentId}")
+  suspend fun getCampaignIntentStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("intentId") intentId: String,
+    @Query("country") country: String? = null,
+  ): Response<CampaignIntentStatusResponseDto>
+
+  @GET("v1/campaigns/{campaignId}/analytics")
+  suspend fun getCampaignAnalytics(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("campaignId") campaignId: String,
+    @Query("range") range: String = "7d",
+    @Query("country") country: String? = null,
+  ): Response<CampaignAnalyticsResponseDto>
+
+  @GET("v1/campaigns/{campaignId}/submissions")
+  suspend fun getCampaignSubmissions(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("campaignId") campaignId: String,
+  ): Response<CampaignSubmissionsResponseDto>
+
+  @GET("v1/verification/overview")
+  suspend fun getVerificationOverview(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("country_iso") countryIso: String? = null,
+  ): Response<VerificationOverviewResponseDto>
+
+  @GET("v1/verification/badges")
+  suspend fun getVerificationBadgesBatch(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Query("user_ids") userIdsCsv: String,
+  ): Response<BatchVerificationBadgesResponseDto>
+
+  @POST("v1/verification/applications")
+  suspend fun startVerificationApplication(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: StartVerificationRequestDto,
+  ): Response<VerificationApplicationDto>
+
+  @POST("v1/verification/applications/{applicationId}/checkout")
+  suspend fun createVerificationCheckout(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("Idempotency-Key") idempotencyKey: String,
+    @Path("applicationId") applicationId: String,
+    @Body request: VerificationCheckoutRequestDto,
+  ): Response<VerificationPaymentIntentDto>
+
+  @POST("v1/verification/renew/checkout")
+  suspend fun renewVerificationCheckout(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Header("Idempotency-Key") idempotencyKey: String,
+    @Body request: VerificationCheckoutRequestDto,
+  ): Response<VerificationPaymentIntentDto>
+
+  @GET("v1/verification/intents/{intentId}")
+  suspend fun getVerificationIntentStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("intentId") intentId: String,
+    @Query("country_iso") countryIso: String? = null,
+  ): Response<VerificationIntentStatusResponseDto>
+
+  @POST("v1/verification/applications/{applicationId}/documents")
+  suspend fun submitVerificationDocuments(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("applicationId") applicationId: String,
+    @Body request: SubmitVerificationDocsRequestDto,
+  ): Response<SubmitVerificationDocsResponseDto>
+
+  @POST("v1/verification/cancel")
+  suspend fun cancelVerification(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<UserVerificationStateDto>
 
   companion object {
     fun isAllowedBaseUrl(baseUrl: String, enforceHttps: Boolean): Boolean {

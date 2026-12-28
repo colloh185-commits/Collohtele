@@ -893,6 +893,7 @@ private fun HomeTabContent(
       onShowToast = onShowProfileToast,
       onToggleTheme = onToggleTheme,
       onSignOut = onSignOut,
+      reducedMotion = uiState.settings.contentPreferences.reducedMotion,
     )
   }
 

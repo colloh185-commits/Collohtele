@@ -31,6 +31,37 @@ import telefam.company.core.ChatAudienceOption
 import telefam.company.core.ChatPrivacySettingsState
 import telefam.company.core.ContactFilterTab
 import telefam.company.core.ContentPreferencesState
+import telefam.company.core.DashboardFetchResult
+import telefam.company.core.DashboardFormatSlice
+import telefam.company.core.DashboardMetric
+import telefam.company.core.DashboardOverview
+import telefam.company.core.DashboardPostInsights
+import telefam.company.core.DashboardPostItem
+import telefam.company.core.DashboardPostSort
+import telefam.company.core.DashboardPostsPage
+import telefam.company.core.DashboardRange
+import telefam.company.core.DashboardSourceSlice
+import telefam.company.core.DashboardTimeseries
+import telefam.company.core.DashboardTimeseriesPoint
+import telefam.company.data.network.DashboardPostItemDto
+import telefam.company.core.ActiveCreatorSubscription
+import telefam.company.core.CreatorPublicPlans
+import telefam.company.core.CreatorSubscriberRow
+import telefam.company.core.CreatorSubscriptionGoal
+import telefam.company.core.SubscriptionAnalyticsData
+import telefam.company.core.SubscriptionAnalyticsPoint
+import telefam.company.core.SubscriptionAnalyticsRange
+import telefam.company.core.SubscriptionCheckoutIntent
+import telefam.company.core.SubscriptionIntentStatus
+import telefam.company.core.SubscriptionOwnerHub
+import telefam.company.core.SubscriptionPlanCycle
+import telefam.company.core.SubscriptionPlanPrice
+import telefam.company.core.SubscriptionResult
+import telefam.company.core.SubscriptionUserInfo
+import telefam.company.data.network.ActiveSubscriptionDto
+import telefam.company.data.network.CreateSubscriptionCheckoutRequestDto
+import telefam.company.data.network.SubscriptionPlanPriceDto
+import telefam.company.data.network.UpdateSubscriptionGoalRequestDto
 import telefam.company.core.DiscoverabilityOption
 import telefam.company.core.FaqEntry
 import telefam.company.core.FeedInteractionAction
@@ -2609,7 +2640,11 @@ class TelefamRepository(
     }
   }
 
-  suspend fun fetchNotifications(page: Int = 1, pageSize: Int = 25): NotificationsPageResult {
+  suspend fun fetchNotifications(
+    page: Int = 1,
+    pageSize: Int = 25,
+    filter: String = "all",
+  ): NotificationsPageResult {
     val cleanPage = page.coerceAtLeast(1)
     val api = apiService
     val token = identityStore.sessionFlow.first().accessToken.orEmpty()
@@ -2629,6 +2664,7 @@ class TelefamRepository(
         deviceFingerprint = deviceFp,
         page = cleanPage,
         pageSize = pageSize,
+        filter = filter,
       )
     }
     val body = if (resp != null && resp.isSuccessful) resp.body() else null
@@ -2670,6 +2706,78 @@ class TelefamRepository(
     }
     val body = if (resp != null && resp.isSuccessful) resp.body() else null
     return if (body != null && body.success) body.unreadCount else null
+  }
+
+  suspend fun clearAllNotifications(): Boolean {
+    val api = apiService ?: return false
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || networkTier.value == NetworkTier.OFFLINE) return false
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.clearNotifications(bearer = "Bearer $token", deviceFingerprint = deviceFp)
+    }
+    return resp?.isSuccessful == true && resp.body()?.success == true
+  }
+
+  suspend fun registerDevicePushToken(pushToken: String, appVersion: String = ""): Boolean {
+    val api = apiService ?: return false
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || pushToken.length < 12 || networkTier.value == NetworkTier.OFFLINE) return false
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.registerPushToken(
+        bearer = "Bearer $token",
+        deviceFingerprint = deviceFp,
+        body = telefam.company.data.network.RegisterPushTokenRequestDto(
+          deviceId = deviceFp,
+          platform = "android",
+          token = pushToken,
+          appVersion = appVersion,
+        ),
+      )
+    }
+    return resp?.isSuccessful == true && resp.body()?.success == true
+  }
+
+  suspend fun revokeDevicePushToken(): Boolean {
+    val api = apiService ?: return false
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || networkTier.value == NetworkTier.OFFLINE) return false
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.revokePushToken(bearer = "Bearer $token", deviceFingerprint = deviceFp, deviceId = deviceFp)
+    }
+    return resp?.isSuccessful == true
+  }
+
+  suspend fun fetchMatchClaim(claimId: String): telefam.company.data.network.MatchClaimResponseDto? {
+    val api = apiService ?: return null
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || claimId.isBlank() || networkTier.value == NetworkTier.OFFLINE) return null
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.getMatchClaim(bearer = "Bearer $token", deviceFingerprint = deviceFp, claimId = claimId)
+    }
+    val body = if (resp != null && resp.isSuccessful) resp.body() else null
+    return if (body != null && body.success) body else null
+  }
+
+  suspend fun submitMatchClaimAppeal(claimId: String, explanation: String): Boolean {
+    val api = apiService ?: return false
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    if (token.isBlank() || claimId.isBlank() || explanation.trim().length < 5 || networkTier.value == NetworkTier.OFFLINE) {
+      return false
+    }
+    val deviceFp = buildDeviceFingerprint()
+    val resp = executeWithWeakNetworkRetry {
+      api.submitMatchAppeal(
+        bearer = "Bearer $token",
+        deviceFingerprint = deviceFp,
+        claimId = claimId,
+        body = telefam.company.data.network.MatchAppealRequestDto(explanation = explanation.trim()),
+      )
+    }
+    return resp?.isSuccessful == true && resp.body()?.success == true
   }
 
   suspend fun performFeedInteraction(
@@ -5208,5 +5316,1068 @@ class TelefamRepository(
       }
     }
     return ModerationActionResult.Failure(message = TelefamCoreEngine.sanitizeServerError(httpCode))
+  }
+
+  suspend fun fetchDashboardOverview(range: DashboardRange): DashboardFetchResult<DashboardOverview> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return DashboardFetchResult.Error("Unable to load dashboard right now.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return DashboardFetchResult.Error("You are offline. Connect to load live analytics.", offline = true)
+    }
+    val resp = executeWithWeakNetworkRetry {
+      api.getDashboardOverview("Bearer $token", buildDeviceFingerprint(), range.apiKey)
+    } ?: return DashboardFetchResult.Error("Network unavailable. Please try again.", offline = true)
+
+    val body = resp.body()
+    if (!resp.isSuccessful || body == null || !body.success) {
+      return DashboardFetchResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()), offline = false)
+    }
+    val overview = DashboardOverview(
+      range = range,
+      totalViews = body.totalViews.coerceAtLeast(0L),
+      uniqueReach = body.uniqueReach.coerceAtLeast(0L),
+      totalEngagement = body.totalEngagement.coerceAtLeast(0L),
+      engagementRatePct = body.engagementRatePct.coerceIn(0.0, 100.0),
+      totalFollowers = body.totalFollowers.coerceAtLeast(0L),
+      netFollowerDelta = body.netFollowerDelta,
+      viewsDeltaPct = body.viewsDeltaPct,
+      reachDeltaPct = body.reachDeltaPct,
+      engagementDeltaPct = body.engagementDeltaPct,
+      avgWatchMs = body.avgWatchMs.coerceAtLeast(0L),
+      completionRatePct = body.completionRatePct.coerceIn(0.0, 100.0),
+      totalPosts = body.totalPosts.coerceAtLeast(0),
+      hasActivity = body.hasActivity,
+      formatBreakdown = body.formatBreakdown.map {
+        DashboardFormatSlice(
+          mode = it.mode,
+          label = it.label,
+          reach = it.reach.coerceAtLeast(0L),
+          views = it.views.coerceAtLeast(0L),
+          sharePct = it.sharePct.coerceIn(0.0, 100.0),
+          postsCount = it.postsCount.coerceAtLeast(0),
+        )
+      },
+      sourceBreakdown = body.sourceBreakdown.map {
+        DashboardSourceSlice(
+          source = it.source,
+          label = it.label,
+          reach = it.reach.coerceAtLeast(0L),
+          sharePct = it.sharePct.coerceIn(0.0, 100.0),
+        )
+      },
+      serverEpochMs = body.serverEpochMs,
+    )
+    return DashboardFetchResult.Success(overview)
+  }
+
+  suspend fun fetchDashboardTimeseries(
+    range: DashboardRange,
+    metric: DashboardMetric,
+  ): DashboardFetchResult<DashboardTimeseries> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return DashboardFetchResult.Error("Unable to load chart data.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return DashboardFetchResult.Error("You are offline. Connect to load chart data.", offline = true)
+    }
+    val resp = executeWithWeakNetworkRetry {
+      api.getDashboardTimeseries("Bearer $token", buildDeviceFingerprint(), range.apiKey, metric.apiKey)
+    } ?: return DashboardFetchResult.Error("Network unavailable. Please try again.", offline = true)
+
+    val body = resp.body()
+    if (!resp.isSuccessful || body == null || !body.success) {
+      return DashboardFetchResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()), offline = false)
+    }
+    return DashboardFetchResult.Success(
+      DashboardTimeseries(
+        range = range,
+        metric = metric,
+        total = body.total.coerceAtLeast(0L),
+        previousTotal = body.previousTotal.coerceAtLeast(0L),
+        deltaPct = body.deltaPct,
+        points = body.points.map {
+          DashboardTimeseriesPoint(
+            date = it.date,
+            value = it.value.coerceAtLeast(0L),
+            previousValue = it.previousValue.coerceAtLeast(0L),
+          )
+        },
+        serverEpochMs = body.serverEpochMs,
+      ),
+    )
+  }
+
+  suspend fun fetchDashboardPosts(
+    range: DashboardRange,
+    sort: DashboardPostSort,
+    page: Int = 1,
+    pageSize: Int = 20,
+  ): DashboardFetchResult<DashboardPostsPage> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return DashboardFetchResult.Error("Unable to load posts.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return DashboardFetchResult.Error("You are offline. Connect to load posts.", offline = true)
+    }
+    val resp = executeWithWeakNetworkRetry {
+      api.getDashboardPosts("Bearer $token", buildDeviceFingerprint(), range.apiKey, sort.apiKey, page.coerceAtLeast(1), pageSize.coerceIn(1, 50))
+    } ?: return DashboardFetchResult.Error("Network unavailable. Please try again.", offline = true)
+
+    val body = resp.body()
+    if (!resp.isSuccessful || body == null || !body.success) {
+      return DashboardFetchResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()), offline = false)
+    }
+    return DashboardFetchResult.Success(
+      DashboardPostsPage(
+        range = range,
+        sort = sort,
+        items = body.items.map(::mapDashboardPostDto),
+        page = body.page.coerceAtLeast(1),
+        totalPosts = body.totalPosts.coerceAtLeast(0),
+        hasMore = body.hasMore,
+        serverEpochMs = body.serverEpochMs,
+      ),
+    )
+  }
+
+  suspend fun fetchDashboardPostInsights(
+    postId: String,
+    range: DashboardRange,
+  ): DashboardFetchResult<DashboardPostInsights> {
+    val cleanId = postId.trim()
+    if (cleanId.isBlank()) {
+      return DashboardFetchResult.Error("Invalid post.", offline = false)
+    }
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return DashboardFetchResult.Error("Unable to load post insights.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return DashboardFetchResult.Error("You are offline. Connect to load post insights.", offline = true)
+    }
+    val resp = executeWithWeakNetworkRetry {
+      api.getDashboardPostInsights("Bearer $token", buildDeviceFingerprint(), cleanId, range.apiKey)
+    } ?: return DashboardFetchResult.Error("Network unavailable. Please try again.", offline = true)
+
+    val body = resp.body()
+    if (!resp.isSuccessful || body == null || !body.success) {
+      return DashboardFetchResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()), offline = false)
+    }
+    return DashboardFetchResult.Success(
+      DashboardPostInsights(
+        range = range,
+        post = mapDashboardPostDto(body.post),
+        viewsSeries = body.viewsSeries.map {
+          DashboardTimeseriesPoint(date = it.date, value = it.value.coerceAtLeast(0L), previousValue = it.previousValue.coerceAtLeast(0L))
+        },
+        reachSeries = body.reachSeries.map {
+          DashboardTimeseriesPoint(date = it.date, value = it.value.coerceAtLeast(0L), previousValue = it.previousValue.coerceAtLeast(0L))
+        },
+        sources = body.sources.map {
+          DashboardSourceSlice(source = it.source, label = it.label, reach = it.reach.coerceAtLeast(0L), sharePct = it.sharePct.coerceIn(0.0, 100.0))
+        },
+        serverEpochMs = body.serverEpochMs,
+      ),
+    )
+  }
+
+  suspend fun exportDashboardCsv(
+    range: DashboardRange,
+    sort: DashboardPostSort,
+  ): DashboardFetchResult<String> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return DashboardFetchResult.Error("Unable to export CSV right now.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return DashboardFetchResult.Error("You are offline. Connect to export CSV.", offline = true)
+    }
+    val resp = runCatching {
+      api.exportDashboardCsv("Bearer $token", buildDeviceFingerprint(), range.apiKey, sort.apiKey)
+    }.getOrNull() ?: return DashboardFetchResult.Error("Network unavailable. Please try again.", offline = true)
+
+    if (!resp.isSuccessful) {
+      val msg = if (resp.code() == 429) {
+        "Please wait a few seconds before exporting again."
+      } else {
+        TelefamCoreEngine.sanitizeServerError(resp.code())
+      }
+      return DashboardFetchResult.Error(msg, offline = false)
+    }
+    val csv = withContext(Dispatchers.IO) {
+      runCatching { resp.body()?.string().orEmpty() }.getOrDefault("")
+    }
+    if (csv.isBlank()) {
+      return DashboardFetchResult.Error("Export returned empty content.", offline = false)
+    }
+    return DashboardFetchResult.Success(csv)
+  }
+
+  private fun mapDashboardPostDto(dto: DashboardPostItemDto): DashboardPostItem {
+    val thumb = dto.thumbnailUrl.trim().takeIf { it.isNotBlank() }?.let {
+      AdaptiveStreamSelector.resolveMediaUrl(BuildConfig.TELEFAM_API_BASE_URL, it)
+    }
+    return DashboardPostItem(
+      postId = dto.postId,
+      mode = dto.mode,
+      titleSnippet = dto.titleSnippet,
+      thumbnailUrl = thumb,
+      themeId = dto.themeId,
+      views = dto.views.coerceAtLeast(0L),
+      reach = dto.reach.coerceAtLeast(0L),
+      likes = dto.likes.coerceAtLeast(0L),
+      comments = dto.comments.coerceAtLeast(0L),
+      shares = dto.shares.coerceAtLeast(0L),
+      saves = dto.saves.coerceAtLeast(0L),
+      reposts = dto.reposts.coerceAtLeast(0L),
+      engagement = dto.engagement.coerceAtLeast(0L),
+      engagementRatePct = dto.engagementRatePct.coerceIn(0.0, 100.0),
+      avgWatchMs = dto.avgWatchMs.coerceAtLeast(0L),
+      completionRatePct = dto.completionRatePct.coerceIn(0.0, 100.0),
+      relativeScore = dto.relativeScore.toFloat().coerceIn(0f, 1f),
+      createdAtMs = dto.createdAtMs,
+    )
+  }
+
+  private fun mapPlanPriceDto(dto: SubscriptionPlanPriceDto): SubscriptionPlanPrice =
+    SubscriptionPlanPrice(
+      cycle = if (dto.cycle.equals("annual", ignoreCase = true)) SubscriptionPlanCycle.ANNUAL else SubscriptionPlanCycle.MONTHLY,
+      baseKesMinor = dto.baseKesMinor.coerceAtLeast(0L),
+      displayCurrency = dto.displayCurrency,
+      currencySymbol = dto.currencySymbol,
+      displayMinor = dto.displayMinor.coerceAtLeast(0L),
+      displayDecimals = dto.displayDecimals,
+      displayFormatted = dto.displayFormatted,
+      paystackCurrency = dto.paystackCurrency,
+      paystackMinor = dto.paystackMinor.coerceAtLeast(0L),
+      paystackFormatted = dto.paystackFormatted,
+      payPalCurrency = dto.payPalCurrency,
+      payPalMinor = dto.payPalMinor.coerceAtLeast(0L),
+      payPalFormatted = dto.payPalFormatted,
+      savingsPercent = dto.savingsPercent.coerceIn(0, 99),
+      isPopular = dto.isPopular,
+      isDefaultPricing = dto.isDefaultPricing,
+    )
+
+  private fun mapActiveSubscriptionDto(dto: ActiveSubscriptionDto): ActiveCreatorSubscription =
+    ActiveCreatorSubscription(
+      subscriptionId = dto.subscriptionId,
+      creatorId = dto.creatorId,
+      creatorName = dto.creatorName,
+      creatorUsername = dto.creatorUsername,
+      creatorAvatarUrl = dto.creatorAvatarUrl.trim().takeIf { it.isNotBlank() }?.let {
+        AdaptiveStreamSelector.resolveMediaUrl(BuildConfig.TELEFAM_API_BASE_URL, it)
+      }.orEmpty(),
+      creatorVerified = dto.creatorVerified,
+      subscriberId = dto.subscriberId,
+      planCycle = if (dto.planCycle.equals("annual", ignoreCase = true)) SubscriptionPlanCycle.ANNUAL else SubscriptionPlanCycle.MONTHLY,
+      status = dto.status,
+      priceKesMinor = dto.priceKesMinor,
+      displayCurrency = dto.displayCurrency,
+      displayFormatted = dto.displayFormatted,
+      paidCurrency = dto.paidCurrency,
+      paidMinor = dto.paidMinor,
+      startedAtMs = dto.startedAtMs,
+      expiresAtMs = dto.expiresAtMs,
+      autoRenew = dto.autoRenew,
+    )
+
+  suspend fun fetchSubscriptionOwnerHub(countryIso: String? = null): SubscriptionResult<SubscriptionOwnerHub> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to manage subscriptions.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.getSubscriptionOwnerHub("Bearer $token", buildDeviceFingerprint(), countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable. Please try again.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Empty response from server.")
+    return SubscriptionResult.Success(
+      SubscriptionOwnerHub(
+        goal = CreatorSubscriptionGoal(
+          creatorId = body.goal.creatorId,
+          monthlyAmountKesMinor = body.goal.monthlyAmountKesMinor,
+          annualAmountKesMinor = body.goal.annualAmountKesMinor,
+          subscriberGoal = body.goal.subscriberGoal,
+          isCustomGoal = body.goal.isCustomGoal,
+          isActive = body.goal.isActive,
+          updatedAtMs = body.goal.updatedAtMs,
+        ),
+        monthlyPlan = mapPlanPriceDto(body.monthlyPlan),
+        annualPlan = mapPlanPriceDto(body.annualPlan),
+        subscribersCount = body.subscribersCount.coerceAtLeast(0L),
+        starsEarned = body.starsEarned.coerceAtLeast(0L),
+        totalEarningsKesMinor = body.totalEarningsKesMinor.coerceAtLeast(0L),
+        totalEarningsCurrency = body.totalEarningsCurrency,
+        totalEarningsFormatted = body.totalEarningsFormatted,
+        goalProgressPercent = body.goalProgressPercent.coerceIn(0, 100),
+        viewerCountryIso = body.viewerCountryIso,
+        mySubscriptionsCount = body.mySubscriptionsCount.coerceAtLeast(0L),
+      ),
+    )
+  }
+
+  suspend fun updateSubscriptionGoal(
+    monthlyKesMinor: Long,
+    annualKesMinor: Long,
+    subscriberGoal: Long,
+    countryIso: String? = null,
+  ): SubscriptionResult<SubscriptionOwnerHub> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to update your goal.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val req = UpdateSubscriptionGoalRequestDto(
+      monthlyAmountKesMinor = monthlyKesMinor,
+      annualAmountKesMinor = annualKesMinor,
+      subscriberGoal = subscriberGoal,
+    )
+    val resp = runCatching {
+      api.updateSubscriptionGoal("Bearer $token", buildDeviceFingerprint(), req, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable. Please try again.", offline = true)
+    if (!resp.isSuccessful) {
+      val msg = if (resp.code() == 400) {
+        "Price must be between KES 50 and KES 50,000."
+      } else {
+        TelefamCoreEngine.sanitizeServerError(resp.code())
+      }
+      return SubscriptionResult.Error(msg)
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Empty response from server.")
+    return SubscriptionResult.Success(
+      SubscriptionOwnerHub(
+        goal = CreatorSubscriptionGoal(
+          creatorId = body.goal.creatorId,
+          monthlyAmountKesMinor = body.goal.monthlyAmountKesMinor,
+          annualAmountKesMinor = body.goal.annualAmountKesMinor,
+          subscriberGoal = body.goal.subscriberGoal,
+          isCustomGoal = body.goal.isCustomGoal,
+          isActive = body.goal.isActive,
+          updatedAtMs = body.goal.updatedAtMs,
+        ),
+        monthlyPlan = mapPlanPriceDto(body.monthlyPlan),
+        annualPlan = mapPlanPriceDto(body.annualPlan),
+        subscribersCount = body.subscribersCount.coerceAtLeast(0L),
+        starsEarned = body.starsEarned.coerceAtLeast(0L),
+        totalEarningsKesMinor = body.totalEarningsKesMinor.coerceAtLeast(0L),
+        totalEarningsCurrency = body.totalEarningsCurrency,
+        totalEarningsFormatted = body.totalEarningsFormatted,
+        goalProgressPercent = body.goalProgressPercent.coerceIn(0, 100),
+        viewerCountryIso = body.viewerCountryIso,
+        mySubscriptionsCount = body.mySubscriptionsCount.coerceAtLeast(0L),
+      ),
+    )
+  }
+
+  suspend fun fetchMySubscribers(
+    cursor: String = "",
+    limit: Int = 20,
+    countryIso: String? = null,
+  ): SubscriptionResult<Pair<List<CreatorSubscriberRow>, String>> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to view subscribers.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.getMySubscribers("Bearer $token", buildDeviceFingerprint(), cursor, limit, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Success(emptyList<CreatorSubscriberRow>() to "")
+    val rows = body.items.map {
+      CreatorSubscriberRow(
+        subscriptionId = it.subscriptionId,
+        subscriberId = it.subscriberId,
+        fullName = it.fullName,
+        username = it.username,
+        avatarUrl = it.avatarUrl.trim().takeIf { u -> u.isNotBlank() }?.let { u ->
+          AdaptiveStreamSelector.resolveMediaUrl(BuildConfig.TELEFAM_API_BASE_URL, u)
+        }.orEmpty(),
+        isVerified = it.isVerified,
+        planCycle = if (it.planCycle.equals("annual", ignoreCase = true)) SubscriptionPlanCycle.ANNUAL else SubscriptionPlanCycle.MONTHLY,
+        status = it.status,
+        paidFormatted = it.paidFormatted,
+        startedAtMs = it.startedAtMs,
+        expiresAtMs = it.expiresAtMs,
+        autoRenew = it.autoRenew,
+      )
+    }
+    return SubscriptionResult.Success(rows to body.nextCursor)
+  }
+
+  suspend fun fetchSubscriptionAnalytics(
+    range: SubscriptionAnalyticsRange,
+    countryIso: String? = null,
+  ): SubscriptionResult<SubscriptionAnalyticsData> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to view analytics.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.getSubscriptionAnalytics("Bearer $token", buildDeviceFingerprint(), range.apiKey, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Empty analytics response.")
+    return SubscriptionResult.Success(
+      SubscriptionAnalyticsData(
+        range = range,
+        displayCurrency = body.displayCurrency,
+        totalEarningsFormatted = body.totalEarningsFormatted,
+        monthlyEarningsFormatted = body.monthlyEarningsFormatted,
+        annualEarningsFormatted = body.annualEarningsFormatted,
+        activeCount = body.activeCount,
+        cancellingCount = body.cancellingCount,
+        expiredCount = body.expiredCount,
+        monthlySubscribers = body.monthlySubscribers,
+        annualSubscribers = body.annualSubscribers,
+        renewalsCount = body.renewalsCount,
+        series = body.series.map {
+          SubscriptionAnalyticsPoint(
+            dayUtc = it.dayUtc,
+            label = it.label,
+            earningsKesMinor = it.earningsKesMinor,
+            earningsMinor = it.earningsMinor,
+            earningsFormatted = it.earningsFormatted,
+            newSubscribers = it.newSubscribers,
+          )
+        },
+      ),
+    )
+  }
+
+  suspend fun fetchMySubscriptions(countryIso: String? = null): SubscriptionResult<List<ActiveCreatorSubscription>> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to view your subscriptions.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.getMySubscriptions("Bearer $token", buildDeviceFingerprint(), countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Success(emptyList())
+    return SubscriptionResult.Success(body.items.map(::mapActiveSubscriptionDto))
+  }
+
+  suspend fun fetchCreatorSubscriptionPlans(
+    creatorId: String,
+    countryIso: String? = null,
+  ): SubscriptionResult<CreatorPublicPlans> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to subscribe.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.getCreatorSubscriptionPlans("Bearer $token", buildDeviceFingerprint(), creatorId.trim(), countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Unable to load plans.")
+    return SubscriptionResult.Success(
+      CreatorPublicPlans(
+        creator = SubscriptionUserInfo(
+          userId = body.creator.userId,
+          fullName = body.creator.fullName,
+          username = body.creator.username,
+          bio = body.creator.bio,
+          avatarUrl = body.creator.avatarUrl.trim().takeIf { it.isNotBlank() }?.let {
+            AdaptiveStreamSelector.resolveMediaUrl(BuildConfig.TELEFAM_API_BASE_URL, it)
+          }.orEmpty(),
+          countryIso = body.creator.countryIso,
+          isVerified = body.creator.isVerified,
+        ),
+        isFollowing = body.isFollowing,
+        isDefaultPricing = body.isDefaultPricing,
+        subscriberGoal = body.subscriberGoal,
+        subscribersCount = body.subscribersCount,
+        monthlyPlan = mapPlanPriceDto(body.monthlyPlan),
+        annualPlan = mapPlanPriceDto(body.annualPlan),
+        activeSubscription = body.activeSubscription?.let(::mapActiveSubscriptionDto),
+        viewerCountryIso = body.viewerCountryIso,
+        paystackAvailable = body.paystackAvailable,
+        payPalAvailable = body.payPalAvailable,
+      ),
+    )
+  }
+
+  suspend fun createSubscriptionCheckout(
+    creatorId: String,
+    planCycle: SubscriptionPlanCycle,
+    provider: String,
+    idempotencyKey: String,
+    countryIso: String? = null,
+  ): SubscriptionResult<SubscriptionCheckoutIntent> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to continue.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val req = CreateSubscriptionCheckoutRequestDto(
+      creatorId = creatorId.trim(),
+      planCycle = planCycle.apiKey,
+      provider = provider.lowercase(),
+      idempotencyKey = idempotencyKey,
+    )
+    val resp = runCatching {
+      api.createSubscriptionCheckout("Bearer $token", buildDeviceFingerprint(), idempotencyKey, req, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      val msg = when (resp.code()) {
+        503 -> "Payment gateway is not configured on the server yet."
+        409 -> "Duplicate checkout request detected. Please try again."
+        else -> TelefamCoreEngine.sanitizeServerError(resp.code())
+      }
+      return SubscriptionResult.Error(msg)
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Invalid checkout response.")
+    return SubscriptionResult.Success(
+      SubscriptionCheckoutIntent(
+        intentId = body.intentId,
+        reference = body.reference,
+        creatorId = body.creatorId,
+        planCycle = if (body.planCycle.equals("annual", ignoreCase = true)) SubscriptionPlanCycle.ANNUAL else SubscriptionPlanCycle.MONTHLY,
+        provider = body.provider,
+        status = body.status,
+        checkoutUrl = body.checkoutUrl,
+        displayCurrency = body.displayCurrency,
+        displayFormatted = body.displayFormatted,
+        settlementCurrency = body.settlementCurrency,
+        settlementMinor = body.settlementMinor,
+        settlementFormatted = body.settlementFormatted,
+        expiresAtMs = body.expiresAtMs,
+      ),
+    )
+  }
+
+  suspend fun pollSubscriptionIntentStatus(
+    intentId: String,
+    countryIso: String? = null,
+  ): SubscriptionResult<SubscriptionIntentStatus> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to check status.", offline = true)
+    }
+    val resp = runCatching {
+      api.getSubscriptionIntentStatus("Bearer $token", buildDeviceFingerprint(), intentId, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Empty status response.")
+    return SubscriptionResult.Success(
+      SubscriptionIntentStatus(
+        intentId = body.intentId,
+        reference = body.reference,
+        status = body.status,
+        provider = body.provider,
+        planCycle = if (body.planCycle.equals("annual", ignoreCase = true)) SubscriptionPlanCycle.ANNUAL else SubscriptionPlanCycle.MONTHLY,
+        settlementCurrency = body.settlementCurrency,
+        settlementFormatted = body.settlementFormatted,
+        settledAtMs = body.settledAtMs,
+        activeSubscription = body.activeSubscription?.let(::mapActiveSubscriptionDto),
+      ),
+    )
+  }
+
+  suspend fun unsubscribeFromCreator(
+    subscriptionId: String,
+    countryIso: String? = null,
+  ): SubscriptionResult<ActiveCreatorSubscription> {
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return SubscriptionResult.Error("Sign in to continue.", offline = true)
+    }
+    if (networkTier.value == NetworkTier.OFFLINE) {
+      return SubscriptionResult.Error("You are offline.", offline = true)
+    }
+    val resp = runCatching {
+      api.unsubscribeFromCreator("Bearer $token", buildDeviceFingerprint(), subscriptionId, countryIso)
+    }.getOrNull() ?: return SubscriptionResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return SubscriptionResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return SubscriptionResult.Error("Empty response.")
+    return SubscriptionResult.Success(mapActiveSubscriptionDto(body))
+  }
+
+  suspend fun fetchCampaignTiers(countryIso: String? = null): telefam.company.core.CampaignResult<List<telefam.company.core.CampaignTierModel>> {
+    val api = apiService ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    val resp = runCatching { api.getCampaignTiers(countryIso) }.getOrNull()
+      ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty tier response.")
+    return telefam.company.core.CampaignResult.Success(body.tiers.map(::mapCampaignTierDto))
+  }
+
+  private fun resolveMediaUrl(raw: String): String =
+    if (raw.isBlank()) "" else AdaptiveStreamSelector.resolveMediaUrl(BuildConfig.TELEFAM_API_BASE_URL, raw)
+
+  suspend fun fetchMySeries(): telefam.company.core.CampaignResult<List<telefam.company.core.CreatorSeriesModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to view Series.", offline = true)
+    }
+    val resp = runCatching { api.getMySeries("Bearer $token", buildDeviceFingerprint()) }.getOrNull()
+      ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Success(emptyList())
+    return telefam.company.core.CampaignResult.Success(body.items.map { mapCreatorSeriesDto(it, ::resolveMediaUrl) })
+  }
+
+  suspend fun createCreatorSeries(
+    title: String,
+    description: String,
+    postIds: List<String>,
+  ): telefam.company.core.CampaignResult<telefam.company.core.CreatorSeriesModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to create a Series.", offline = true)
+    }
+    val resp = runCatching {
+      api.createSeries(
+        "Bearer $token",
+        buildDeviceFingerprint(),
+        telefam.company.data.network.CreateSeriesRequestDto(title = title, description = description, postIds = postIds),
+      )
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty response.")
+    return telefam.company.core.CampaignResult.Success(mapCreatorSeriesDto(body, ::resolveMediaUrl))
+  }
+
+  suspend fun quoteCampaign(
+    goalType: telefam.company.core.CampaignGoalType,
+    tierCode: String,
+    itemCount: Int,
+    durationDays: Int,
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<telefam.company.core.CampaignQuoteModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to get live quote.", offline = true)
+    }
+    val resp = runCatching {
+      api.quoteCampaign(
+        "Bearer $token",
+        buildDeviceFingerprint(),
+        telefam.company.data.network.CampaignQuoteRequestDto(
+          goalType = goalType.apiValue,
+          tierCode = tierCode,
+          itemCount = itemCount.coerceAtLeast(1),
+          durationDays = durationDays,
+        ),
+        countryIso,
+      )
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty quote response.")
+    return telefam.company.core.CampaignResult.Success(mapCampaignQuoteDto(body))
+  }
+
+  suspend fun saveCampaignDraft(
+    existingCampaignId: String?,
+    goalType: telefam.company.core.CampaignGoalType,
+    contentSource: telefam.company.core.CampaignContentSource,
+    tierCode: String,
+    postIds: List<String>,
+    seriesIds: List<String>,
+    externalUrls: List<String>,
+    durationDays: Int,
+    goalConfig: telefam.company.core.CampaignGoalConfig,
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<telefam.company.core.CampaignModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to continue.", offline = true)
+    }
+    val req = telefam.company.data.network.SaveCampaignRequestDto(
+      goalType = goalType.apiValue,
+      contentSource = contentSource.apiValue,
+      tierCode = tierCode,
+      postIds = postIds,
+      seriesIds = seriesIds,
+      externalUrls = externalUrls,
+      durationDays = durationDays,
+      targetRegion = goalConfig.targetRegion,
+      goalConfig = goalConfig.toDto(),
+    )
+    val resp = runCatching {
+      if (existingCampaignId.isNullOrBlank()) {
+        api.createCampaign("Bearer $token", buildDeviceFingerprint(), req, countryIso)
+      } else {
+        api.updateCampaign("Bearer $token", buildDeviceFingerprint(), existingCampaignId, req, countryIso)
+      }
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty campaign response.")
+    return telefam.company.core.CampaignResult.Success(mapCampaignDto(body, ::resolveMediaUrl))
+  }
+
+  suspend fun fetchMyCampaigns(
+    status: String = "all",
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<List<telefam.company.core.CampaignModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to view campaigns.", offline = true)
+    }
+    val resp = runCatching {
+      api.getMyCampaigns("Bearer $token", buildDeviceFingerprint(), status, countryIso)
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Success(emptyList())
+    return telefam.company.core.CampaignResult.Success(body.items.map { mapCampaignDto(it, ::resolveMediaUrl) })
+  }
+
+  suspend fun startCampaignCheckout(
+    campaignId: String,
+    provider: String,
+    idempotencyKey: String,
+    expectedTierVersion: Long,
+    tierCode: String,
+    durationDays: Int,
+    isRenew: Boolean,
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<telefam.company.core.CampaignPaymentIntentModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to checkout.", offline = true)
+    }
+    val req = telefam.company.data.network.CampaignCheckoutRequestDto(
+      provider = provider,
+      idempotencyKey = idempotencyKey,
+      expectedTierVersion = expectedTierVersion,
+      tierCode = tierCode,
+      durationDays = durationDays,
+    )
+    val resp = runCatching {
+      if (isRenew) {
+        api.renewCampaignCheckout("Bearer $token", buildDeviceFingerprint(), idempotencyKey, campaignId, req, countryIso)
+      } else {
+        api.checkoutCampaign("Bearer $token", buildDeviceFingerprint(), idempotencyKey, campaignId, req, countryIso)
+      }
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (resp.code() == 409) {
+      return telefam.company.core.CampaignResult.Error("Tier pricing changed. Please review the updated total.", conflict = true)
+    }
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty checkout response.")
+    return telefam.company.core.CampaignResult.Success(mapCampaignIntentDto(body))
+  }
+
+  suspend fun pollCampaignIntentStatus(
+    intentId: String,
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<Pair<telefam.company.core.CampaignPaymentIntentModel, telefam.company.core.CampaignModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to check payment.", offline = true)
+    }
+    val resp = runCatching {
+      api.getCampaignIntentStatus("Bearer $token", buildDeviceFingerprint(), intentId, countryIso)
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty status response.")
+    return telefam.company.core.CampaignResult.Success(
+      mapCampaignIntentDto(body.intent) to mapCampaignDto(body.campaign, ::resolveMediaUrl),
+    )
+  }
+
+  suspend fun fetchCampaignAnalytics(
+    campaignId: String,
+    range: telefam.company.core.CampaignAnalyticsRange,
+    countryIso: String? = null,
+  ): telefam.company.core.CampaignResult<telefam.company.core.CampaignAnalyticsModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to view analytics.", offline = true)
+    }
+    val resp = runCatching {
+      api.getCampaignAnalytics("Bearer $token", buildDeviceFingerprint(), campaignId, range.apiValue, countryIso)
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Error("Empty analytics response.")
+    return telefam.company.core.CampaignResult.Success(mapCampaignAnalyticsDto(body, ::resolveMediaUrl))
+  }
+
+  suspend fun fetchCampaignSubmissions(
+    campaignId: String,
+  ): telefam.company.core.CampaignResult<List<telefam.company.core.CampaignFormSubmissionModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.CampaignResult.Error("Sign in to view leads.", offline = true)
+    }
+    val resp = runCatching {
+      api.getCampaignSubmissions("Bearer $token", buildDeviceFingerprint(), campaignId)
+    }.getOrNull() ?: return telefam.company.core.CampaignResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.CampaignResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.CampaignResult.Success(emptyList())
+    return telefam.company.core.CampaignResult.Success(body.items.map(::mapCampaignSubmissionDto))
+  }
+
+  // ---------- Get Verified & 3-Tier Identity Verification ----------
+
+  suspend fun fetchVerificationOverview(
+    countryIso: String? = null,
+  ): telefam.company.core.VerificationResult<Triple<telefam.company.core.UserVerificationStateModel, telefam.company.core.VerificationApplicationModel?, List<telefam.company.core.VerificationTierQuote>>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to verify your account.", offline = true)
+    }
+    val resp = runCatching {
+      api.getVerificationOverview("Bearer $token", buildDeviceFingerprint(), countryIso)
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty verification response.")
+    val st = mapUserVerificationStateDto(body.state)
+    val app = body.application?.let(::mapVerificationApplicationDto)
+    val tiers = if (body.tiers.isNotEmpty()) body.tiers.map(::mapVerificationTierDto) else telefam.company.core.VerificationTierQuote.seededDefaults
+    return telefam.company.core.VerificationResult.Success(Triple(st, app, tiers))
+  }
+
+  suspend fun fetchVerificationBadgesBatch(
+    userIds: Collection<String>,
+  ): Map<String, telefam.company.core.VerificationTier> {
+    val cleaned = userIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(100)
+    if (cleaned.isEmpty()) return emptyMap()
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) return emptyMap()
+    val resp = runCatching {
+      api.getVerificationBadgesBatch("Bearer $token", buildDeviceFingerprint(), cleaned.joinToString(","))
+    }.getOrNull() ?: return emptyMap()
+    if (!resp.isSuccessful) return emptyMap()
+    val map = resp.body()?.badges ?: return emptyMap()
+    return map.mapValues { (_, entry) -> telefam.company.core.VerificationTier.fromApi(entry.tier) }
+  }
+
+  suspend fun startVerificationApplication(
+    tier: telefam.company.core.VerificationTier,
+    cycle: telefam.company.core.VerificationBillingCycle,
+    countryIso: String = "",
+  ): telefam.company.core.VerificationResult<telefam.company.core.VerificationApplicationModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to apply.", offline = true)
+    }
+    val resp = runCatching {
+      api.startVerificationApplication(
+        "Bearer $token",
+        buildDeviceFingerprint(),
+        telefam.company.data.network.StartVerificationRequestDto(
+          tierCode = tier.apiValue,
+          billingCycle = if (tier == telefam.company.core.VerificationTier.BASIC) "none" else cycle.apiValue,
+          countryIso = countryIso,
+        ),
+      )
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty response.")
+    return telefam.company.core.VerificationResult.Success(mapVerificationApplicationDto(body))
+  }
+
+  suspend fun startVerificationCheckout(
+    applicationId: String,
+    provider: String,
+    idempotencyKey: String,
+    expectedTierVersion: Long,
+    countryIso: String,
+    isRenew: Boolean,
+  ): telefam.company.core.VerificationResult<telefam.company.core.VerificationPaymentIntentModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to checkout.", offline = true)
+    }
+    val req = telefam.company.data.network.VerificationCheckoutRequestDto(
+      provider = provider,
+      idempotencyKey = idempotencyKey,
+      expectedTierVersion = expectedTierVersion,
+      countryIso = countryIso,
+    )
+    val resp = runCatching {
+      if (isRenew) {
+        api.renewVerificationCheckout("Bearer $token", buildDeviceFingerprint(), idempotencyKey, req)
+      } else {
+        api.createVerificationCheckout("Bearer $token", buildDeviceFingerprint(), idempotencyKey, applicationId, req)
+      }
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (resp.code() == 409) {
+      return telefam.company.core.VerificationResult.Error("Pricing updated. Please review the latest amount.", conflict = true)
+    }
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty checkout response.")
+    return telefam.company.core.VerificationResult.Success(mapVerificationIntentDto(body))
+  }
+
+  suspend fun pollVerificationIntentStatus(
+    intentId: String,
+    countryIso: String? = null,
+  ): telefam.company.core.VerificationResult<Triple<telefam.company.core.VerificationPaymentIntentModel, telefam.company.core.VerificationApplicationModel, telefam.company.core.UserVerificationStateModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to check status.", offline = true)
+    }
+    val resp = runCatching {
+      api.getVerificationIntentStatus("Bearer $token", buildDeviceFingerprint(), intentId, countryIso)
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty status response.")
+    return telefam.company.core.VerificationResult.Success(
+      Triple(
+        mapVerificationIntentDto(body.intent),
+        mapVerificationApplicationDto(body.application),
+        mapUserVerificationStateDto(body.state),
+      ),
+    )
+  }
+
+  suspend fun submitVerificationDocuments(
+    applicationId: String,
+    docType: String,
+    selfieBase64: String,
+    idFrontBase64: String,
+    idBackBase64: String = "",
+  ): telefam.company.core.VerificationResult<Pair<telefam.company.core.VerificationApplicationModel, telefam.company.core.UserVerificationStateModel>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to submit documents.", offline = true)
+    }
+    val resp = runCatching {
+      api.submitVerificationDocuments(
+        "Bearer $token",
+        buildDeviceFingerprint(),
+        applicationId,
+        telefam.company.data.network.SubmitVerificationDocsRequestDto(
+          docType = docType,
+          selfieBase64 = selfieBase64,
+          idFrontBase64 = idFrontBase64,
+          idBackBase64 = idBackBase64,
+        ),
+      )
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty submission response.")
+    return telefam.company.core.VerificationResult.Success(
+      mapVerificationApplicationDto(body.application) to mapUserVerificationStateDto(body.state),
+    )
+  }
+
+  suspend fun cancelVerification(): telefam.company.core.VerificationResult<telefam.company.core.UserVerificationStateModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.VerificationResult.Error("Sign in to manage verification.", offline = true)
+    }
+    val resp = runCatching {
+      api.cancelVerification("Bearer $token", buildDeviceFingerprint())
+    }.getOrNull() ?: return telefam.company.core.VerificationResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) {
+      return telefam.company.core.VerificationResult.Error(TelefamCoreEngine.sanitizeServerError(resp.code()))
+    }
+    val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty cancel response.")
+    return telefam.company.core.VerificationResult.Success(mapUserVerificationStateDto(body))
   }
 }

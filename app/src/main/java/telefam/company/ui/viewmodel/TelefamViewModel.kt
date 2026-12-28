@@ -42,6 +42,26 @@ import telefam.company.core.ContactFilterTab
 import telefam.company.core.TelefamChatPrivacyCatalog
 import telefam.company.core.ContactRelationshipState
 import telefam.company.core.ContentPreferencesState
+import telefam.company.core.DashboardFetchResult
+import telefam.company.core.DashboardMetric
+import telefam.company.core.DashboardPostSort
+import telefam.company.core.DashboardRange
+import telefam.company.core.DashboardScreenState
+import telefam.company.core.OwnerSubscriptionUiState
+import telefam.company.core.SubscriptionAnalyticsRange
+import telefam.company.core.SubscriptionOwnerTab
+import telefam.company.core.SubscriptionPlanCycle
+import telefam.company.core.SubscriptionResult
+import telefam.company.core.VisitorSubscribeUiState
+import telefam.company.core.CampaignAnalyticsRange
+import telefam.company.core.CampaignContentSelectionItem
+import telefam.company.core.CampaignContentSource
+import telefam.company.core.CampaignFlowUiState
+import telefam.company.core.CampaignGoalConfig
+import telefam.company.core.CampaignGoalType
+import telefam.company.core.CampaignModel
+import telefam.company.core.CampaignResult
+import telefam.company.core.CampaignScreenStep
 import telefam.company.core.FaqEntry
 import coil.Coil
 import coil.request.ImageRequest
@@ -273,6 +293,30 @@ data class HomeFeedUiState(
     get() = if (activeTab == FeedTab.FOLLOWING) hasMoreFollowing else hasMoreForYou
 }
 
+enum class NotificationFilterTab(val apiValue: String) {
+  ALL("all"),
+  LIKES("likes"),
+  COMMENTS("comments"),
+  FOLLOWS("follows"),
+  ALERTS("alerts"),
+}
+
+data class MatchPreviewUiState(
+  val isOpen: Boolean = false,
+  val isLoading: Boolean = false,
+  val claimId: String = "",
+  val originalPostId: String = "",
+  val matchKind: String = "near_match",
+  val similarityPct: Double = 0.0,
+  val reason: String = "",
+  val matchedPreviewUrl: String = "",
+  val matchedOwnerName: String = "",
+  val matchedOwnerAvatar: String = "",
+  val originalThumbnailUrl: String = "",
+  val isSubmittingAppeal: Boolean = false,
+  val appealSubmitted: Boolean = false,
+)
+
 data class NotificationUiItem(
   val notificationId: String,
   val actorUserId: String,
@@ -280,18 +324,27 @@ data class NotificationUiItem(
   val actorFullName: String,
   val actorAvatarUrl: String?,
   val actorVerified: Boolean,
+  val actorIsFollowing: Boolean = false,
   val kind: String,
   val title: String,
   val body: String,
   val postId: String,
   val commentId: String,
   val conversationId: String,
+  val mediaThumbnailUrl: String? = null,
+  val targetMode: String = "post",
+  val deepLink: String = "",
+  val groupCount: Int = 1,
+  val matchClaimId: String = "",
+  val violationCaseId: String = "",
+  val reasonCode: String = "",
   val isRead: Boolean,
   val createdAtMs: Long,
 )
 
 data class NotificationsUiState(
   val isOpen: Boolean = false,
+  val selectedFilter: NotificationFilterTab = NotificationFilterTab.ALL,
   val items: List<NotificationUiItem> = emptyList(),
   val unreadCount: Int = 0,
   val isLoading: Boolean = false,
@@ -299,6 +352,8 @@ data class NotificationsUiState(
   val hasMore: Boolean = false,
   val currentPage: Int = 1,
   val networkError: Boolean = false,
+  val paginationError: Boolean = false,
+  val matchPreview: MatchPreviewUiState = MatchPreviewUiState(),
 )
 
 data class UserProfileScreenState(
@@ -346,10 +401,10 @@ data class UserProfileScreenState(
 ) {
   val activeTabPosts: List<FeedUiItem>
     get() = when {
+      activeOwnerTab == OwnerProfileTab.REPOSTS -> repostedPosts
       !isOwner -> posts
       activeOwnerTab == OwnerProfileTab.POSTS -> posts
       activeOwnerTab == OwnerProfileTab.SAVED -> savedPosts
-      activeOwnerTab == OwnerProfileTab.REPOSTS -> repostedPosts
       activeOwnerTab == OwnerProfileTab.LOCKED -> lockedPosts
       else -> posts
     }
@@ -518,6 +573,14 @@ data class TelefamUiState(
   val backgroundError: String? = null,
   val showEditProfileModal: Boolean = false,
   val showProfileMenuModal: Boolean = false,
+  val showDashboardModal: Boolean = false,
+  val dashboardState: DashboardScreenState = DashboardScreenState(),
+  val showOwnerSubscriptionModal: Boolean = false,
+  val ownerSubscriptionState: OwnerSubscriptionUiState = OwnerSubscriptionUiState(),
+  val showVisitorSubscribeModal: Boolean = false,
+  val visitorSubscribeState: VisitorSubscribeUiState = VisitorSubscribeUiState(),
+  val showCampaignModal: Boolean = false,
+  val campaignState: CampaignFlowUiState = CampaignFlowUiState(),
   val isSavingEditedProfile: Boolean = false,
   val editProfileError: String? = null,
   val editProfileCropBitmap: Bitmap? = null,
@@ -1844,8 +1907,17 @@ class TelefamViewModel(
   }
 
   fun openNotifications() {
+    // Clear top-bar unread badge immediately when user opens Notifications;
+    // keep per-row unread dots visible for this session until tapped or marked all read.
     _uiState.update {
-      it.copy(notificationsState = it.notificationsState.copy(isOpen = true, networkError = false))
+      it.copy(
+        notificationsState = it.notificationsState.copy(
+          isOpen = true,
+          unreadCount = 0,
+          networkError = false,
+          paginationError = false,
+        ),
+      )
     }
     refreshNotifications()
   }
@@ -1856,20 +1928,50 @@ class TelefamViewModel(
     }
   }
 
+  fun selectNotificationFilter(tab: NotificationFilterTab) {
+    if (_uiState.value.notificationsState.selectedFilter == tab) return
+    _uiState.update {
+      it.copy(
+        notificationsState = it.notificationsState.copy(
+          selectedFilter = tab,
+          items = emptyList(),
+          currentPage = 1,
+          hasMore = false,
+          networkError = false,
+          paginationError = false,
+        ),
+      )
+    }
+    refreshNotifications()
+  }
+
   fun refreshNotifications() {
     if (!_uiState.value.isAuthenticated) return
+    val activeFilter = _uiState.value.notificationsState.selectedFilter
     viewModelScope.launch {
       _uiState.update {
-        it.copy(notificationsState = it.notificationsState.copy(isLoading = true, networkError = false))
+        it.copy(
+          notificationsState = it.notificationsState.copy(
+            isLoading = true,
+            networkError = false,
+            paginationError = false,
+          ),
+        )
       }
-      val res = repository.fetchNotifications(page = 1, pageSize = 25)
+      val res = repository.fetchNotifications(page = 1, pageSize = 25, filter = activeFilter.apiValue)
       val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
       val mapped = res.items.map { it.toUiItem(baseUrl) }
       _uiState.update { cur ->
+        if (cur.notificationsState.selectedFilter != activeFilter) return@update cur
         cur.copy(
           notificationsState = cur.notificationsState.copy(
             items = if (res.networkUnreachable) cur.notificationsState.items else mapped,
-            unreadCount = if (res.networkUnreachable) cur.notificationsState.unreadCount else res.unreadCount,
+            // Preserve cleared badge while Notifications screen is actively open
+            unreadCount = when {
+              cur.notificationsState.isOpen -> 0
+              res.networkUnreachable -> cur.notificationsState.unreadCount
+              else -> res.unreadCount
+            },
             isLoading = false,
             isLoadingMore = false,
             hasMore = if (res.networkUnreachable) cur.notificationsState.hasMore else res.hasMore,
@@ -1884,21 +1986,35 @@ class TelefamViewModel(
   fun loadMoreNotifications() {
     val ns = _uiState.value.notificationsState
     if (!_uiState.value.isAuthenticated || ns.isLoading || ns.isLoadingMore || !ns.hasMore) return
+    val activeFilter = ns.selectedFilter
     val nextPage = ns.currentPage + 1
     viewModelScope.launch {
-      _uiState.update { it.copy(notificationsState = it.notificationsState.copy(isLoadingMore = true)) }
-      val res = repository.fetchNotifications(page = nextPage, pageSize = 25)
+      _uiState.update {
+        it.copy(
+          notificationsState = it.notificationsState.copy(
+            isLoadingMore = true,
+            paginationError = false,
+          ),
+        )
+      }
+      val res = repository.fetchNotifications(page = nextPage, pageSize = 25, filter = activeFilter.apiValue)
       val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
       val mapped = res.items.map { it.toUiItem(baseUrl) }
       _uiState.update { cur ->
+        if (cur.notificationsState.selectedFilter != activeFilter) return@update cur
         val existingIds = cur.notificationsState.items.map { it.notificationId }.toSet()
         val appended = cur.notificationsState.items + mapped.filterNot { it.notificationId in existingIds }
         cur.copy(
           notificationsState = cur.notificationsState.copy(
             items = appended,
-            unreadCount = if (res.networkUnreachable) cur.notificationsState.unreadCount else res.unreadCount,
+            unreadCount = if (cur.notificationsState.isOpen || res.networkUnreachable) {
+              cur.notificationsState.unreadCount
+            } else {
+              res.unreadCount
+            },
             isLoadingMore = false,
-            hasMore = if (res.networkUnreachable) false else res.hasMore,
+            hasMore = if (res.networkUnreachable) true else res.hasMore,
+            paginationError = res.networkUnreachable,
             currentPage = if (res.networkUnreachable) cur.notificationsState.currentPage else res.page,
           ),
         )
@@ -1919,9 +2035,197 @@ class TelefamViewModel(
     if (curState.items.none { !it.isRead } && curState.unreadCount == 0) return
     viewModelScope.launch {
       val updatedCount = repository.markNotificationsRead(markAll = true)
-      if (updatedCount != null) {
+      if (updatedCount != null && !_uiState.value.notificationsState.isOpen) {
         _uiState.update {
           it.copy(notificationsState = it.notificationsState.copy(unreadCount = updatedCount))
+        }
+      }
+    }
+  }
+
+  fun clearAllNotifications() {
+    _uiState.update {
+      it.copy(
+        notificationsState = it.notificationsState.copy(
+          items = emptyList(),
+          unreadCount = 0,
+          hasMore = false,
+          currentPage = 1,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      repository.clearAllNotifications()
+    }
+  }
+
+  fun toggleMuteNotifications(muted: Boolean) {
+    val current = _uiState.value.settings.notifications
+    updateNotificationSettings(current.copy(masterPause = muted))
+  }
+
+  fun openNotificationPreferencesFromSheet() {
+    dismissNotifications()
+    navigateToSettings(SettingsDestination.NOTIFICATIONS)
+  }
+
+  fun toggleFollowFromNotification(item: NotificationUiItem) {
+    val targetId = item.actorUserId.trim()
+    if (targetId.isBlank()) return
+    val prevFollowing = item.actorIsFollowing
+    _uiState.update { cur ->
+      cur.copy(
+        notificationsState = cur.notificationsState.copy(
+          items = cur.notificationsState.items.map {
+            if (it.actorUserId == targetId) it.copy(actorIsFollowing = !prevFollowing) else it
+          },
+        ),
+      )
+    }
+    viewModelScope.launch {
+      val res = repository.toggleFollowAuthorFromFeed(targetId, prevFollowing)
+      if (res is ContactToggleResult.RateLimited) {
+        _uiState.update { cur ->
+          cur.copy(
+            notificationsState = cur.notificationsState.copy(
+              items = cur.notificationsState.items.map {
+                if (it.actorUserId == targetId) it.copy(actorIsFollowing = prevFollowing) else it
+              },
+            ),
+          )
+        }
+        showFeedToast(res.message)
+      }
+    }
+  }
+
+  fun openMatchPreview(claimId: String) {
+    val cleanId = claimId.trim()
+    if (cleanId.isBlank()) return
+    _uiState.update { cur ->
+      cur.copy(
+        notificationsState = cur.notificationsState.copy(
+          matchPreview = MatchPreviewUiState(isOpen = true, isLoading = true, claimId = cleanId),
+        ),
+      )
+    }
+    viewModelScope.launch {
+      val resp = repository.fetchMatchClaim(cleanId)
+      val baseUrl = BuildConfig.TELEFAM_API_BASE_URL
+      val claim = resp?.claim
+      _uiState.update { cur ->
+        cur.copy(
+          notificationsState = cur.notificationsState.copy(
+            matchPreview = if (claim != null) {
+              MatchPreviewUiState(
+                isOpen = true,
+                isLoading = false,
+                claimId = claim.claimId,
+                originalPostId = claim.originalPostId,
+                matchKind = claim.matchKind,
+                similarityPct = claim.similarityPct,
+                reason = resp.reason.ifBlank { "Video fingerprint match detected." },
+                matchedPreviewUrl = claim.originalPreviewUrl.takeIf { it.isNotBlank() }?.let {
+                  AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
+                }.orEmpty(),
+                matchedOwnerName = claim.originalOwnerName,
+                matchedOwnerAvatar = claim.originalOwnerAvatar.takeIf { it.isNotBlank() }?.let {
+                  AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
+                }.orEmpty(),
+                originalThumbnailUrl = resp.originalThumbnailUrl.takeIf { it.isNotBlank() }?.let {
+                  AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
+                }.orEmpty(),
+                appealSubmitted = claim.userAction == "appealed",
+              )
+            } else {
+              MatchPreviewUiState(
+                isOpen = true,
+                isLoading = false,
+                claimId = cleanId,
+                reason = "Match details are temporarily unavailable.",
+              )
+            },
+          ),
+        )
+      }
+    }
+  }
+
+  fun dismissMatchPreview() {
+    _uiState.update { cur ->
+      cur.copy(notificationsState = cur.notificationsState.copy(matchPreview = MatchPreviewUiState()))
+    }
+  }
+
+  fun submitMatchAppeal(claimId: String, explanation: String) {
+    if (claimId.isBlank() || explanation.trim().length < 5) return
+    _uiState.update { cur ->
+      cur.copy(
+        notificationsState = cur.notificationsState.copy(
+          matchPreview = cur.notificationsState.matchPreview.copy(isSubmittingAppeal = true),
+        ),
+      )
+    }
+    viewModelScope.launch {
+      val ok = repository.submitMatchClaimAppeal(claimId, explanation)
+      _uiState.update { cur ->
+        cur.copy(
+          notificationsState = cur.notificationsState.copy(
+            matchPreview = cur.notificationsState.matchPreview.copy(
+              isSubmittingAppeal = false,
+              appealSubmitted = ok || cur.notificationsState.matchPreview.appealSubmitted,
+            ),
+          ),
+        )
+      }
+      showFeedToast(if (ok) "Appeal submitted" else "Could not submit appeal")
+    }
+  }
+
+  fun watchMatchedVideo(postId: String) {
+    dismissMatchPreview()
+    dismissNotifications()
+    if (postId.isBlank()) {
+      selectHomeTab(HomeTab.FEEDS)
+      return
+    }
+    selectHomeTab(HomeTab.FEEDS)
+  }
+
+  fun handleNotificationDeepLink(link: telefam.company.notifications.TelefamDeepLink) {
+    when (link) {
+      is telefam.company.notifications.TelefamDeepLink.Notifications -> openNotifications()
+      is telefam.company.notifications.TelefamDeepLink.MatchPreview -> {
+        openNotifications()
+        openMatchPreview(link.claimId)
+      }
+      is telefam.company.notifications.TelefamDeepLink.ModerationAppeal -> {
+        dismissNotifications()
+        navigateToSettings(SettingsDestination.HELP_SUPPORT)
+      }
+      is telefam.company.notifications.TelefamDeepLink.Chat -> {
+        dismissNotifications()
+        selectHomeTab(HomeTab.CHATS)
+        chatController.openConversation(conversationId = link.conversationId, peerUserId = link.peerUserId)
+      }
+      is telefam.company.notifications.TelefamDeepLink.UserProfile -> {
+        dismissNotifications()
+        openUserProfile(link.userId)
+      }
+      is telefam.company.notifications.TelefamDeepLink.Post -> {
+        dismissNotifications()
+        val homeMatch = (_uiState.value.homeFeedState.forYouItems + _uiState.value.homeFeedState.followingItems)
+          .firstOrNull { it.postId == link.postId }
+        val reelMatch = (_uiState.value.feedsState.forYouItems + _uiState.value.feedsState.followingItems)
+          .firstOrNull { it.postId == link.postId }
+        val target = homeMatch ?: reelMatch
+        if (link.isReel || target?.mode == PostMode.VIDEO) {
+          selectHomeTab(HomeTab.FEEDS)
+        } else {
+          selectHomeTab(HomeTab.HOME)
+        }
+        if (target != null && link.commentId.isNotBlank()) {
+          commentsController.openForPost(target)
         }
       }
     }
@@ -1930,10 +2234,9 @@ class TelefamViewModel(
   fun onNotificationClicked(item: NotificationUiItem) {
     if (!item.isRead) {
       _uiState.update { cur ->
-        val nextUnread = (cur.notificationsState.unreadCount - 1).coerceAtLeast(0)
         cur.copy(
           notificationsState = cur.notificationsState.copy(
-            unreadCount = nextUnread,
+            unreadCount = 0,
             items = cur.notificationsState.items.map {
               if (it.notificationId == item.notificationId) it.copy(isRead = true) else it
             },
@@ -1941,14 +2244,24 @@ class TelefamViewModel(
         )
       }
       viewModelScope.launch {
-        val srvUnread = repository.markNotificationsRead(notificationIds = listOf(item.notificationId), markAll = false)
-        if (srvUnread != null) {
-          _uiState.update { it.copy(notificationsState = it.notificationsState.copy(unreadCount = srvUnread)) }
-        }
+        repository.markNotificationsRead(notificationIds = listOf(item.notificationId), markAll = false)
       }
     }
-    dismissNotifications()
 
+    if (item.kind.equals("matched_video", ignoreCase = true) && item.matchClaimId.isNotBlank()) {
+      openMatchPreview(item.matchClaimId)
+      return
+    }
+    if (item.kind.equals("welcome", ignoreCase = true)) {
+      return
+    }
+    if (item.kind.equals("violation", ignoreCase = true) || item.kind.equals("video_removed", ignoreCase = true)) {
+      dismissNotifications()
+      navigateToSettings(SettingsDestination.HELP_SUPPORT)
+      return
+    }
+
+    dismissNotifications()
     when {
       item.conversationId.isNotBlank() -> {
         selectHomeTab(HomeTab.CHATS)
@@ -1969,19 +2282,24 @@ class TelefamViewModel(
           if (item.commentId.isNotBlank() || item.kind.contains("comment", ignoreCase = true) || item.kind.contains("reply", ignoreCase = true) || item.kind.contains("star", ignoreCase = true)) {
             commentsController.openForPost(target)
           }
+        } else if (item.targetMode.equals("video", ignoreCase = true)) {
+          selectHomeTab(HomeTab.FEEDS)
         } else if (item.actorUserId.isNotBlank()) {
           openUserProfile(item.actorUserId)
         } else {
           selectHomeTab(HomeTab.HOME)
         }
       }
-      item.actorUserId.isNotBlank() -> openUserProfile(item.actorUserId)
+      item.actorUserId.isNotBlank() && item.actorUserId != "telefam_official" -> openUserProfile(item.actorUserId)
       else -> selectHomeTab(HomeTab.HOME)
     }
   }
 
   private fun NotificationItemDto.toUiItem(baseUrl: String): NotificationUiItem {
     val resolvedAvatar = actorAvatarUrl.trim().takeIf { it.isNotBlank() }?.let {
+      AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
+    }
+    val resolvedThumb = mediaThumbnailUrl.trim().takeIf { it.isNotBlank() }?.let {
       AdaptiveStreamSelector.resolveMediaUrl(baseUrl, it)
     }
     return NotificationUiItem(
@@ -1991,12 +2309,20 @@ class TelefamViewModel(
       actorFullName = actorFullName.ifBlank { actorUsername },
       actorAvatarUrl = resolvedAvatar,
       actorVerified = actorVerified,
+      actorIsFollowing = actorIsFollowing,
       kind = kind,
       title = title,
       body = body,
       postId = postId,
       commentId = commentId,
       conversationId = conversationId,
+      mediaThumbnailUrl = resolvedThumb,
+      targetMode = targetMode.ifBlank { "post" },
+      deepLink = deepLink,
+      groupCount = groupCount.coerceAtLeast(1),
+      matchClaimId = matchClaimId,
+      violationCaseId = violationCaseId,
+      reasonCode = reasonCode,
       isRead = isRead,
       createdAtMs = createdAtMs,
     )
@@ -3873,6 +4199,1205 @@ class TelefamViewModel(
 
   fun dismissProfileMenuModal() {
     _uiState.update { it.copy(showProfileMenuModal = false) }
+  }
+
+  private var subscriptionWebhookPollJob: Job? = null
+  private var campaignWebhookPollJob: Job? = null
+
+  private fun viewerCountryIso(): String? {
+    val st = _uiState.value
+    return st.ownProfileState?.countryIso?.takeIf { it.isNotBlank() }
+      ?: st.profileForm.selectedCountry.iso.takeIf { it.isNotBlank() }
+  }
+
+  fun openCreateCampaignFromMenu() {
+    val ownPosts = _uiState.value.ownProfileState?.posts.orEmpty().map { p ->
+      CampaignContentSelectionItem(
+        itemKey = "post:${p.postId}",
+        itemKind = "post",
+        postId = p.postId,
+        thumbnailUrl = p.thumbnailUrl.ifBlank { p.photoUrls.firstOrNull().orEmpty() },
+        title = p.caption.ifBlank { p.textContent }.ifBlank { "Post" }.take(60),
+      )
+    }
+    _uiState.update {
+      it.copy(
+        showProfileMenuModal = false,
+        showCampaignModal = true,
+        campaignState = CampaignFlowUiState(
+          availablePosts = ownPosts,
+          isLoadingTiers = true,
+        ),
+      )
+    }
+    loadCampaignCatalogAndSeries()
+  }
+
+  fun dismissCampaignModal() {
+    campaignWebhookPollJob?.cancel()
+    campaignWebhookPollJob = null
+    _uiState.update {
+      it.copy(
+        showCampaignModal = false,
+        campaignState = it.campaignState.copy(
+          showContentViewerSheet = false,
+          showCreateSeriesSheet = false,
+          showProviderSheet = false,
+          showSubmissionsSheet = false,
+          isAwaitingWebhook = false,
+        ),
+      )
+    }
+  }
+
+  private fun loadCampaignCatalogAndSeries() {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      when (val res = repository.fetchCampaignTiers(country)) {
+        is CampaignResult.Success -> {
+          val tiers = res.data.ifEmpty { telefam.company.core.CampaignTierModel.seededDefaults }
+          val curTier = _uiState.value.campaignState.selectedTierCode
+          val dur = tiers.firstOrNull { it.code == curTier }?.defaultDurationDays ?: tiers.first().defaultDurationDays
+          _uiState.update {
+            it.copy(
+              campaignState = it.campaignState.copy(
+                tiers = tiers,
+                durationDays = dur,
+                isLoadingTiers = false,
+              ),
+            )
+          }
+          refreshCampaignQuote()
+        }
+        is CampaignResult.Error -> {
+          _uiState.update {
+            it.copy(campaignState = it.campaignState.copy(isLoadingTiers = false))
+          }
+        }
+      }
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchMySeries()) {
+        is CampaignResult.Success -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(mySeries = res.data)) }
+        }
+        is CampaignResult.Error -> Unit
+      }
+    }
+  }
+
+  private fun refreshCampaignQuote() {
+    val cs = _uiState.value.campaignState
+    val count = cs.selectedItemCount.coerceAtLeast(1)
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingQuote = true)) }
+      when (val res = repository.quoteCampaign(cs.selectedGoal, cs.selectedTierCode, count, cs.durationDays, country)) {
+        is CampaignResult.Success -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingQuote = false, quote = res.data)) }
+        }
+        is CampaignResult.Error -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingQuote = false)) }
+        }
+      }
+    }
+  }
+
+  fun selectCampaignGoal(goal: CampaignGoalType) {
+    val nextSource = if (goal == CampaignGoalType.SERIES_FOLLOWERS) {
+      CampaignContentSource.SERIES
+    } else {
+      _uiState.value.campaignState.contentSource
+    }
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          selectedGoal = goal,
+          contentSource = nextSource,
+          goalConfig = it.campaignState.goalConfig.copy(ctaLabel = goal.defaultCta),
+          errorMessage = null,
+        ),
+      )
+    }
+    refreshCampaignQuote()
+  }
+
+  fun selectCampaignContentSource(source: CampaignContentSource) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(contentSource = source, errorMessage = null)) }
+    refreshCampaignQuote()
+  }
+
+  fun toggleCampaignPost(postId: String) {
+    _uiState.update { st ->
+      val cur = st.campaignState.selectedPostIds
+      val next = if (postId in cur) cur - postId else if (cur.size < 50) cur + postId else cur
+      st.copy(campaignState = st.campaignState.copy(selectedPostIds = next, errorMessage = null))
+    }
+    refreshCampaignQuote()
+  }
+
+  fun toggleCampaignSeries(seriesId: String) {
+    _uiState.update { st ->
+      val cur = st.campaignState.selectedSeriesIds
+      val next = if (seriesId in cur) cur - seriesId else if (cur.size < 50) cur + seriesId else cur
+      val cfg = if (st.campaignState.selectedGoal == CampaignGoalType.SERIES_FOLLOWERS && next.isNotEmpty()) {
+        st.campaignState.goalConfig.copy(targetSeriesId = next.first())
+      } else {
+        st.campaignState.goalConfig
+      }
+      st.copy(campaignState = st.campaignState.copy(selectedSeriesIds = next, goalConfig = cfg, errorMessage = null))
+    }
+    refreshCampaignQuote()
+  }
+
+  fun updateCampaignPasteUrlDraft(value: String) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(pasteUrlDraft = value, errorMessage = null)) }
+  }
+
+  fun addCampaignPastedUrl() {
+    val raw = _uiState.value.campaignState.pasteUrlDraft.trim()
+    if (!raw.startsWith("https://", ignoreCase = true)) {
+      _uiState.update {
+        it.copy(campaignState = it.campaignState.copy(errorMessage = "Enter a valid HTTPS URL (https://...)"))
+      }
+      return
+    }
+    _uiState.update { st ->
+      val next = (st.campaignState.pastedUrls + raw).distinct().take(50)
+      st.copy(campaignState = st.campaignState.copy(pastedUrls = next, pasteUrlDraft = "", errorMessage = null))
+    }
+    refreshCampaignQuote()
+  }
+
+  fun removeCampaignPastedUrl(url: String) {
+    _uiState.update { st ->
+      st.copy(campaignState = st.campaignState.copy(pastedUrls = st.campaignState.pastedUrls - url))
+    }
+    refreshCampaignQuote()
+  }
+
+  fun selectCampaignTier(code: String) {
+    val tier = _uiState.value.campaignState.tiers.firstOrNull { it.code == code }
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          selectedTierCode = code,
+          durationDays = tier?.defaultDurationDays ?: it.campaignState.durationDays,
+          errorMessage = null,
+        ),
+      )
+    }
+    refreshCampaignQuote()
+  }
+
+  fun setCampaignContentViewerVisible(visible: Boolean) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(showContentViewerSheet = visible)) }
+  }
+
+  fun setCampaignCreateSeriesVisible(visible: Boolean) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(showCreateSeriesSheet = visible)) }
+  }
+
+  fun createSeriesFromCampaign(title: String, description: String) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(campaignState = it.campaignState.copy(isCreatingSeries = true, errorMessage = null)) }
+      val postIds = _uiState.value.campaignState.selectedPostIds.toList()
+      when (val res = repository.createCreatorSeries(title, description, postIds)) {
+        is CampaignResult.Success -> {
+          val created = res.data
+          _uiState.update { st ->
+            st.copy(
+              campaignState = st.campaignState.copy(
+                isCreatingSeries = false,
+                showCreateSeriesSheet = false,
+                mySeries = listOf(created) + st.campaignState.mySeries,
+                selectedSeriesIds = st.campaignState.selectedSeriesIds + created.seriesId,
+                goalConfig = st.campaignState.goalConfig.copy(targetSeriesId = created.seriesId),
+              ),
+            )
+          }
+          refreshCampaignQuote()
+        }
+        is CampaignResult.Error -> {
+          _uiState.update {
+            it.copy(campaignState = it.campaignState.copy(isCreatingSeries = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun goToCampaignGoalSubscreen() {
+    if (_uiState.value.campaignState.selectedItemCount == 0) {
+      _uiState.update { it.copy(campaignState = it.campaignState.copy(errorMessage = "Select at least one item to promote.")) }
+      return
+    }
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(step = CampaignScreenStep.GOAL_CONFIG, errorMessage = null)) }
+  }
+
+  fun updateCampaignGoalConfig(config: CampaignGoalConfig) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(goalConfig = config, errorMessage = null)) }
+  }
+
+  fun updateCampaignDuration(days: Int) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(durationDays = days.coerceIn(1, 90))) }
+    refreshCampaignQuote()
+  }
+
+  fun saveCampaignAndOpenCheckout() {
+    val cs = _uiState.value.campaignState
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(campaignState = it.campaignState.copy(isSavingDraft = true, errorMessage = null)) }
+      val postIds = if (cs.contentSource == CampaignContentSource.POSTS) cs.selectedPostIds.toList() else emptyList()
+      val seriesIds = if (cs.contentSource == CampaignContentSource.SERIES) cs.selectedSeriesIds.toList() else emptyList()
+      val urls = if (cs.contentSource == CampaignContentSource.PASTE_LINK) cs.pastedUrls else emptyList()
+      when (
+        val res = repository.saveCampaignDraft(
+          existingCampaignId = cs.activeDraft?.campaignId,
+          goalType = cs.selectedGoal,
+          contentSource = cs.contentSource,
+          tierCode = cs.selectedTierCode,
+          postIds = postIds,
+          seriesIds = seriesIds,
+          externalUrls = urls,
+          durationDays = cs.durationDays,
+          goalConfig = cs.goalConfig,
+          countryIso = country,
+        )
+      ) {
+        is CampaignResult.Success -> {
+          _uiState.update {
+            it.copy(
+              campaignState = it.campaignState.copy(
+                isSavingDraft = false,
+                activeDraft = res.data,
+                isRenewCheckoutMode = false,
+                renewCampaignId = null,
+                step = CampaignScreenStep.CHECKOUT_REVIEW,
+              ),
+            )
+          }
+          refreshCampaignQuote()
+        }
+        is CampaignResult.Error -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isSavingDraft = false, errorMessage = res.message)) }
+        }
+      }
+    }
+  }
+
+  fun setCampaignProviderSheetVisible(visible: Boolean) {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(showProviderSheet = visible)) }
+  }
+
+  fun startCampaignPayment(provider: String, onLaunchUrl: (String) -> Unit) {
+    val cs = _uiState.value.campaignState
+    val targetId = if (cs.isRenewCheckoutMode) cs.renewCampaignId else cs.activeDraft?.campaignId
+    if (targetId.isNullOrBlank() || cs.isCheckingOut) return
+    val idemp = "cmp_${java.util.UUID.randomUUID()}"
+    val expectedVersion = cs.quote?.tierVersion ?: cs.selectedTier.version
+    val country = viewerCountryIso()
+
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          campaignState = it.campaignState.copy(
+            isCheckingOut = true,
+            showProviderSheet = false,
+            errorMessage = null,
+          ),
+        )
+      }
+      when (
+        val res = repository.startCampaignCheckout(
+          campaignId = targetId,
+          provider = provider,
+          idempotencyKey = idemp,
+          expectedTierVersion = expectedVersion,
+          tierCode = cs.selectedTierCode,
+          durationDays = cs.durationDays,
+          isRenew = cs.isRenewCheckoutMode,
+          countryIso = country,
+        )
+      ) {
+        is CampaignResult.Success -> {
+          val intent = res.data
+          _uiState.update {
+            it.copy(
+              campaignState = it.campaignState.copy(
+                isCheckingOut = false,
+                activeIntent = intent,
+                isAwaitingWebhook = true,
+              ),
+            )
+          }
+          if (intent.checkoutUrl.startsWith("https://")) {
+            onLaunchUrl(intent.checkoutUrl)
+          }
+          startCampaignWebhookPolling(intent.intentId)
+        }
+        is CampaignResult.Error -> {
+          if (res.conflict) {
+            loadCampaignCatalogAndSeries()
+          }
+          _uiState.update {
+            it.copy(campaignState = it.campaignState.copy(isCheckingOut = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  private fun startCampaignWebhookPolling(intentId: String) {
+    campaignWebhookPollJob?.cancel()
+    val country = viewerCountryIso()
+    campaignWebhookPollJob = viewModelScope.launch {
+      repeat(45) {
+        delay(4_000L)
+        if (!_uiState.value.showCampaignModal) return@launch
+        when (val res = repository.pollCampaignIntentStatus(intentId, country)) {
+          is CampaignResult.Success -> {
+            val (intent, campaign) = res.data
+            if (intent.status == "completed") {
+              _uiState.update {
+                it.copy(
+                  campaignState = it.campaignState.copy(
+                    isAwaitingWebhook = false,
+                    activeIntent = intent,
+                    activeDraft = campaign,
+                    statusMessage = "Payment verified!",
+                  ),
+                )
+              }
+              return@launch
+            }
+            if (intent.status == "failed" || intent.status == "expired") {
+              _uiState.update {
+                it.copy(
+                  campaignState = it.campaignState.copy(
+                    isAwaitingWebhook = false,
+                    errorMessage = "Payment failed or expired.",
+                  ),
+                )
+              }
+              return@launch
+            }
+          }
+          is CampaignResult.Error -> Unit
+        }
+      }
+    }
+  }
+
+  fun openMyCampaignsScreen(filter: String = "all") {
+    val country = viewerCountryIso()
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          step = CampaignScreenStep.MY_CAMPAIGNS,
+          myCampaignsFilter = filter,
+          isLoadingCampaigns = true,
+          errorMessage = null,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchMyCampaigns(filter, country)) {
+        is CampaignResult.Success -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingCampaigns = false, myCampaigns = res.data)) }
+        }
+        is CampaignResult.Error -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingCampaigns = false, errorMessage = res.message)) }
+        }
+      }
+    }
+  }
+
+  fun openCampaignAnalytics(campaignId: String, range: CampaignAnalyticsRange = CampaignAnalyticsRange.D7) {
+    val country = viewerCountryIso()
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          step = CampaignScreenStep.ANALYTICS,
+          analyticsRange = range,
+          isLoadingAnalytics = true,
+          errorMessage = null,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchCampaignAnalytics(campaignId, range, country)) {
+        is CampaignResult.Success -> {
+          _uiState.update {
+            it.copy(
+              campaignState = it.campaignState.copy(
+                isLoadingAnalytics = false,
+                activeAnalytics = res.data,
+                activeDraft = res.data.campaign,
+              ),
+            )
+          }
+        }
+        is CampaignResult.Error -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(isLoadingAnalytics = false, errorMessage = res.message)) }
+        }
+      }
+    }
+  }
+
+  fun openCampaignSubmissions() {
+    val cid = _uiState.value.campaignState.activeAnalytics?.campaign?.campaignId ?: return
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(showSubmissionsSheet = true)) }
+    viewModelScope.launch {
+      when (val res = repository.fetchCampaignSubmissions(cid)) {
+        is CampaignResult.Success -> {
+          _uiState.update { it.copy(campaignState = it.campaignState.copy(submissions = res.data)) }
+        }
+        is CampaignResult.Error -> Unit
+      }
+    }
+  }
+
+  fun dismissCampaignSubmissions() {
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(showSubmissionsSheet = false)) }
+  }
+
+  fun startRenewCampaignFlow(campaign: CampaignModel) {
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          activeDraft = campaign,
+          isRenewCheckoutMode = true,
+          renewCampaignId = campaign.campaignId,
+          selectedTierCode = campaign.tierCode,
+          durationDays = campaign.durationDays,
+          step = CampaignScreenStep.CHECKOUT_REVIEW,
+          errorMessage = null,
+        ),
+      )
+    }
+    refreshCampaignQuote()
+  }
+
+  fun navigateBackInCampaignFlow() {
+    val cur = _uiState.value.campaignState.step
+    val next = when (cur) {
+      CampaignScreenStep.MAIN -> {
+        dismissCampaignModal()
+        return
+      }
+      CampaignScreenStep.GOAL_CONFIG -> CampaignScreenStep.MAIN
+      CampaignScreenStep.CHECKOUT_REVIEW -> if (_uiState.value.campaignState.isRenewCheckoutMode) {
+        CampaignScreenStep.ANALYTICS
+      } else {
+        CampaignScreenStep.GOAL_CONFIG
+      }
+      CampaignScreenStep.MY_CAMPAIGNS -> CampaignScreenStep.MAIN
+      CampaignScreenStep.ANALYTICS -> CampaignScreenStep.MY_CAMPAIGNS
+    }
+    _uiState.update { it.copy(campaignState = it.campaignState.copy(step = next, errorMessage = null)) }
+  }
+
+  fun resetCampaignBuilderToMain() {
+    _uiState.update {
+      it.copy(
+        campaignState = it.campaignState.copy(
+          step = CampaignScreenStep.MAIN,
+          activeDraft = null,
+          isRenewCheckoutMode = false,
+          renewCampaignId = null,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun openOwnerSubscriptionFromMenu() {
+    _uiState.update {
+      it.copy(
+        showProfileMenuModal = false,
+        showOwnerSubscriptionModal = true,
+        ownerSubscriptionState = it.ownerSubscriptionState.copy(errorMessage = null, statusMessage = null),
+      )
+    }
+    refreshOwnerSubscriptionHub()
+  }
+
+  fun dismissOwnerSubscriptionModal() {
+    _uiState.update {
+      it.copy(
+        showOwnerSubscriptionModal = false,
+        ownerSubscriptionState = it.ownerSubscriptionState.copy(showMySubscriptionsSheet = false, statusMessage = null),
+      )
+    }
+  }
+
+  fun refreshOwnerSubscriptionHub() {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoading = true, errorMessage = null)) }
+      when (val res = repository.fetchSubscriptionOwnerHub(country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update {
+            it.copy(
+              ownerSubscriptionState = it.ownerSubscriptionState.copy(
+                isLoading = false,
+                hub = res.data,
+                errorMessage = null,
+              ),
+            )
+          }
+          loadMySubscribers(reset = true)
+          if (_uiState.value.ownerSubscriptionState.selectedTab == SubscriptionOwnerTab.ANALYTICS) {
+            loadSubscriptionAnalytics(_uiState.value.ownerSubscriptionState.analyticsRange)
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoading = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun selectOwnerSubscriptionTab(tab: SubscriptionOwnerTab) {
+    _uiState.update {
+      it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(selectedTab = tab, statusMessage = null))
+    }
+    when (tab) {
+      SubscriptionOwnerTab.SUBSCRIBERS -> loadMySubscribers(reset = true)
+      SubscriptionOwnerTab.ANALYTICS -> loadSubscriptionAnalytics(_uiState.value.ownerSubscriptionState.analyticsRange)
+      SubscriptionOwnerTab.GOALS -> Unit
+    }
+  }
+
+  fun saveSubscriptionGoal(monthlyKes: Long, annualKes: Long, subscriberGoal: Long) {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isSavingGoal = true, errorMessage = null, statusMessage = null))
+      }
+      when (val res = repository.updateSubscriptionGoal(monthlyKes * 100L, annualKes * 100L, subscriberGoal, country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update {
+            it.copy(
+              ownerSubscriptionState = it.ownerSubscriptionState.copy(
+                isSavingGoal = false,
+                hub = res.data,
+                selectedTab = SubscriptionOwnerTab.SUBSCRIBERS,
+                statusMessage = "Subscription goal saved",
+              ),
+            )
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isSavingGoal = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun loadMySubscribers(reset: Boolean) {
+    val currentCursor = if (reset) "" else _uiState.value.ownerSubscriptionState.subscribersNextCursor
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingSubscribers = true)) }
+      when (val res = repository.fetchMySubscribers(cursor = currentCursor, limit = 20, countryIso = country)) {
+        is SubscriptionResult.Success -> {
+          val (rows, next) = res.data
+          _uiState.update {
+            val merged = if (reset) rows else (it.ownerSubscriptionState.subscribers + rows).distinctBy { r -> r.subscriptionId }
+            it.copy(
+              ownerSubscriptionState = it.ownerSubscriptionState.copy(
+                isLoadingSubscribers = false,
+                subscribers = merged,
+                subscribersNextCursor = next,
+              ),
+            )
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingSubscribers = false))
+          }
+        }
+      }
+    }
+  }
+
+  fun selectSubscriptionAnalyticsRange(range: SubscriptionAnalyticsRange) {
+    _uiState.update { it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(analyticsRange = range)) }
+    loadSubscriptionAnalytics(range)
+  }
+
+  private fun loadSubscriptionAnalytics(range: SubscriptionAnalyticsRange) {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingAnalytics = true)) }
+      when (val res = repository.fetchSubscriptionAnalytics(range, country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingAnalytics = false, analytics = res.data))
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingAnalytics = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun openMySubscriptionsSheet() {
+    val country = viewerCountryIso()
+    _uiState.update {
+      it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(showMySubscriptionsSheet = true, isLoadingMySubscriptions = true))
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchMySubscriptions(country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingMySubscriptions = false, mySubscriptions = res.data))
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(isLoadingMySubscriptions = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun dismissMySubscriptionsSheet() {
+    _uiState.update { it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(showMySubscriptionsSheet = false)) }
+  }
+
+  fun unsubscribeFromOwnerSheet(subscriptionId: String) {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      when (val res = repository.unsubscribeFromCreator(subscriptionId, country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update { st ->
+            val updated = st.ownerSubscriptionState.mySubscriptions.map {
+              if (it.subscriptionId == subscriptionId) res.data else it
+            }
+            st.copy(
+              ownerSubscriptionState = st.ownerSubscriptionState.copy(
+                mySubscriptions = updated,
+                statusMessage = "Subscription cancelled at period end",
+              ),
+            )
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(ownerSubscriptionState = it.ownerSubscriptionState.copy(errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun openVisitorSubscribeScreen(creatorId: String) {
+    val cleanId = creatorId.trim()
+    if (cleanId.isBlank()) return
+    _uiState.update {
+      it.copy(
+        showVisitorSubscribeModal = true,
+        visitorSubscribeState = VisitorSubscribeUiState(isLoading = true, creatorId = cleanId),
+      )
+    }
+    loadVisitorSubscriptionPlans(cleanId)
+  }
+
+  fun dismissVisitorSubscribeModal() {
+    subscriptionWebhookPollJob?.cancel()
+    subscriptionWebhookPollJob = null
+    _uiState.update {
+      it.copy(
+        showVisitorSubscribeModal = false,
+        visitorSubscribeState = it.visitorSubscribeState.copy(showProviderSheet = false, isAwaitingWebhook = false),
+      )
+    }
+  }
+
+  fun loadVisitorSubscriptionPlans(creatorId: String) {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(isLoading = true, errorMessage = null)) }
+      when (val res = repository.fetchCreatorSubscriptionPlans(creatorId, country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update {
+            it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(isLoading = false, plans = res.data, errorMessage = null))
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(isLoading = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun selectVisitorSubscriptionCycle(cycle: SubscriptionPlanCycle) {
+    _uiState.update { it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(selectedCycle = cycle)) }
+  }
+
+  fun openVisitorProviderSheet() {
+    _uiState.update { it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(showProviderSheet = true, errorMessage = null)) }
+  }
+
+  fun dismissVisitorProviderSheet() {
+    _uiState.update { it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(showProviderSheet = false)) }
+  }
+
+  fun toggleFollowOnSubscribeScreen() {
+    val creatorId = _uiState.value.visitorSubscribeState.creatorId
+    if (creatorId.isBlank()) return
+    toggleFollowOnProfile(creatorId)
+    _uiState.update { st ->
+      val plans = st.visitorSubscribeState.plans ?: return@update st
+      st.copy(
+        visitorSubscribeState = st.visitorSubscribeState.copy(
+          plans = plans.copy(isFollowing = !plans.isFollowing),
+        ),
+      )
+    }
+  }
+
+  fun startSubscriptionCheckout(provider: String, onLaunchUrl: (String) -> Unit) {
+    val vs = _uiState.value.visitorSubscribeState
+    val creatorId = vs.creatorId
+    if (creatorId.isBlank() || vs.isCheckingOut) return
+    val idempKey = "sub_${java.util.UUID.randomUUID()}"
+    val country = viewerCountryIso()
+
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          visitorSubscribeState = it.visitorSubscribeState.copy(
+            isCheckingOut = true,
+            showProviderSheet = false,
+            errorMessage = null,
+            statusMessage = null,
+          ),
+        )
+      }
+      when (val res = repository.createSubscriptionCheckout(creatorId, vs.selectedCycle, provider, idempKey, country)) {
+        is SubscriptionResult.Success -> {
+          val intent = res.data
+          _uiState.update {
+            it.copy(
+              visitorSubscribeState = it.visitorSubscribeState.copy(
+                isCheckingOut = false,
+                activeCheckoutIntent = intent,
+                isAwaitingWebhook = true,
+              ),
+            )
+          }
+          if (intent.checkoutUrl.startsWith("https://")) {
+            onLaunchUrl(intent.checkoutUrl)
+          }
+          startWebhookStatusPolling(intent.intentId)
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(
+              visitorSubscribeState = it.visitorSubscribeState.copy(
+                isCheckingOut = false,
+                errorMessage = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  private fun startWebhookStatusPolling(intentId: String) {
+    subscriptionWebhookPollJob?.cancel()
+    val country = viewerCountryIso()
+    subscriptionWebhookPollJob = viewModelScope.launch {
+      repeat(45) {
+        delay(4_000L)
+        if (!_uiState.value.showVisitorSubscribeModal) return@launch
+        when (val res = repository.pollSubscriptionIntentStatus(intentId, country)) {
+          is SubscriptionResult.Success -> {
+            val st = res.data
+            when (st.status) {
+              "completed" -> {
+                _uiState.update { cur ->
+                  val updatedPlans = cur.visitorSubscribeState.plans?.copy(
+                    activeSubscription = st.activeSubscription,
+                  )
+                  cur.copy(
+                    visitorSubscribeState = cur.visitorSubscribeState.copy(
+                      isAwaitingWebhook = false,
+                      plans = updatedPlans,
+                      statusMessage = "Subscription confirmed!",
+                    ),
+                  )
+                }
+                return@launch
+              }
+              "failed", "expired" -> {
+                _uiState.update { cur ->
+                  cur.copy(
+                    visitorSubscribeState = cur.visitorSubscribeState.copy(
+                      isAwaitingWebhook = false,
+                      errorMessage = "Payment did not complete. No charge was applied.",
+                    ),
+                  )
+                }
+                return@launch
+              }
+            }
+          }
+          is SubscriptionResult.Error -> Unit
+        }
+      }
+    }
+  }
+
+  fun unsubscribeOnVisitorScreen(subscriptionId: String) {
+    val country = viewerCountryIso()
+    viewModelScope.launch {
+      _uiState.update { it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(isUnsubscribing = true, errorMessage = null)) }
+      when (val res = repository.unsubscribeFromCreator(subscriptionId, country)) {
+        is SubscriptionResult.Success -> {
+          _uiState.update { cur ->
+            val updatedPlans = cur.visitorSubscribeState.plans?.copy(activeSubscription = res.data)
+            cur.copy(
+              visitorSubscribeState = cur.visitorSubscribeState.copy(
+                isUnsubscribing = false,
+                plans = updatedPlans,
+                statusMessage = "Auto-renew cancelled. Access remains until expiry.",
+              ),
+            )
+          }
+        }
+        is SubscriptionResult.Error -> {
+          _uiState.update {
+            it.copy(visitorSubscribeState = it.visitorSubscribeState.copy(isUnsubscribing = false, errorMessage = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun openDashboardFromMenu() {
+    _uiState.update {
+      it.copy(
+        showProfileMenuModal = false,
+        showDashboardModal = true,
+        dashboardState = it.dashboardState.copy(
+          errorMessage = null,
+          exportError = null,
+          selectedPostInsights = null,
+          insightsError = null,
+        ),
+      )
+    }
+    loadDashboardData(isRefresh = false)
+  }
+
+  fun dismissDashboardModal() {
+    _uiState.update {
+      it.copy(
+        showDashboardModal = false,
+        dashboardState = it.dashboardState.copy(
+          selectedPostInsights = null,
+          isInsightsLoading = false,
+          insightsError = null,
+          exportCsvReady = null,
+        ),
+      )
+    }
+  }
+
+  fun refreshDashboard() {
+    loadDashboardData(isRefresh = true)
+  }
+
+  fun selectDashboardRange(range: DashboardRange) {
+    if (_uiState.value.dashboardState.selectedRange == range) return
+    _uiState.update {
+      it.copy(
+        dashboardState = it.dashboardState.copy(
+          selectedRange = range,
+          postsPage = 1,
+          errorMessage = null,
+          selectedPostInsights = null,
+        ),
+      )
+    }
+    loadDashboardData(isRefresh = false)
+  }
+
+  fun selectDashboardMetric(metric: DashboardMetric) {
+    val cur = _uiState.value.dashboardState
+    if (cur.selectedMetric == metric) return
+    val range = cur.selectedRange
+    _uiState.update {
+      it.copy(dashboardState = it.dashboardState.copy(selectedMetric = metric, isChartLoading = true))
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchDashboardTimeseries(range, metric)) {
+        is DashboardFetchResult.Success -> {
+          _uiState.update { s ->
+            if (s.dashboardState.selectedRange != range || s.dashboardState.selectedMetric != metric) s
+            else s.copy(
+              dashboardState = s.dashboardState.copy(
+                timeseries = res.data,
+                isChartLoading = false,
+                networkUnreachable = false,
+              ),
+            )
+          }
+        }
+        is DashboardFetchResult.Error -> {
+          _uiState.update { s ->
+            s.copy(
+              dashboardState = s.dashboardState.copy(
+                isChartLoading = false,
+                networkUnreachable = res.offline,
+                errorMessage = if (s.dashboardState.overview == null) res.message else null,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun selectDashboardSort(sort: DashboardPostSort) {
+    val cur = _uiState.value.dashboardState
+    if (cur.selectedSort == sort) return
+    val range = cur.selectedRange
+    _uiState.update {
+      it.copy(dashboardState = it.dashboardState.copy(selectedSort = sort, postsPage = 1, isPostsLoading = true))
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchDashboardPosts(range, sort, page = 1, pageSize = 20)) {
+        is DashboardFetchResult.Success -> {
+          _uiState.update { s ->
+            if (s.dashboardState.selectedRange != range || s.dashboardState.selectedSort != sort) s
+            else s.copy(
+              dashboardState = s.dashboardState.copy(
+                posts = res.data.items,
+                postsPage = res.data.page,
+                postsTotal = res.data.totalPosts,
+                hasMorePosts = res.data.hasMore,
+                isPostsLoading = false,
+                networkUnreachable = false,
+              ),
+            )
+          }
+        }
+        is DashboardFetchResult.Error -> {
+          _uiState.update { s ->
+            s.copy(
+              dashboardState = s.dashboardState.copy(
+                isPostsLoading = false,
+                networkUnreachable = res.offline,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun loadMoreDashboardPosts() {
+    val cur = _uiState.value.dashboardState
+    if (cur.isPostsLoading || !cur.hasMorePosts) return
+    val nextPage = cur.postsPage + 1
+    val range = cur.selectedRange
+    val sort = cur.selectedSort
+    _uiState.update { it.copy(dashboardState = it.dashboardState.copy(isPostsLoading = true)) }
+    viewModelScope.launch {
+      when (val res = repository.fetchDashboardPosts(range, sort, page = nextPage, pageSize = 20)) {
+        is DashboardFetchResult.Success -> {
+          _uiState.update { s ->
+            val merged = (s.dashboardState.posts + res.data.items).distinctBy { it.postId }
+            s.copy(
+              dashboardState = s.dashboardState.copy(
+                posts = merged,
+                postsPage = res.data.page,
+                postsTotal = res.data.totalPosts,
+                hasMorePosts = res.data.hasMore,
+                isPostsLoading = false,
+              ),
+            )
+          }
+        }
+        is DashboardFetchResult.Error -> {
+          _uiState.update { s ->
+            s.copy(dashboardState = s.dashboardState.copy(isPostsLoading = false, networkUnreachable = res.offline))
+          }
+        }
+      }
+    }
+  }
+
+  fun openDashboardPostInsights(postId: String) {
+    val cleanId = postId.trim()
+    if (cleanId.isBlank()) return
+    val range = _uiState.value.dashboardState.selectedRange
+    _uiState.update {
+      it.copy(
+        dashboardState = it.dashboardState.copy(
+          selectedPostInsights = null,
+          isInsightsLoading = true,
+          insightsError = null,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchDashboardPostInsights(cleanId, range)) {
+        is DashboardFetchResult.Success -> {
+          _uiState.update { s ->
+            s.copy(
+              dashboardState = s.dashboardState.copy(
+                selectedPostInsights = res.data,
+                isInsightsLoading = false,
+                insightsError = null,
+              ),
+            )
+          }
+        }
+        is DashboardFetchResult.Error -> {
+          _uiState.update { s ->
+            s.copy(
+              dashboardState = s.dashboardState.copy(
+                isInsightsLoading = false,
+                insightsError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun dismissDashboardPostInsights() {
+    _uiState.update {
+      it.copy(
+        dashboardState = it.dashboardState.copy(
+          selectedPostInsights = null,
+          isInsightsLoading = false,
+          insightsError = null,
+        ),
+      )
+    }
+  }
+
+  fun exportDashboardCsv() {
+    val cur = _uiState.value.dashboardState
+    if (cur.isExporting) return
+    val range = cur.selectedRange
+    val sort = cur.selectedSort
+    _uiState.update {
+      it.copy(dashboardState = it.dashboardState.copy(isExporting = true, exportError = null, exportCsvReady = null))
+    }
+    viewModelScope.launch {
+      when (val res = repository.exportDashboardCsv(range, sort)) {
+        is DashboardFetchResult.Success -> {
+          _uiState.update { s ->
+            s.copy(dashboardState = s.dashboardState.copy(isExporting = false, exportCsvReady = res.data))
+          }
+        }
+        is DashboardFetchResult.Error -> {
+          _uiState.update { s ->
+            s.copy(dashboardState = s.dashboardState.copy(isExporting = false, exportError = res.message))
+          }
+        }
+      }
+    }
+  }
+
+  fun consumeDashboardExport() {
+    _uiState.update {
+      it.copy(dashboardState = it.dashboardState.copy(exportCsvReady = null, exportError = null))
+    }
+  }
+
+  fun openDashboardPost(postId: String) {
+    val st = _uiState.value
+    val ownPosts = st.ownProfileState?.posts.orEmpty()
+    val ownLocked = st.ownProfileState?.lockedPosts.orEmpty()
+    val candidates = (
+      ownPosts +
+        ownLocked +
+        st.homeFeedState.forYouItems +
+        st.homeFeedState.followingItems +
+        st.feedsState.forYouItems +
+        st.feedsState.followingItems
+      ).distinctBy { it.postId }
+    val idx = candidates.indexOfFirst { it.postId == postId }
+    if (idx >= 0) {
+      dismissDashboardModal()
+      openProfilePostViewer(candidates, idx)
+    } else {
+      showProfileToast("Post unavailable right now")
+    }
+  }
+
+  private fun loadDashboardData(isRefresh: Boolean) {
+    val snapshot = _uiState.value.dashboardState
+    val range = snapshot.selectedRange
+    val metric = snapshot.selectedMetric
+    val sort = snapshot.selectedSort
+    _uiState.update {
+      it.copy(
+        dashboardState = it.dashboardState.copy(
+          isLoading = !isRefresh && it.dashboardState.overview == null,
+          isRefreshing = isRefresh,
+          isChartLoading = true,
+          isPostsLoading = true,
+          errorMessage = null,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      val overviewRes = repository.fetchDashboardOverview(range)
+      val seriesRes = repository.fetchDashboardTimeseries(range, metric)
+      val postsRes = repository.fetchDashboardPosts(range, sort, page = 1, pageSize = 20)
+
+      _uiState.update { s ->
+        val cur = s.dashboardState
+        if (cur.selectedRange != range) return@update s
+        val overviewOk = (overviewRes as? DashboardFetchResult.Success)?.data
+        val seriesOk = (seriesRes as? DashboardFetchResult.Success)?.data
+        val postsOk = (postsRes as? DashboardFetchResult.Success)?.data
+        val firstErr = listOf(overviewRes, seriesRes, postsRes).filterIsInstance<DashboardFetchResult.Error>().firstOrNull()
+        val hasAnyData = overviewOk != null || cur.overview != null
+        s.copy(
+          dashboardState = cur.copy(
+            isLoading = false,
+            isRefreshing = false,
+            isChartLoading = false,
+            isPostsLoading = false,
+            overview = overviewOk ?: cur.overview,
+            timeseries = seriesOk ?: cur.timeseries,
+            posts = postsOk?.items ?: cur.posts,
+            postsPage = postsOk?.page ?: cur.postsPage,
+            postsTotal = postsOk?.totalPosts ?: cur.postsTotal,
+            hasMorePosts = postsOk?.hasMore ?: cur.hasMorePosts,
+            networkUnreachable = firstErr?.offline == true,
+            isShowingStaleData = overviewOk == null && hasAnyData,
+            errorMessage = if (overviewOk == null && firstErr != null && !hasAnyData) firstErr.message else null,
+          ),
+        )
+      }
+    }
   }
 
   fun openOwnerSettingsModal() {

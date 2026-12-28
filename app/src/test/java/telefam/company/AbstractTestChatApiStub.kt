@@ -12,6 +12,34 @@ import telefam.company.data.network.AppealPhoneVerifyDto
 import telefam.company.data.network.AppealPhoneVerifyResponseDto
 import telefam.company.data.network.AppealSubmitResponseDto
 import telefam.company.data.network.AppVersionResponseDto
+import telefam.company.data.network.DashboardOverviewResponseDto
+import telefam.company.data.network.DashboardPostInsightsResponseDto
+import telefam.company.data.network.DashboardPostsPageResponseDto
+import telefam.company.data.network.ActiveSubscriptionDto
+import telefam.company.data.network.CreateSubscriptionCheckoutRequestDto
+import telefam.company.data.network.CreatorPublicPlansResponseDto
+import telefam.company.data.network.DashboardTimeseriesResponseDto
+import telefam.company.data.network.MySubscriptionsResponseDto
+import telefam.company.data.network.SubscribersPageResponseDto
+import telefam.company.data.network.SubscriptionAnalyticsResponseDto
+import telefam.company.data.network.SubscriptionCheckoutIntentResponseDto
+import telefam.company.data.network.SubscriptionIntentStatusResponseDto
+import telefam.company.data.network.SubscriptionOwnerHubResponseDto
+import telefam.company.data.network.UpdateSubscriptionGoalRequestDto
+import telefam.company.data.network.CampaignAnalyticsResponseDto
+import telefam.company.data.network.CampaignCheckoutRequestDto
+import telefam.company.data.network.CampaignDto
+import telefam.company.data.network.CampaignIntentStatusResponseDto
+import telefam.company.data.network.CampaignListResponseDto
+import telefam.company.data.network.CampaignPaymentIntentDto
+import telefam.company.data.network.CampaignQuoteRequestDto
+import telefam.company.data.network.CampaignQuoteResponseDto
+import telefam.company.data.network.CampaignSubmissionsResponseDto
+import telefam.company.data.network.CampaignTiersResponseDto
+import telefam.company.data.network.CreateSeriesRequestDto
+import telefam.company.data.network.CreatorSeriesDto
+import telefam.company.data.network.SaveCampaignRequestDto
+import telefam.company.data.network.SeriesListResponseDto
 import telefam.company.data.network.LivenessChallengeResponseDto
 import telefam.company.data.network.LivenessStartRequestDto
 import telefam.company.data.network.LivenessStepResultDto
@@ -371,6 +399,7 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     deviceFingerprint: String,
     page: Int,
     pageSize: Int,
+    filter: String,
   ): Response<NotificationsPageResponseDto> = Response.success(NotificationsPageResponseDto(success = true))
 
   override suspend fun markNotificationsRead(
@@ -378,6 +407,39 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     deviceFingerprint: String,
     body: MarkNotificationsReadRequestDto,
   ): Response<MarkNotificationsReadResponseDto> = Response.success(MarkNotificationsReadResponseDto(success = true, unreadCount = 0))
+
+  override suspend fun clearNotifications(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<telefam.company.data.network.ClearNotificationsResponseDto> =
+    Response.success(telefam.company.data.network.ClearNotificationsResponseDto(success = true))
+
+  override suspend fun registerPushToken(
+    bearer: String,
+    deviceFingerprint: String,
+    body: telefam.company.data.network.RegisterPushTokenRequestDto,
+  ): Response<telefam.company.data.network.RegisterPushTokenResponseDto> =
+    Response.success(telefam.company.data.network.RegisterPushTokenResponseDto(success = true))
+
+  override suspend fun revokePushToken(
+    bearer: String,
+    deviceFingerprint: String,
+    deviceId: String,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
+
+  override suspend fun getMatchClaim(
+    bearer: String,
+    deviceFingerprint: String,
+    claimId: String,
+  ): Response<telefam.company.data.network.MatchClaimResponseDto> =
+    Response.success(telefam.company.data.network.MatchClaimResponseDto(success = true))
+
+  override suspend fun submitMatchAppeal(
+    bearer: String,
+    deviceFingerprint: String,
+    claimId: String,
+    body: telefam.company.data.network.MatchAppealRequestDto,
+  ): Response<GenericSuccessDto> = Response.success(GenericSuccessDto(success = true))
 
   override suspend fun interactFeed(
     bearer: String,
@@ -956,4 +1018,186 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     frontDocument: MultipartBody.Part,
     backDocument: MultipartBody.Part?,
   ): Response<AppealSubmitResponseDto> = Response.success(AppealSubmitResponseDto(success = true))
+
+  override suspend fun getDashboardOverview(
+    bearer: String,
+    deviceFingerprint: String,
+    range: String,
+  ): Response<DashboardOverviewResponseDto> = Response.success(DashboardOverviewResponseDto(success = true, range = range))
+
+  override suspend fun getDashboardTimeseries(
+    bearer: String,
+    deviceFingerprint: String,
+    range: String,
+    metric: String,
+  ): Response<DashboardTimeseriesResponseDto> = Response.success(DashboardTimeseriesResponseDto(success = true, range = range, metric = metric))
+
+  override suspend fun getDashboardPosts(
+    bearer: String,
+    deviceFingerprint: String,
+    range: String,
+    sort: String,
+    page: Int,
+    pageSize: Int,
+  ): Response<DashboardPostsPageResponseDto> = Response.success(DashboardPostsPageResponseDto(success = true, range = range, sort = sort, page = page, pageSize = pageSize))
+
+  override suspend fun getDashboardPostInsights(
+    bearer: String,
+    deviceFingerprint: String,
+    postId: String,
+    range: String,
+  ): Response<DashboardPostInsightsResponseDto> = Response.success(DashboardPostInsightsResponseDto(success = true, range = range))
+
+  override suspend fun exportDashboardCsv(
+    bearer: String,
+    deviceFingerprint: String,
+    range: String,
+    sort: String,
+  ): Response<okhttp3.ResponseBody> = Response.success("".toResponseBody(null))
+
+  override suspend fun getSubscriptionOwnerHub(
+    bearer: String,
+    deviceFingerprint: String,
+    country: String?,
+  ): Response<SubscriptionOwnerHubResponseDto> = Response.success(SubscriptionOwnerHubResponseDto())
+
+  override suspend fun updateSubscriptionGoal(
+    bearer: String,
+    deviceFingerprint: String,
+    request: UpdateSubscriptionGoalRequestDto,
+    country: String?,
+  ): Response<SubscriptionOwnerHubResponseDto> = Response.success(SubscriptionOwnerHubResponseDto())
+
+  override suspend fun getMySubscribers(
+    bearer: String,
+    deviceFingerprint: String,
+    cursor: String,
+    limit: Int,
+    country: String?,
+  ): Response<SubscribersPageResponseDto> = Response.success(SubscribersPageResponseDto())
+
+  override suspend fun getSubscriptionAnalytics(
+    bearer: String,
+    deviceFingerprint: String,
+    range: String,
+    country: String?,
+  ): Response<SubscriptionAnalyticsResponseDto> = Response.success(SubscriptionAnalyticsResponseDto(range = range))
+
+  override suspend fun getMySubscriptions(
+    bearer: String,
+    deviceFingerprint: String,
+    country: String?,
+  ): Response<MySubscriptionsResponseDto> = Response.success(MySubscriptionsResponseDto())
+
+  override suspend fun getCreatorSubscriptionPlans(
+    bearer: String,
+    deviceFingerprint: String,
+    creatorId: String,
+    country: String?,
+  ): Response<CreatorPublicPlansResponseDto> = Response.success(CreatorPublicPlansResponseDto())
+
+  override suspend fun createSubscriptionCheckout(
+    bearer: String,
+    deviceFingerprint: String,
+    idempotencyKey: String,
+    request: CreateSubscriptionCheckoutRequestDto,
+    country: String?,
+  ): Response<SubscriptionCheckoutIntentResponseDto> = Response.success(SubscriptionCheckoutIntentResponseDto())
+
+  override suspend fun getSubscriptionIntentStatus(
+    bearer: String,
+    deviceFingerprint: String,
+    intentId: String,
+    country: String?,
+  ): Response<SubscriptionIntentStatusResponseDto> = Response.success(SubscriptionIntentStatusResponseDto())
+
+  override suspend fun unsubscribeFromCreator(
+    bearer: String,
+    deviceFingerprint: String,
+    subscriptionId: String,
+    country: String?,
+  ): Response<ActiveSubscriptionDto> = Response.success(ActiveSubscriptionDto(subscriptionId = subscriptionId, status = "cancelling", autoRenew = false))
+
+  override suspend fun getMySeries(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<SeriesListResponseDto> = Response.success(SeriesListResponseDto())
+
+  override suspend fun createSeries(
+    bearer: String,
+    deviceFingerprint: String,
+    request: CreateSeriesRequestDto,
+  ): Response<CreatorSeriesDto> = Response.success(CreatorSeriesDto(seriesId = "ser_stub", title = request.title))
+
+  override suspend fun getCampaignTiers(
+    country: String?,
+  ): Response<CampaignTiersResponseDto> = Response.success(CampaignTiersResponseDto())
+
+  override suspend fun quoteCampaign(
+    bearer: String,
+    deviceFingerprint: String,
+    request: CampaignQuoteRequestDto,
+    country: String?,
+  ): Response<CampaignQuoteResponseDto> = Response.success(CampaignQuoteResponseDto(tierCode = request.tierCode, itemCount = request.itemCount))
+
+  override suspend fun getMyCampaigns(
+    bearer: String,
+    deviceFingerprint: String,
+    status: String,
+    country: String?,
+  ): Response<CampaignListResponseDto> = Response.success(CampaignListResponseDto())
+
+  override suspend fun createCampaign(
+    bearer: String,
+    deviceFingerprint: String,
+    request: SaveCampaignRequestDto,
+    country: String?,
+  ): Response<CampaignDto> = Response.success(CampaignDto(campaignId = "cmp_stub", goalType = request.goalType, tierCode = request.tierCode))
+
+  override suspend fun updateCampaign(
+    bearer: String,
+    deviceFingerprint: String,
+    campaignId: String,
+    request: SaveCampaignRequestDto,
+    country: String?,
+  ): Response<CampaignDto> = Response.success(CampaignDto(campaignId = campaignId, goalType = request.goalType, tierCode = request.tierCode))
+
+  override suspend fun checkoutCampaign(
+    bearer: String,
+    deviceFingerprint: String,
+    idempotencyKey: String,
+    campaignId: String,
+    request: CampaignCheckoutRequestDto,
+    country: String?,
+  ): Response<CampaignPaymentIntentDto> = Response.success(CampaignPaymentIntentDto(campaignId = campaignId, provider = request.provider))
+
+  override suspend fun renewCampaignCheckout(
+    bearer: String,
+    deviceFingerprint: String,
+    idempotencyKey: String,
+    campaignId: String,
+    request: CampaignCheckoutRequestDto,
+    country: String?,
+  ): Response<CampaignPaymentIntentDto> = Response.success(CampaignPaymentIntentDto(campaignId = campaignId, intentKind = "renew", provider = request.provider))
+
+  override suspend fun getCampaignIntentStatus(
+    bearer: String,
+    deviceFingerprint: String,
+    intentId: String,
+    country: String?,
+  ): Response<CampaignIntentStatusResponseDto> = Response.success(CampaignIntentStatusResponseDto())
+
+  override suspend fun getCampaignAnalytics(
+    bearer: String,
+    deviceFingerprint: String,
+    campaignId: String,
+    range: String,
+    country: String?,
+  ): Response<CampaignAnalyticsResponseDto> = Response.success(CampaignAnalyticsResponseDto(range = range))
+
+  override suspend fun getCampaignSubmissions(
+    bearer: String,
+    deviceFingerprint: String,
+    campaignId: String,
+  ): Response<CampaignSubmissionsResponseDto> = Response.success(CampaignSubmissionsResponseDto())
 }

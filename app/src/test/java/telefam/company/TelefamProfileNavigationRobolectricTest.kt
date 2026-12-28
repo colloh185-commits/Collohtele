@@ -388,7 +388,7 @@ class TelefamProfileNavigationRobolectricTest {
     composeRule.onNodeWithText("126").assertIsDisplayed()
     composeRule.onNodeWithText("54.2K").assertIsDisplayed()
     composeRule.onNodeWithText("842").assertIsDisplayed()
-    composeRule.onNodeWithText("Nairobi, Kenya").assertIsDisplayed()
+    composeRule.onNodeWithTag("profile_tab_posts").assertIsDisplayed()
 
     composeRule.onNodeWithTag("profile_follow_button").performClick()
     composeRule.onNodeWithTag("profile_message_button").performClick()
@@ -498,8 +498,8 @@ class TelefamProfileNavigationRobolectricTest {
       }
     }
 
-    composeRule.onNodeWithTag("profile_hero_banner").assertIsDisplayed()
-    composeRule.onNodeWithTag("profile_edit_background_button").performClick()
+    composeRule.onNodeWithTag("owner_profile_photo_canvas").assertIsDisplayed()
+    composeRule.onNodeWithTag("owner_change_background_button").performClick()
     composeRule.onNodeWithTag("profile_edit_button").performClick()
     composeRule.onNodeWithTag("profile_tab_locked").performClick()
 

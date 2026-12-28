@@ -36,11 +36,18 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import telefam.company.core.ChatPrivacyRoute
 import telefam.company.core.FeedModeGroup
+import telefam.company.core.VerificationScreenStep
+import telefam.company.moderation.IdentityDocumentChoice
+import telefam.company.moderation.LivenessPoseTarget
+import telefam.company.moderation.LivenessStepSpec
+import telefam.company.moderation.ModerationUiState
 import telefam.company.ui.components.EditBackgroundsBottomSheet
 import telefam.company.ui.components.EditProfileModalSheet
+import telefam.company.ui.components.LocalTelefamVerificationBadges
 import telefam.company.ui.components.TelefamAnimatedSplashOverlay
 import telefam.company.ui.screens.DeviceApprovalWaitScreen
 import telefam.company.ui.screens.HomeGlobalSearchOverlay
@@ -52,9 +59,27 @@ import telefam.company.ui.screens.TelefamCallOverlayScreen
 import telefam.company.ui.screens.TelefamChatPrivacyHostScreen
 import telefam.company.ui.screens.TelefamCommentsOverlaySheet
 import telefam.company.ui.screens.TelefamHomeScreen
+import telefam.company.ui.screens.TelefamMatchPreviewScreen
 import telefam.company.ui.screens.TelefamNotificationsSheet
+import telefam.company.ui.screens.TelefamCampaignAnalyticsScreen
+import telefam.company.ui.screens.TelefamCampaignCheckoutScreen
+import telefam.company.ui.screens.TelefamCampaignGoalSubscreen
+import telefam.company.ui.screens.TelefamCampaignMainScreen
+import telefam.company.ui.screens.TelefamGetVerifiedScreen
+import telefam.company.ui.screens.TelefamMyCampaignsScreen
+import telefam.company.ui.screens.TelefamOwnerSubscriptionScreen
+import telefam.company.ui.screens.TelefamVisitorSubscribeScreen
+import telefam.company.ui.screens.AppealDocScannerScreen
+import telefam.company.ui.screens.AppealDocTypeSelectScreen
+import telefam.company.ui.screens.AppealLivenessCameraScreen
+import telefam.company.ui.screens.AppealLivenessCompleteScreen
+import telefam.company.ui.screens.AppealLivenessIntroScreen
+import telefam.company.ui.screens.AppealSubmittingScreen
+import telefam.company.notifications.TelefamDeepLinkRouter
+import telefam.company.notifications.TelefamPushNotificationHelper
 import telefam.company.ui.screens.TelefamOneOnOneChatScreen
 import telefam.company.ui.screens.TelefamPhotoGalleryViewer
+import telefam.company.ui.screens.TelefamDashboardScreen
 import telefam.company.ui.screens.TelefamPostScreen
 import telefam.company.ui.screens.TelefamProfileMenuScreen
 import telefam.company.ui.screens.TelefamProfileSetupScreen
@@ -130,6 +155,12 @@ class TelefamMainActivity : ComponentActivity() {
         uiState.postComposer.isOpen,
         uiState.activeSettingsDestination != null,
         uiState.showProfileMenuModal,
+        uiState.showDashboardModal,
+        uiState.showOwnerSubscriptionModal,
+        uiState.showVisitorSubscribeModal,
+        uiState.showCampaignModal,
+        uiState.showGetVerifiedModal,
+        uiState.verificationState.step,
         uiState.starsState.currentRoute,
         uiState.activeChatPrivacyRoute,
         uiState.incomingLoginRequest != null,
@@ -142,8 +173,12 @@ class TelefamMainActivity : ComponentActivity() {
         val isModerationDarkCamera = route == AppRootRoute.MODERATION &&
           (uiState.moderationState.appealStep == AppealFlowStep.LIVENESS_CAMERA ||
             uiState.moderationState.appealStep == AppealFlowStep.LIVENESS_COMPLETE)
+        val isVerifyDarkCamera = route == AppRootRoute.HOME && uiState.showGetVerifiedModal &&
+          (uiState.verificationState.step == VerificationScreenStep.SELFIE_CAMERA ||
+            uiState.verificationState.step == VerificationScreenStep.SELFIE_COMPLETE ||
+            uiState.verificationState.step == VerificationScreenStep.DOC_SCANNER)
         val statusBarIsDark = when {
-          isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera -> true
+          isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera || isVerifyDarkCamera -> true
           route == AppRootRoute.MODERATION -> useDarkBars
           uiState.postComposer.isOpen -> true
           route == AppRootRoute.HOME && uiState.homeFeedState.photoGallery != null -> true
@@ -151,7 +186,12 @@ class TelefamMainActivity : ComponentActivity() {
             if (uiState.starsState.currentRoute == StarScreenRoute.STARS_HUB) useDarkBars else true
           }
           route == AppRootRoute.HOME && uiState.activeSettingsDestination != null -> true
+          route == AppRootRoute.HOME && uiState.showDashboardModal -> useDarkBars
           route == AppRootRoute.HOME && uiState.showProfileMenuModal -> useDarkBars
+          route == AppRootRoute.HOME && uiState.showOwnerSubscriptionModal -> useDarkBars
+          route == AppRootRoute.HOME && uiState.showVisitorSubscribeModal -> useDarkBars
+          route == AppRootRoute.HOME && uiState.showCampaignModal -> useDarkBars
+          route == AppRootRoute.HOME && uiState.showGetVerifiedModal -> useDarkBars
           route == AppRootRoute.HOME && uiState.activeChatPrivacyRoute != null -> {
             if (uiState.activeChatPrivacyRoute == ChatPrivacyRoute.CHATS_THEME) useDarkBars else true
           }
@@ -292,7 +332,8 @@ class TelefamMainActivity : ComponentActivity() {
       }
 
       TelefamTheme(themeMode = uiState.themeMode) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalTelefamVerificationBadges provides uiState.verificationBadges) {
+          BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
           val isWideSplitHost = maxWidth >= 680.dp
           AnimatedContent(
             targetState = route,
@@ -659,11 +700,31 @@ class TelefamMainActivity : ComponentActivity() {
           ) {
             TelefamNotificationsSheet(
               state = uiState.notificationsState,
+              showBackButton = true,
+              isMuted = uiState.settings.notifications.masterPause,
               onBack = viewModel::dismissNotifications,
               onRefresh = viewModel::refreshNotifications,
               onLoadMore = viewModel::loadMoreNotifications,
+              onSelectFilter = viewModel::selectNotificationFilter,
               onMarkAllRead = viewModel::markAllNotificationsRead,
+              onClearAll = viewModel::clearAllNotifications,
+              onToggleMute = viewModel::toggleMuteNotifications,
+              onOpenNotificationPreferences = viewModel::openNotificationPreferencesFromSheet,
+              onToggleFollowBack = viewModel::toggleFollowFromNotification,
               onClickNotification = viewModel::onNotificationClicked,
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.notificationsState.matchPreview.isOpen,
+            enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut(),
+          ) {
+            TelefamMatchPreviewScreen(
+              state = uiState.notificationsState.matchPreview,
+              onBack = viewModel::dismissMatchPreview,
+              onWatchMatched = viewModel::watchMatchedVideo,
+              onSubmitAppeal = viewModel::submitMatchAppeal,
             )
           }
 
@@ -697,7 +758,7 @@ class TelefamMainActivity : ComponentActivity() {
                     peerAvatarUrl = activeProfile.avatarUrl.orEmpty(),
                   )
                 },
-                onSubscribeClick = { viewModel.showProfileToast("Subscribe — Coming soon") },
+                onSubscribeClick = { viewModel.openVisitorSubscribeScreen(activeProfile.userId) },
                 onOpenConnections = { isFollowers -> viewModel.openProfileConnections(activeProfile.userId, isFollowers) },
                 onDismissConnections = { viewModel.dismissProfileConnections(activeProfile.userId) },
                 onLoadMoreConnections = { viewModel.loadMoreProfileConnections(activeProfile.userId) },
@@ -724,6 +785,7 @@ class TelefamMainActivity : ComponentActivity() {
                 onShowToast = viewModel::showProfileToast,
                 onToggleTheme = viewModel::cycleThemeMode,
                 onSignOut = viewModel::signOut,
+                reducedMotion = uiState.settings.contentPreferences.reducedMotion,
               )
             }
           }
@@ -897,12 +959,331 @@ class TelefamMainActivity : ComponentActivity() {
           ) {
             TelefamProfileMenuScreen(
               onBack = viewModel::dismissProfileMenuModal,
-              onStarsClick = {
-                viewModel.starsController.openStarsHubFromMenu()
-              },
+              onDashboardClick = viewModel::openDashboardFromMenu,
+              onSubscriptionClick = viewModel::openOwnerSubscriptionFromMenu,
+              onCreateCampaignClick = viewModel::openCreateCampaignFromMenu,
+              onGetVerifiedClick = viewModel::openGetVerifiedFromMenu,
               onComingSoonItemClick = { title, tag ->
                 viewModel.triggerComingSoon(title, tag)
               },
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showOwnerSubscriptionModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            TelefamOwnerSubscriptionScreen(
+              state = uiState.ownerSubscriptionState,
+              reducedMotion = uiState.settings.contentPreferences.reducedMotion,
+              onBack = viewModel::dismissOwnerSubscriptionModal,
+              onSelectTab = viewModel::selectOwnerSubscriptionTab,
+              onSaveGoal = viewModel::saveSubscriptionGoal,
+              onLoadMoreSubscribers = { viewModel.loadMySubscribers(reset = false) },
+              onSelectAnalyticsRange = viewModel::selectSubscriptionAnalyticsRange,
+              onOpenMySubscriptions = viewModel::openMySubscriptionsSheet,
+              onDismissMySubscriptions = viewModel::dismissMySubscriptionsSheet,
+              onUnsubscribe = viewModel::unsubscribeFromOwnerSheet,
+              onOpenCreatorProfile = { uid ->
+                viewModel.dismissOwnerSubscriptionModal()
+                viewModel.openUserProfile(uid)
+              },
+              onRefresh = viewModel::refreshOwnerSubscriptionHub,
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showCampaignModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val launchSafeHttps: (String) -> Unit = { url ->
+              if (url.startsWith("https://", ignoreCase = true)) {
+                runCatching {
+                  ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                  )
+                }
+              }
+            }
+            val cs = uiState.campaignState
+            when (cs.step) {
+              telefam.company.core.CampaignScreenStep.MAIN -> TelefamCampaignMainScreen(
+                state = cs,
+                onBack = viewModel::navigateBackInCampaignFlow,
+                onOpenMyCampaigns = { viewModel.openMyCampaignsScreen("all") },
+                onSelectGoal = viewModel::selectCampaignGoal,
+                onSelectContentSource = viewModel::selectCampaignContentSource,
+                onTogglePost = viewModel::toggleCampaignPost,
+                onToggleSeries = viewModel::toggleCampaignSeries,
+                onPasteUrlChange = viewModel::updateCampaignPasteUrlDraft,
+                onAddPastedUrl = viewModel::addCampaignPastedUrl,
+                onRemovePastedUrl = viewModel::removeCampaignPastedUrl,
+                onOpenContentViewer = { viewModel.setCampaignContentViewerVisible(true) },
+                onDismissContentViewer = { viewModel.setCampaignContentViewerVisible(false) },
+                onOpenCreateSeries = { viewModel.setCampaignCreateSeriesVisible(true) },
+                onDismissCreateSeries = { viewModel.setCampaignCreateSeriesVisible(false) },
+                onCreateSeriesSubmit = viewModel::createSeriesFromCampaign,
+                onSelectTier = viewModel::selectCampaignTier,
+                onContinue = viewModel::goToCampaignGoalSubscreen,
+              )
+              telefam.company.core.CampaignScreenStep.GOAL_CONFIG -> TelefamCampaignGoalSubscreen(
+                state = cs,
+                onBack = viewModel::navigateBackInCampaignFlow,
+                onUpdateConfig = viewModel::updateCampaignGoalConfig,
+                onUpdateDuration = viewModel::updateCampaignDuration,
+                onOpenCreateSeries = { viewModel.setCampaignCreateSeriesVisible(true) },
+                onSaveAndReview = viewModel::saveCampaignAndOpenCheckout,
+              )
+              telefam.company.core.CampaignScreenStep.CHECKOUT_REVIEW -> TelefamCampaignCheckoutScreen(
+                state = cs,
+                onBack = viewModel::navigateBackInCampaignFlow,
+                onOpenProviderSheet = { viewModel.setCampaignProviderSheetVisible(true) },
+                onDismissProviderSheet = { viewModel.setCampaignProviderSheetVisible(false) },
+                onStartCheckout = { provider -> viewModel.startCampaignPayment(provider, launchSafeHttps) },
+                onOpenCheckoutUrl = launchSafeHttps,
+                onViewCampaignAnalytics = { cid -> viewModel.openCampaignAnalytics(cid) },
+              )
+              telefam.company.core.CampaignScreenStep.MY_CAMPAIGNS -> TelefamMyCampaignsScreen(
+                state = cs,
+                onBack = viewModel::navigateBackInCampaignFlow,
+                onCreateNew = viewModel::resetCampaignBuilderToMain,
+                onSelectFilter = { viewModel.openMyCampaignsScreen(it) },
+                onOpenAnalytics = { cid -> viewModel.openCampaignAnalytics(cid) },
+              )
+              telefam.company.core.CampaignScreenStep.ANALYTICS -> TelefamCampaignAnalyticsScreen(
+                state = cs,
+                onBack = viewModel::navigateBackInCampaignFlow,
+                onSelectRange = { rng ->
+                  cs.activeAnalytics?.campaign?.campaignId?.let { cid ->
+                    viewModel.openCampaignAnalytics(cid, rng)
+                  }
+                },
+                onOpenSubmissions = viewModel::openCampaignSubmissions,
+                onDismissSubmissions = viewModel::dismissCampaignSubmissions,
+                onRenew = viewModel::startRenewCampaignFlow,
+              )
+            }
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showGetVerifiedModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val launchSafeHttps: (String) -> Unit = { url ->
+              if (url.startsWith("https://", ignoreCase = true)) {
+                runCatching {
+                  ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                  )
+                }
+              }
+            }
+            val vs = uiState.verificationState
+            var verifyCamState by remember(vs.activeApplication?.applicationId, uiState.showGetVerifiedModal) {
+              mutableStateOf(
+                ModerationUiState(
+                  livenessSteps = listOf(
+                    LivenessStepSpec(0, LivenessPoseTarget.TURN_RIGHT, 600L, 14f, 0f, false),
+                    LivenessStepSpec(1, LivenessPoseTarget.TURN_LEFT, 600L, 14f, 0f, false),
+                    LivenessStepSpec(2, LivenessPoseTarget.LOOK_UP, 600L, 0f, 10f, false),
+                  ),
+                  selectedDocType = IdentityDocumentChoice.entries.firstOrNull { it.apiValue == vs.selectedDocType }
+                    ?: IdentityDocumentChoice.NATIONAL_ID,
+                ),
+              )
+            }
+            val ownFullName = uiState.ownProfileState?.fullName?.takeIf { it.isNotBlank() }
+              ?: uiState.profileForm.fullName.ifBlank { "Telefam Member" }
+            val ownUsername = uiState.ownProfileState?.username?.takeIf { it.isNotBlank() }
+              ?: uiState.profileForm.username.ifBlank { "member" }
+            val ownAvatar = uiState.ownProfileState?.avatarUrl.orEmpty()
+
+            when (vs.step) {
+              VerificationScreenStep.OVERVIEW,
+              VerificationScreenStep.PAYMENT_WAIT,
+              VerificationScreenStep.STATUS_DETAIL -> TelefamGetVerifiedScreen(
+                userFullName = ownFullName,
+                userUsername = ownUsername,
+                userAvatarUrl = ownAvatar,
+                state = vs,
+                onBack = viewModel::navigateBackInVerificationFlow,
+                onSelectTier = viewModel::selectVerificationTier,
+                onSelectCycle = viewModel::selectVerificationCycle,
+                onPrimaryAction = viewModel::startOrApplyVerificationTier,
+                onOpenProviderSheet = { viewModel.setVerificationProviderSheetVisible(true) },
+                onDismissProviderSheet = { viewModel.setVerificationProviderSheetVisible(false) },
+                onStartCheckout = { provider -> viewModel.startVerificationCheckout(provider, launchSafeHttps) },
+                onOpenCheckoutUrl = launchSafeHttps,
+                onStartSelfieVerification = { viewModel.setVerificationStep(VerificationScreenStep.SELFIE_INTRO) },
+                onRetryVerification = viewModel::retryRejectedVerification,
+                onStartRenew = viewModel::startVerificationRenew,
+                onOpenCancelDialog = { viewModel.setVerificationCancelDialogVisible(true) },
+                onDismissCancelDialog = { viewModel.setVerificationCancelDialogVisible(false) },
+                onConfirmCancel = viewModel::confirmCancelVerification,
+                onRefresh = viewModel::refreshVerificationOverview,
+                onOpenUpgradeOverview = viewModel::openVerificationUpgradeOverview,
+              )
+              VerificationScreenStep.SELFIE_INTRO -> AppealLivenessIntroScreen(
+                isLoading = vs.isSubmitting,
+                errorMessage = vs.errorMessage,
+                onBack = viewModel::navigateBackInVerificationFlow,
+                onReady = {
+                  verifyCamState = verifyCamState.copy(
+                    currentLivenessStepIndex = 0,
+                    livenessSteps = verifyCamState.livenessSteps.map { it.copy(completed = false) },
+                    errorMessage = null,
+                  )
+                  viewModel.setVerificationStep(VerificationScreenStep.SELFIE_CAMERA)
+                },
+              )
+              VerificationScreenStep.SELFIE_CAMERA -> AppealLivenessCameraScreen(
+                state = verifyCamState,
+                onBack = viewModel::navigateBackInVerificationFlow,
+                onStepCaptured = { _, _, _, _, _, _, _, _, _, jpegBytes ->
+                  viewModel.storeVerificationSelfie(jpegBytes)
+                  val idx = verifyCamState.currentLivenessStepIndex
+                  val updatedSteps = verifyCamState.livenessSteps.mapIndexed { i, step ->
+                    if (i == idx) step.copy(completed = true) else step
+                  }
+                  if (idx + 1 >= updatedSteps.size) {
+                    verifyCamState = verifyCamState.copy(livenessSteps = updatedSteps, errorMessage = null)
+                    viewModel.setVerificationStep(VerificationScreenStep.SELFIE_COMPLETE)
+                  } else {
+                    verifyCamState = verifyCamState.copy(
+                      livenessSteps = updatedSteps,
+                      currentLivenessStepIndex = idx + 1,
+                      errorMessage = null,
+                    )
+                  }
+                },
+              )
+              VerificationScreenStep.SELFIE_COMPLETE -> AppealLivenessCompleteScreen(
+                onContinue = { viewModel.setVerificationStep(VerificationScreenStep.DOC_SELECT) },
+              )
+              VerificationScreenStep.DOC_SELECT -> AppealDocTypeSelectScreen(
+                selectedType = verifyCamState.selectedDocType,
+                explanation = verifyCamState.explanation,
+                onBack = viewModel::navigateBackInVerificationFlow,
+                onSelectType = { choice ->
+                  verifyCamState = verifyCamState.copy(
+                    selectedDocType = choice,
+                    scanningBackSide = false,
+                    docFrontBytes = null,
+                    docBackBytes = null,
+                    errorMessage = null,
+                  )
+                  viewModel.setVerificationDocType(choice.apiValue)
+                  viewModel.clearVerificationIdCapture()
+                },
+                onExplanationChanged = { text ->
+                  verifyCamState = verifyCamState.copy(explanation = text)
+                },
+                onOpenScanner = {
+                  verifyCamState = verifyCamState.copy(scanningBackSide = false, errorMessage = null)
+                  viewModel.setVerificationStep(VerificationScreenStep.DOC_SCANNER)
+                },
+              )
+              VerificationScreenStep.DOC_SCANNER -> AppealDocScannerScreen(
+                state = verifyCamState.copy(errorMessage = vs.errorMessage ?: verifyCamState.errorMessage),
+                onBack = {
+                  if (verifyCamState.scanningBackSide) {
+                    verifyCamState = verifyCamState.copy(scanningBackSide = false, errorMessage = null)
+                  } else {
+                    viewModel.navigateBackInVerificationFlow()
+                  }
+                },
+                onClose = viewModel::openVerificationUpgradeOverview,
+                onToggleFlash = {
+                  verifyCamState = verifyCamState.copy(isFlashEnabled = !verifyCamState.isFlashEnabled)
+                },
+                onFlipCamera = {
+                  verifyCamState = verifyCamState.copy(useFrontDocCamera = !verifyCamState.useFrontDocCamera)
+                },
+                onCapturedBytes = { bytes ->
+                  if (verifyCamState.scanningBackSide) {
+                    verifyCamState = verifyCamState.copy(docBackBytes = bytes, errorMessage = null)
+                    viewModel.storeVerificationIdBack(bytes)
+                  } else {
+                    verifyCamState = verifyCamState.copy(docFrontBytes = bytes, errorMessage = null)
+                    viewModel.storeVerificationIdFront(bytes)
+                  }
+                },
+                onRetake = {
+                  if (verifyCamState.scanningBackSide) {
+                    verifyCamState = verifyCamState.copy(docBackBytes = null, errorMessage = null)
+                  } else {
+                    verifyCamState = verifyCamState.copy(docFrontBytes = null, errorMessage = null)
+                    viewModel.clearVerificationIdCapture()
+                  }
+                },
+                onConfirmSend = {
+                  if (!verifyCamState.scanningBackSide && verifyCamState.selectedDocType.requiresBackSide) {
+                    verifyCamState = verifyCamState.copy(scanningBackSide = true, errorMessage = null)
+                  } else {
+                    viewModel.submitVerificationDocuments()
+                  }
+                },
+              )
+              VerificationScreenStep.SUBMITTING -> AppealSubmittingScreen()
+            }
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showVisitorSubscribeModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val launchSafeHttps: (String) -> Unit = { url ->
+              if (url.startsWith("https://", ignoreCase = true)) {
+                runCatching {
+                  ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                  )
+                }
+              }
+            }
+            TelefamVisitorSubscribeScreen(
+              state = uiState.visitorSubscribeState,
+              reducedMotion = uiState.settings.contentPreferences.reducedMotion,
+              onBack = viewModel::dismissVisitorSubscribeModal,
+              onSelectCycle = viewModel::selectVisitorSubscriptionCycle,
+              onToggleFollow = viewModel::toggleFollowOnSubscribeScreen,
+              onOpenProviderSheet = viewModel::openVisitorProviderSheet,
+              onDismissProviderSheet = viewModel::dismissVisitorProviderSheet,
+              onStartCheckout = { provider -> viewModel.startSubscriptionCheckout(provider, launchSafeHttps) },
+              onOpenCheckoutUrl = launchSafeHttps,
+              onUnsubscribe = viewModel::unsubscribeOnVisitorScreen,
+              onRetry = {
+                viewModel.loadVisitorSubscriptionPlans(uiState.visitorSubscribeState.creatorId)
+              },
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showDashboardModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            TelefamDashboardScreen(
+              state = uiState.dashboardState,
+              reducedMotion = uiState.settings.contentPreferences.reducedMotion,
+              onBack = viewModel::dismissDashboardModal,
+              onRefresh = viewModel::refreshDashboard,
+              onSelectRange = viewModel::selectDashboardRange,
+              onSelectMetric = viewModel::selectDashboardMetric,
+              onSelectSort = viewModel::selectDashboardSort,
+              onLoadMorePosts = viewModel::loadMoreDashboardPosts,
+              onOpenPostInsights = viewModel::openDashboardPostInsights,
+              onDismissPostInsights = viewModel::dismissDashboardPostInsights,
+              onExportCsv = viewModel::exportDashboardCsv,
+              onConsumeExportCsv = viewModel::consumeDashboardExport,
+              onOpenPost = viewModel::openDashboardPost,
             )
           }
 
@@ -1056,6 +1437,7 @@ class TelefamMainActivity : ComponentActivity() {
 
           TelefamAnimatedSplashOverlay(visible = showSplash)
         }
+        }
       }
     }
   }
@@ -1066,6 +1448,9 @@ class TelefamMainActivity : ComponentActivity() {
     if (pending != null && !pending.credited) {
       viewModel.starsController.verifyPendingPayment()
     }
+    if (viewModel.uiState.value.showGetVerifiedModal && viewModel.uiState.value.verificationState.isAwaitingWebhook) {
+      viewModel.refreshVerificationOverview()
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -1074,7 +1459,9 @@ class TelefamMainActivity : ComponentActivity() {
   }
 
   private fun handleVerificationIntent(intent: Intent?) {
-    val data: Uri = intent?.data ?: return
+    val extraLink = intent?.getStringExtra(TelefamPushNotificationHelper.EXTRA_DEEP_LINK)
+    val data: Uri? = intent?.data ?: extraLink?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    if (data == null) return
     if (data.scheme == "telefam" && data.host == "stars") {
       val ref = data.getQueryParameter("reference")
         ?: data.getQueryParameter("trxref")
@@ -1083,6 +1470,10 @@ class TelefamMainActivity : ComponentActivity() {
         status = data.getQueryParameter("status"),
         reference = ref,
       )
+      return
+    }
+    TelefamDeepLinkRouter.parse(data.toString())?.let { parsed ->
+      viewModel.handleNotificationDeepLink(parsed)
       return
     }
     val token = data.getQueryParameter("token")

@@ -1391,6 +1391,7 @@ fun main() = application {
                       targetUserId = session.userId.ifBlank { "me" },
                       isDark = isDark,
                       isEmbeddedOwnProfileTab = true,
+                      reducedMotion = settingsBundle.contentPreferences.reducedMotion,
                       onBack = {},
                       onOpenUserProfile = { uid -> openUserProfile(uid) },
                       onOpenPostAtIndex = { list, idx ->
@@ -1587,6 +1588,7 @@ fun main() = application {
               targetUserId = activeProfUid,
               isDark = isDark,
               isEmbeddedOwnProfileTab = false,
+              reducedMotion = settingsBundle.contentPreferences.reducedMotion,
               onBack = {
                 if (profileBackStack.isNotEmpty()) {
                   profileBackStack.removeAt(profileBackStack.lastIndex)
@@ -4942,6 +4944,7 @@ private fun DesktopUserProfileScreen(
   onSignOut: () -> Unit,
   onMessageUser: (DesktopUserProfile) -> Unit = {},
   onOpenStars: () -> Unit = {},
+  reducedMotion: Boolean = false,
   onToast: (String) -> Unit,
 ) {
   val scope = rememberCoroutineScope()
@@ -4958,6 +4961,10 @@ private fun DesktopUserProfileScreen(
   var isUploadingBg by remember { mutableStateOf(false) }
   var showEditProfileDialog by remember { mutableStateOf(false) }
   var showProfileMenuScreen by remember(targetUserId) { mutableStateOf(false) }
+  var showDashboardScreen by remember(targetUserId) { mutableStateOf(false) }
+  var showOwnerSubscriptionScreen by remember(targetUserId) { mutableStateOf(false) }
+  var showVisitorSubscribeScreen by remember(targetUserId) { mutableStateOf(false) }
+  var showCreateCampaignScreen by remember(targetUserId) { mutableStateOf(false) }
   var showReportCategories by remember { mutableStateOf(false) }
   var pendingReportReason by remember { mutableStateOf<String?>(null) }
   var reportDetails by remember { mutableStateOf("") }
@@ -5015,7 +5022,7 @@ private fun DesktopUserProfileScreen(
   }
 
   val p = profile
-  val showHeroBanner = p != null && !p.isBlocked && (p.isOwner || p.backgrounds.isNotEmpty())
+  val showHeroBanner = p != null && !p.isBlocked
   val heroBackgrounds = p?.backgrounds.orEmpty()
   var heroSlideIndex by remember(heroBackgrounds.size) { mutableIntStateOf(0) }
   LaunchedEffect(heroBackgrounds) {
@@ -5053,7 +5060,11 @@ private fun DesktopUserProfileScreen(
         }
       }
     } else {
-      p?.posts.orEmpty()
+      if (selectedOwnerTab == SharedOwnerProfileTab.REPOSTS) {
+        p?.repostedPosts.orEmpty().filter { it.privacy.equals("public", ignoreCase = true) || it.privacy.isBlank() }
+      } else {
+        p?.posts.orEmpty()
+      }
     }
     val raw = source.filter { item ->
       when (postFilter) {
@@ -5124,16 +5135,73 @@ private fun DesktopUserProfileScreen(
             else -> 3
           }
 
+          val isRedesignedOwner = p != null && p.isOwner && !p.isBlocked
+          val isRedesignedVisitor = p != null && !p.isOwner && !p.isBlocked
+          val isRedesignedProfile = isRedesignedOwner || isRedesignedVisitor
           LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             modifier = Modifier.fillMaxSize().widthIn(max = 920.dp),
             contentPadding = PaddingValues(bottom = 28.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isRedesignedProfile) 0.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isRedesignedProfile) 8.dp else 2.dp),
           ) {
             item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-              Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (showHeroBanner && p != null) {
+              if (isRedesignedOwner && p != null) {
+                DesktopOwnerProfileRedesignedHeader(
+                  apiClient = apiClient,
+                  profile = p,
+                  heroBackgrounds = heroBackgrounds,
+                  activeTab = selectedOwnerTab,
+                  isDark = isDark,
+                  reducedMotion = reducedMotion,
+                  onOpenEditProfile = { showEditProfileDialog = true },
+                  onOpenBackgrounds = { showBackgroundsDialog = true },
+                  onOpenSettings = onOpenSettings,
+                  onOpenMenu = { showProfileMenuScreen = true },
+                  onShareProfile = copyLinkAction,
+                  onOpenConnections = { isFollowers -> openConnections(isFollowers) },
+                  onSelectTab = { tab -> selectedOwnerTab = tab },
+                )
+              } else if (isRedesignedVisitor && p != null) {
+                DesktopVisitorProfileRedesignedHeader(
+                  apiClient = apiClient,
+                  profile = p,
+                  heroBackgrounds = heroBackgrounds,
+                  activeTab = selectedOwnerTab,
+                  isDark = isDark,
+                  reducedMotion = reducedMotion,
+                  onBack = onBack,
+                  onOpenMore = { showMoreDialog = true },
+                  onToggleFollow = {
+                    val wantFollow = !p.isFollowing
+                    profile = p.copy(
+                      isFollowing = wantFollow,
+                      followersCount = if (wantFollow) p.followersCount + 1 else (p.followersCount - 1).coerceAtLeast(0L),
+                    )
+                    scope.launch {
+                      val res = withContext(Dispatchers.IO) { apiClient.setFollowContact(p.userId, wantFollow) }
+                      if (res is DesktopApiOutcome.Fail && res.statusCode == 429) {
+                        profile = p
+                        onToast(TelefamContactsRules.RATE_LIMIT_TOAST_MESSAGE)
+                      }
+                    }
+                  },
+                  onMessageClick = { onMessageUser(p) },
+                  onSubscribeClick = { showVisitorSubscribeScreen = true },
+                  onOpenConnections = { isFollowers ->
+                    if (p.isPrivateRestricted) {
+                      onToast("This account is private")
+                    } else if (!isFollowers && p.followingVisibility == "only_me") {
+                      onToast("Following list is private")
+                    } else {
+                      openConnections(isFollowers)
+                    }
+                  },
+                  onSelectTab = { tab -> selectedOwnerTab = tab },
+                )
+              } else {
+                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                  if (showHeroBanner && p != null) {
                   Box(modifier = Modifier.fillMaxWidth().height(268.dp)) {
                     Box(modifier = Modifier.fillMaxWidth().height(232.dp)) {
                       val currentBg = heroBackgrounds.getOrNull(heroSlideIndex % heroBackgrounds.size.coerceAtLeast(1))
@@ -5501,7 +5569,7 @@ private fun DesktopUserProfileScreen(
                     }
 
                     Surface(
-                      onClick = { onToast("Subscribe — Coming soon") },
+                      onClick = { showVisitorSubscribeScreen = true },
                       shape = RoundedCornerShape(8.dp),
                       color = accentCrimson,
                       modifier = Modifier.weight(1.05f).height(40.dp),
@@ -5666,6 +5734,7 @@ private fun DesktopUserProfileScreen(
                   }
                 }
               }
+              }
             }
 
             if (isLoading && filteredPosts.isEmpty()) {
@@ -5704,106 +5773,220 @@ private fun DesktopUserProfileScreen(
                 }
               }
             } else if (p != null && !p.isBlocked) {
-              itemsIndexed(filteredPosts, key = { _, item -> item.postId }) { idx, post ->
-                val theme = SharedPostRules.themes.firstOrNull { it.id == post.themeId } ?: SharedPostRules.themes.first()
-                Box(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(3f / 4f)
-                    .background(Color(0xFF101319))
-                    .clickable { onOpenPostAtIndex(filteredPosts, idx) },
-                ) {
-                  if (post.mode == SharedPostMode.TEXT) {
-                    if (SharedPostRules.isPlainTheme(post.themeId)) {
-                      Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxSize(),
+              if (isRedesignedProfile) {
+                val rows = filteredPosts.chunked(cols)
+                itemsIndexed(
+                  items = rows,
+                  key = { rowIdx, row -> "${selectedOwnerTab.name}_row_${rowIdx}_${row.firstOrNull()?.postId.orEmpty()}" },
+                  span = { _, _ -> GridItemSpan(maxLineSpan) },
+                ) { rowIdx, rowItems ->
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    rowItems.forEachIndexed { colIdx, post ->
+                      val globalIdx = rowIdx * cols + colIdx
+                      val theme = SharedPostRules.themes.firstOrNull { it.id == post.themeId } ?: SharedPostRules.themes.first()
+                      Box(
+                        modifier = Modifier
+                          .weight(1f)
+                          .aspectRatio(0.94f)
+                          .clip(RoundedCornerShape(10.dp))
+                          .background(Color(0xFF101319))
+                          .clickable { onOpenPostAtIndex(filteredPosts, globalIdx) },
                       ) {
-                        Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-                          Text(
-                            text = post.textContent.ifBlank { post.caption },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                            maxLines = 5,
-                            overflow = TextOverflow.Ellipsis,
+                        if (post.mode == SharedPostMode.TEXT) {
+                          if (SharedPostRules.isPlainTheme(post.themeId)) {
+                            Surface(
+                              color = MaterialTheme.colorScheme.surface,
+                              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                              modifier = Modifier.fillMaxSize(),
+                            ) {
+                              Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                  text = post.textContent.ifBlank { post.caption },
+                                  color = MaterialTheme.colorScheme.onSurface,
+                                  fontSize = 12.sp,
+                                  fontWeight = FontWeight.Medium,
+                                  textAlign = TextAlign.Center,
+                                  maxLines = 5,
+                                  overflow = TextOverflow.Ellipsis,
+                                )
+                              }
+                            }
+                          } else {
+                            DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
+                              Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                                val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
+                                Text(
+                                  text = post.textContent.ifBlank { post.caption },
+                                  color = ink,
+                                  fontSize = 12.sp,
+                                  fontWeight = FontWeight.Bold,
+                                  textAlign = TextAlign.Center,
+                                  maxLines = 4,
+                                  overflow = TextOverflow.Ellipsis,
+                                )
+                              }
+                            }
+                          }
+                        } else {
+                          DesktopRemoteCachedImage(apiClient = apiClient, pathOrUrl = post.thumbnailUrl, modifier = Modifier.fillMaxSize()) {
+                            DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
+                              Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                  text = post.caption.ifBlank { post.hashtags.firstOrNull()?.let { "#$it" }.orEmpty() },
+                                  color = Color.White,
+                                  fontSize = 12.sp,
+                                  fontWeight = FontWeight.Bold,
+                                  textAlign = TextAlign.Center,
+                                  maxLines = 3,
+                                  overflow = TextOverflow.Ellipsis,
+                                )
+                              }
+                            }
+                          }
+                        }
+
+                        if (p.isOwner && !post.privacy.equals("public", ignoreCase = true)) {
+                          Box(
+                            modifier = Modifier
+                              .align(Alignment.TopStart)
+                              .padding(6.dp)
+                              .clip(CircleShape)
+                              .background(Color.Black.copy(alpha = 0.62f))
+                              .padding(5.dp),
+                          ) {
+                            val privKind = if (post.privacy.equals("friends", ignoreCase = true)) {
+                              DesktopIconKind.FRIENDS_GROUP
+                            } else {
+                              DesktopIconKind.LOCK
+                            }
+                            DesktopSvgIcon(privKind, Color.White, 12.dp)
+                          }
+                        }
+
+                        // Top-right media indicator
+                        Box(modifier = Modifier.align(Alignment.TopEnd).padding(7.dp)) {
+                          DesktopSvgIcon(
+                            if (post.mode == SharedPostMode.VIDEO) DesktopIconKind.PLAY_OUTLINE else DesktopIconKind.CAMERA,
+                            Color.White,
+                            15.dp,
                           )
                         }
-                      }
-                    } else {
-                      DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
-                          val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
+
+                        Box(
+                          modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)))),
+                        )
+
+                        Row(
+                          modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 7.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                          DesktopSvgIcon(DesktopIconKind.HEART_FILLED, Color.White, 13.dp)
                           Text(
-                            text = post.textContent.ifBlank { post.caption },
-                            color = ink,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                          )
-                        }
-                      }
-                    }
-                  } else {
-                    DesktopRemoteCachedImage(apiClient = apiClient, pathOrUrl = post.thumbnailUrl, modifier = Modifier.fillMaxSize()) {
-                      DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
-                          Text(
-                            text = post.caption.ifBlank { post.hashtags.firstOrNull()?.let { "#$it" }.orEmpty() },
+                            text = formatDesktopProfileCount(post.likesCount),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
                           )
                         }
                       }
                     }
-                  }
-
-                  if (p.isOwner && !post.privacy.equals("public", ignoreCase = true)) {
-                    Box(
-                      modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .padding(5.dp),
-                    ) {
-                      val privKind = if (post.privacy.equals("friends", ignoreCase = true)) {
-                        DesktopIconKind.FRIENDS_GROUP
-                      } else {
-                        DesktopIconKind.LOCK
-                      }
-                      DesktopSvgIcon(privKind, Color.White, 12.dp)
+                    repeat(cols - rowItems.size) {
+                      Spacer(modifier = Modifier.weight(1f))
                     }
                   }
-
+                }
+              } else {
+                itemsIndexed(filteredPosts, key = { _, item -> item.postId }) { idx, post ->
+                  val theme = SharedPostRules.themes.firstOrNull { it.id == post.themeId } ?: SharedPostRules.themes.first()
                   Box(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .height(48.dp)
-                      .align(Alignment.BottomCenter)
-                      .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))),
-                  )
-
-                  Row(
-                    modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                      .aspectRatio(3f / 4f)
+                      .background(Color(0xFF101319))
+                      .clickable { onOpenPostAtIndex(filteredPosts, idx) },
                   ) {
-                    DesktopSvgIcon(DesktopIconKind.PLAY_OUTLINE, Color.White, 13.dp)
-                    Text(
-                      text = formatDesktopProfileCount(post.viewsCount),
-                      color = Color.White,
-                      fontSize = 12.sp,
-                      fontWeight = FontWeight.SemiBold,
+                    if (post.mode == SharedPostMode.TEXT) {
+                      if (SharedPostRules.isPlainTheme(post.themeId)) {
+                        Surface(
+                          color = MaterialTheme.colorScheme.surface,
+                          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                          modifier = Modifier.fillMaxSize(),
+                        ) {
+                          Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                              text = post.textContent.ifBlank { post.caption },
+                              color = MaterialTheme.colorScheme.onSurface,
+                              fontSize = 12.sp,
+                              fontWeight = FontWeight.Medium,
+                              textAlign = TextAlign.Center,
+                              maxLines = 5,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                      } else {
+                        DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
+                          Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                            val ink = if (theme.isLightInk) Color.White else Color(0xFF1A1C1E)
+                            Text(
+                              text = post.textContent.ifBlank { post.caption },
+                              color = ink,
+                              fontSize = 12.sp,
+                              fontWeight = FontWeight.Bold,
+                              textAlign = TextAlign.Center,
+                              maxLines = 4,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                      }
+                    } else {
+                      DesktopRemoteCachedImage(apiClient = apiClient, pathOrUrl = post.thumbnailUrl, modifier = Modifier.fillMaxSize()) {
+                        DesktopPostThemeCanvas(theme = theme, modifier = Modifier.fillMaxSize()) {
+                          Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                              text = post.caption.ifBlank { post.hashtags.firstOrNull()?.let { "#$it" }.orEmpty() },
+                              color = Color.White,
+                              fontSize = 12.sp,
+                              fontWeight = FontWeight.Bold,
+                              textAlign = TextAlign.Center,
+                              maxLines = 3,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                      }
+                    }
+
+                    Box(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))),
                     )
+
+                    Row(
+                      modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 7.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                      DesktopSvgIcon(DesktopIconKind.PLAY_OUTLINE, Color.White, 13.dp)
+                      Text(
+                        text = formatDesktopProfileCount(post.viewsCount),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                    }
                   }
                 }
               }
@@ -6242,9 +6425,61 @@ private fun DesktopUserProfileScreen(
         DesktopProfileMenuOverlay(
           isDark = isDark,
           onBack = { showProfileMenuScreen = false },
-          onOpenStars = {
+          onOpenDashboard = {
             showProfileMenuScreen = false
-            onOpenStars()
+            showDashboardScreen = true
+          },
+          onOpenSubscription = {
+            showProfileMenuScreen = false
+            showOwnerSubscriptionScreen = true
+          },
+          onOpenCreateCampaign = {
+            showProfileMenuScreen = false
+            showCreateCampaignScreen = true
+          },
+          onToast = onToast,
+        )
+      }
+
+      if (showCreateCampaignScreen) {
+        DesktopCreateCampaignOverlay(
+          isDark = isDark,
+          onBack = { showCreateCampaignScreen = false },
+        )
+      }
+
+      if (showOwnerSubscriptionScreen) {
+        DesktopOwnerSubscriptionOverlay(
+          isDark = isDark,
+          onBack = { showOwnerSubscriptionScreen = false },
+          onToast = onToast,
+        )
+      }
+
+      if (showVisitorSubscribeScreen) {
+        DesktopVisitorSubscribeOverlay(
+          creatorName = profile?.fullName.orEmpty(),
+          isDark = isDark,
+          onBack = { showVisitorSubscribeScreen = false },
+          onToast = onToast,
+        )
+      }
+
+      if (showDashboardScreen) {
+        DesktopDashboardOverlay(
+          apiClient = apiClient,
+          isDark = isDark,
+          reducedMotion = reducedMotion,
+          onBack = { showDashboardScreen = false },
+          onOpenPost = { postId ->
+            val own = profile?.posts.orEmpty() + profile?.lockedPosts.orEmpty()
+            val idx = own.indexOfFirst { it.postId == postId }
+            if (idx >= 0) {
+              showDashboardScreen = false
+              onOpenPostAtIndex(own, idx)
+            } else {
+              onToast("Post unavailable right now")
+            }
           },
           onToast = onToast,
         )
