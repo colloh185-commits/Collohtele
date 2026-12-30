@@ -22,6 +22,12 @@ data class UndoChatBatchState(
   val snapshot: List<ChatConversationEntity>,
 )
 
+data class ChatReplyDraft(
+  val messageId: String,
+  val senderName: String,
+  val preview: String,
+)
+
 data class TelefamChatUiState(
   val activeConversationId: String? = null,
   val conversations: List<ChatConversationEntity> = emptyList(),
@@ -32,6 +38,7 @@ data class TelefamChatUiState(
   val isLoadingMessages: Boolean = false,
   val composerText: String = "",
   val editingMessageId: String? = null,
+  val replyingToMessage: ChatReplyDraft? = null,
   val forwardingMessage: ChatMessageEntity? = null,
   val unsendingMessageIds: Set<String> = emptySet(),
   val voiceRecording: VoiceRecordingState = VoiceRecordingState(),
@@ -53,14 +60,26 @@ data class TelefamChatUiState(
   val undoBatchState: UndoChatBatchState? = null,
   val isHomeSearchOpen: Boolean = false,
   val homeSearchQuery: String = "",
+  val homeSearchActiveTab: String = "chats",
   val homeSearchResults: ChatSearchBundleResult = ChatSearchBundleResult(emptyList(), emptyList(), emptyList()),
+  val recentSearches: List<ChatConversationEntity> = emptyList(),
   val isSearchingHomeChats: Boolean = false,
+  val archivedConversations: List<ChatConversationEntity> = emptyList(),
+  val messageRequests: List<ChatConversationEntity> = emptyList(),
+  val pendingRequestCount: Int = 0,
+  val activeRequestActionIds: Set<String> = emptySet(),
+  val showArchivedChatsScreen: Boolean = false,
+  val showMessageRequestsScreen: Boolean = false,
   val sharedMediaTab: String? = null,
   val toastMessage: String? = null,
   val activeCall: ActiveChatCallUiState? = null,
 ) {
   val activeConversation: ChatConversationEntity?
-    get() = activeConversationId?.let { id -> conversations.firstOrNull { it.conversationId == id } }
+    get() = activeConversationId?.let { id ->
+      conversations.firstOrNull { it.conversationId == id }
+        ?: archivedConversations.firstOrNull { it.conversationId == id }
+        ?: messageRequests.firstOrNull { it.conversationId == id }
+    }
 
   val totalUnreadCount: Int
     get() = conversations.sumOf { it.unreadCount }

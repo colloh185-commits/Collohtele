@@ -14,6 +14,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,18 +37,20 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -76,10 +80,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +105,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.telefam.company.app.R
+import telefam.company.chat.ChatReplyDraft
+import telefam.company.chat.E2eeVerificationResult
 import telefam.company.chat.TelefamChatUiState
 import telefam.company.core.ChatPrivacySettingsState
 import telefam.company.core.TelefamChatPrivacyCatalog
@@ -153,21 +162,32 @@ fun TelefamOneOnOneChatScreen(
   showEmbeddedSplitHeader: Boolean = false,
   onStartAudioCall: () -> Unit = {},
   onStartVideoCall: () -> Unit = {},
+  onStartReply: (ChatReplyDraft) -> Unit = {},
+  onCancelReply: () -> Unit = {},
+  onLoadE2eeVerification: suspend () -> E2eeVerificationResult = { E2eeVerificationResult.NotStarted },
 ) {
   val context = LocalContext.current
   val isDark = LocalTelefamDarkTheme.current
+  val scope = rememberCoroutineScope()
   val activeTheme = TelefamChatPrivacyCatalog.themeById(chatPrivacy.chatThemeId)
   val activeBubble = TelefamChatPrivacyCatalog.bubbleColorById(chatPrivacy.bubbleColorId)
+  val scrollPalette = remember(activeTheme.themeId, activeBubble.colorId, isDark) {
+    resolveThemeScrollPalette(activeTheme, activeBubble, isDark)
+  }
 
-  val outStart = if (activeTheme.themeId != "none") Color(activeTheme.accentStartHex) else Color(if (isDark) activeBubble.darkStartHex else activeBubble.lightStartHex)
-  val outEnd = if (activeTheme.themeId != "none") Color(activeTheme.accentEndHex) else Color(if (isDark) activeBubble.darkEndHex else activeBubble.lightEndHex)
+  val outStart = scrollPalette.first()
+  val outEnd = scrollPalette.last()
 
-  val pillSurface = if (isDark) Color(0xCC1C1E24) else Color(0xE8FFFFFF)
+  // Colourless frosted glass surface matching uploaded screenshot
+  val pillSurface = if (isDark) Color(0x9E1E242E) else Color(0xCCF7F8FC)
+  val composerSurface = if (isDark) Color(0x88181D26) else Color(0xBFFFFFFF)
+  val glassBorder = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
   val pillContent = if (isDark) TelefamPureWhite else Color(0xFF14151A)
-  val pillSecondary = if (isDark) Color(0xFFA0A7B4) else Color(0xFF5D6472)
+  val pillSecondary = if (isDark) Color(0xFFAEB5C2) else Color(0xFF5D6472)
 
   var showTopMenu by remember { mutableStateOf(false) }
   var showReportDialog by remember { mutableStateOf(false) }
+  var showVerifyE2eeScreen by remember { mutableStateOf(false) }
   var reportDetails by remember { mutableStateOf("") }
 
   val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -205,8 +225,11 @@ fun TelefamOneOnOneChatScreen(
     }
   }
 
-  BackHandler(enabled = !showEmbeddedSplitHeader || chatState.giflyPickerOpen || chatState.sharedMediaTab != null) {
+  BackHandler(
+    enabled = !showEmbeddedSplitHeader || showVerifyE2eeScreen || chatState.giflyPickerOpen || chatState.sharedMediaTab != null,
+  ) {
     when {
+      showVerifyE2eeScreen -> showVerifyE2eeScreen = false
       chatState.activeViewOnceOverlay != null -> onBurnViewOnceVoice()
       chatState.giflyPreviewItem != null -> onPreviewGiflyItem(null)
       chatState.giflyPickerOpen -> onCloseGiflyPicker()
@@ -220,6 +243,19 @@ fun TelefamOneOnOneChatScreen(
   LaunchedEffect(messages.size) {
     if (messages.isNotEmpty()) {
       listState.animateScrollToItem(messages.lastIndex)
+    }
+  }
+
+  val showScrollToBottom by remember(messages.size) {
+    derivedStateOf {
+      val layout = listState.layoutInfo
+      if (messages.isEmpty() || layout.totalItemsCount == 0) {
+        false
+      } else {
+        val lastVisible = layout.visibleItemsInfo.lastOrNull()
+        lastVisible == null || lastVisible.index < layout.totalItemsCount - 1 ||
+          (lastVisible.offset + lastVisible.size) > (layout.viewportEndOffset + 24)
+      }
     }
   }
 
@@ -267,9 +303,10 @@ fun TelefamOneOnOneChatScreen(
         if (!showEmbeddedSplitHeader) {
           Box(
             modifier = Modifier
-              .size(44.dp)
+              .size(46.dp)
               .clip(CircleShape)
               .background(pillSurface)
+              .border(0.8.dp, glassBorder, CircleShape)
               .clickable(onClick = onBack)
               .testTag("chat_back_button"),
             contentAlignment = Alignment.Center,
@@ -290,6 +327,7 @@ fun TelefamOneOnOneChatScreen(
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(pillSurface)
+            .border(0.8.dp, glassBorder, RoundedCornerShape(24.dp))
             .clickable { onOpenPeerProfile(conversation.peerUserId) }
             .padding(start = 6.dp, end = 14.dp)
             .testTag("chat_header_peer_pill"),
@@ -357,10 +395,11 @@ fun TelefamOneOnOneChatScreen(
         Box {
           Row(
             modifier = Modifier
-              .height(44.dp)
-              .clip(RoundedCornerShape(22.dp))
+              .height(46.dp)
+              .clip(RoundedCornerShape(23.dp))
               .background(pillSurface)
-              .padding(horizontal = 4.dp),
+              .border(0.8.dp, glassBorder, RoundedCornerShape(23.dp))
+              .padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             IconButton(
@@ -475,6 +514,15 @@ fun TelefamOneOnOneChatScreen(
               },
             )
             DropdownMenuItem(
+              text = { Text("Verify E2EE") },
+              leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null, tint = Color(0xFF22C55E), modifier = Modifier.size(18.dp)) },
+              onClick = {
+                showTopMenu = false
+                showVerifyE2eeScreen = true
+              },
+              modifier = Modifier.testTag("chat_action_verify_e2ee"),
+            )
+            DropdownMenuItem(
               text = { Text(stringResource(R.string.chat_action_block), color = TelefamCrimson) },
               leadingIcon = { Icon(Icons.Outlined.Block, contentDescription = null, tint = TelefamCrimson, modifier = Modifier.size(18.dp)) },
               onClick = {
@@ -494,30 +542,30 @@ fun TelefamOneOnOneChatScreen(
         }
       }
 
-      // Persistent Security & Flagged Screen Banner (survives offline restart)
-      if (securityFlags.isNotEmpty() || chatPrivacy.blocksScreenshots || !conversation.canScreenshot) {
-        val latestFlag = securityFlags.firstOrNull()
+      // Only show a compact alert when an actual violation flag exists (no noisy top-bar "activity logged" wording)
+      val latestFlag = securityFlags.firstOrNull()
+      if (latestFlag != null) {
         Surface(
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 2.dp)
             .testTag("chat_security_flag_banner"),
           shape = RoundedCornerShape(14.dp),
-          color = if (latestFlag != null) Color(0xD97F1D1D) else Color(0xAA171A21),
+          color = Color(0xD97F1D1D),
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
           ) {
             Icon(
-              imageVector = if (latestFlag != null) Icons.Filled.Shield else Icons.Filled.Lock,
+              imageVector = Icons.Filled.Shield,
               contentDescription = null,
               tint = TelefamPureWhite,
               modifier = Modifier.size(14.dp),
             )
             Text(
-              text = latestFlag?.details ?: stringResource(R.string.chat_security_screenshot_banner),
+              text = latestFlag.details,
               fontSize = 11.5.sp,
               fontWeight = FontWeight.Medium,
               color = TelefamPureWhite,
@@ -550,9 +598,36 @@ fun TelefamOneOnOneChatScreen(
             modifier = Modifier
               .fillMaxSize()
               .testTag("chat_messages_list"),
-            contentPadding = PaddingValues(vertical = 10.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
           ) {
-            items(messages, key = { it.clientOpId.ifBlank { it.messageId } }) { msg ->
+            itemsIndexed(
+              items = messages,
+              key = { _, it -> it.clientOpId.ifBlank { it.messageId } },
+            ) { index, msg ->
+              val showDateHeader = index == 0 || !sameLocalCalendarDay(messages[index - 1].createdAtMs, msg.createdAtMs)
+              if (showDateHeader) {
+                ChatDateSeparatorPill(
+                  label = formatChatDatePillLabel(msg.createdAtMs),
+                  isDark = isDark,
+                )
+              }
+
+              // Compute scroll-reactive normalized Y position [0f..1f] inside viewport
+              val normY by remember(index, messages.size) {
+                derivedStateOf {
+                  val layout = listState.layoutInfo
+                  val info = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                  val vh = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1)
+                  if (info != null) {
+                    val center = info.offset + info.size * 0.5f - layout.viewportStartOffset
+                    (center / vh.toFloat()).coerceIn(0f, 1f)
+                  } else {
+                    (index.toFloat() / messages.lastIndex.coerceAtLeast(1)).coerceIn(0f, 1f)
+                  }
+                }
+              }
+              val (bubbleStart, bubbleEnd) = interpolateScrollBubbleGradient(scrollPalette, normY)
+
               val isOwn = msg.senderUserId == currentUserId
               val isUnsending = chatState.unsendingMessageIds.contains(msg.messageId)
               ChatMessageRowItem(
@@ -561,8 +636,8 @@ fun TelefamOneOnOneChatScreen(
                 isUnsending = isUnsending,
                 peerName = conversation.peerFullName.ifBlank { conversation.peerUsername },
                 peerAvatarUrl = conversation.peerAvatarUrl,
-                outgoingStart = outStart,
-                outgoingEnd = outEnd,
+                outgoingStart = bubbleStart,
+                outgoingEnd = bubbleEnd,
                 isDark = isDark,
                 canCopy = canCopy,
                 canForward = canForward,
@@ -580,8 +655,91 @@ fun TelefamOneOnOneChatScreen(
                   onToggleVoicePlayback(msg.messageId, msg.mediaLocalPath.ifBlank { msg.mediaUrl })
                 },
                 onOpenViewOnce = { onOpenViewOnceVoice(msg) },
+                onReply = onStartReply,
               )
             }
+          }
+        }
+
+        // Small floating scroll-to-bottom pill button; disappears automatically at last message
+        androidx.compose.animation.AnimatedVisibility(
+          visible = showScrollToBottom,
+          enter = scaleIn() + fadeIn(),
+          exit = scaleOut() + fadeOut(),
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 12.dp, bottom = 10.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(pillSurface)
+              .border(0.8.dp, glassBorder, CircleShape)
+              .clickable {
+                if (messages.isNotEmpty()) {
+                  scope.launch { listState.animateScrollToItem(messages.lastIndex) }
+                }
+              }
+              .testTag("chat_scroll_to_bottom_button"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.KeyboardArrowDown,
+              contentDescription = "Scroll to bottom",
+              tint = pillContent,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+      }
+
+      // Reply Preview Strip
+      val replyDraft = chatState.replyingToMessage
+      if (replyDraft != null) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(composerSurface)
+            .border(0.8.dp, glassBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("chat_reply_preview_bar"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier = Modifier
+              .width(3.dp)
+              .height(28.dp)
+              .clip(RoundedCornerShape(2.dp))
+              .background(outEnd),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = replyDraft.senderName,
+              fontSize = 11.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = outEnd,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = replyDraft.preview,
+              fontSize = 12.sp,
+              color = pillSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          IconButton(
+            onClick = onCancelReply,
+            modifier = Modifier
+              .size(36.dp)
+              .testTag("chat_reply_cancel_button"),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = pillSecondary, modifier = Modifier.size(16.dp))
           }
         }
       }
@@ -591,20 +749,23 @@ fun TelefamOneOnOneChatScreen(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .background(pillSurface)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(composerSurface)
+            .border(0.8.dp, glassBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Icon(Icons.Filled.Edit, contentDescription = null, tint = outEnd, modifier = Modifier.size(16.dp))
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            text = "Editing message",
+            text = "Editing",
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = pillContent,
             modifier = Modifier.weight(1f),
           )
-          IconButton(onClick = onCancelEditMessage, modifier = Modifier.size(28.dp)) {
+          IconButton(onClick = onCancelEditMessage, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Filled.Close, contentDescription = null, tint = pillSecondary, modifier = Modifier.size(16.dp))
           }
         }
@@ -647,7 +808,8 @@ fun TelefamOneOnOneChatScreen(
                 .weight(1f)
                 .height(48.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(pillSurface)
+                .background(composerSurface)
+                .border(0.8.dp, glassBorder, RoundedCornerShape(24.dp))
                 .padding(horizontal = 8.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -870,6 +1032,19 @@ fun TelefamOneOnOneChatScreen(
             Text(stringResource(R.string.settings_cancel))
           }
         },
+      )
+    }
+
+    if (showVerifyE2eeScreen) {
+      TelefamVerifyE2eeScreen(
+        peerName = conversation.peerFullName.ifBlank { conversation.peerUsername.ifBlank { "Telefam" } },
+        accentColor = outEnd,
+        hasMessages = messages.isNotEmpty(),
+        onLoadVerification = onLoadE2eeVerification,
+        onStartConversation = {
+          showVerifyE2eeScreen = false
+        },
+        onBack = { showVerifyE2eeScreen = false },
       )
     }
   }

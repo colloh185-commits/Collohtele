@@ -172,6 +172,8 @@ fun TelefamHomeScreen(
   onDismissProfileToast: () -> Unit = {},
   onSignOut: () -> Unit = {},
   onOpenChatPrivacy: () -> Unit = {},
+  onOpenArchivedChats: () -> Unit = {},
+  onOpenMessageRequests: () -> Unit = {},
   onOpenHomeChatSearch: () -> Unit = {},
   onOpenChatConversation: (telefam.company.data.local.ChatConversationEntity) -> Unit = {},
   onEnterChatMultiSelect: (String) -> Unit = {},
@@ -242,7 +244,7 @@ fun TelefamHomeScreen(
   val isContactsTab = uiState.activeHomeTab == HomeTab.CONTACTS
   val isFeedsTab = uiState.activeHomeTab == HomeTab.FEEDS
   val isProfileTab = uiState.activeHomeTab == HomeTab.PROFILE
-  val chatsSurfaceBg = if (isDark) Color.Black else TelefamPureWhite
+  val chatsSurfaceBg = if (isDark) Color(0xFF0E0E10) else TelefamPureWhite
 
   Box(
     modifier = Modifier
@@ -276,8 +278,11 @@ fun TelefamHomeScreen(
         )
       } else if (isChatsTab) {
         ChatsBrandTopHeader(
+          pendingRequestCount = uiState.chatState.pendingRequestCount,
           onSearchClick = onOpenHomeChatSearch,
-          onSettingsClick = onOpenProfileSettings,
+          onOpenArchivedChats = onOpenArchivedChats,
+          onOpenMessageRequests = onOpenMessageRequests,
+          onOpenChatPrivacy = onOpenChatPrivacy,
         )
       } else if (!isFeedsTab && !isProfileTab) {
         // Red Top Bar matching Image 2 (pill Search Bar + 3-dots menu)
@@ -386,7 +391,7 @@ fun TelefamHomeScreen(
                   blushBg = blushBg,
                   feedBottomPadding = 0.dp,
                   isWideSplitScreen = true,
-                  onStartChatClick = onOpenHomeChatSearch,
+                  onStartChatClick = { onSelectTab(HomeTab.CONTACTS) },
                   onReturnToChats = { onSelectTab(HomeTab.CHATS) },
                   onToggleContactFollow = onToggleContactFollow,
                   onLoadNextContactsPage = onLoadNextContactsPage,
@@ -465,7 +470,7 @@ fun TelefamHomeScreen(
                   blushBg = blushBg,
                   feedBottomPadding = 68.dp,
                   isWideSplitScreen = false,
-                  onStartChatClick = onOpenHomeChatSearch,
+                  onStartChatClick = { onSelectTab(HomeTab.CONTACTS) },
                   onReturnToChats = { onSelectTab(HomeTab.CHATS) },
                   onToggleContactFollow = onToggleContactFollow,
                   onLoadNextContactsPage = onLoadNextContactsPage,

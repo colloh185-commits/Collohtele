@@ -413,6 +413,7 @@ data class CachedChatPrivacyEntity(
   val readReceipts: String,
   val typingIndicators: String,
   val onlineIndicators: String,
+  val lastSeen: String = "anyone",
   val updatedAtMs: Long,
 )
 
@@ -455,6 +456,12 @@ data class ChatConversationEntity(
   val showReadReceipts: Boolean,
   val showTypingIndicator: Boolean,
   val showOnlineIndicator: Boolean,
+  val showLastSeen: Boolean = true,
+  val peerDeleted: Boolean = false,
+  val peerVerificationTier: String = "",
+  val requestStatus: String = "none",
+  val isGroup: Boolean = false,
+  val isChannel: Boolean = false,
   val isBlocked: Boolean,
   val draftText: String,
   val updatedAtMs: Long,

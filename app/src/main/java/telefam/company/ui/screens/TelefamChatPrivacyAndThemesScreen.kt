@@ -3,6 +3,7 @@ package telefam.company.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,7 +93,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,17 +118,19 @@ import kotlin.math.sin
 
 private enum class ChatAudienceField(
   val testTag: String,
-  val allowContacts: Boolean,
+  val isAnyoneFriends: Boolean,
+  val requiresCreatorOrPro: Boolean = false,
 ) {
-  MESSAGE_REQUESTS("row_message_requests", true),
-  WHO_CAN_CALL("row_who_can_call", true),
-  WHO_CAN_SCREENSHOT("row_who_can_screenshot", false),
-  WHO_CAN_SHARE_CHATS("row_who_can_share_chats", false),
-  WHO_CAN_COPY_MESSAGES("row_who_can_copy_messages", false),
-  WHO_CAN_DOWNLOAD_MEDIA("row_who_can_download_media", false),
-  READ_RECEIPTS("row_read_receipts", false),
-  TYPING_INDICATORS("row_typing_indicators", false),
-  ONLINE_INDICATORS("row_online_indicators", false),
+  MESSAGE_REQUESTS("row_message_requests", isAnyoneFriends = true),
+  WHO_CAN_CALL("row_who_can_call", isAnyoneFriends = true),
+  ONLINE_INDICATORS("row_online_indicators", isAnyoneFriends = false),
+  TYPING_INDICATORS("row_typing_indicators", isAnyoneFriends = false),
+  LAST_SEEN("row_last_seen", isAnyoneFriends = false),
+  WHO_CAN_DOWNLOAD_MEDIA("row_who_can_download_media", isAnyoneFriends = false),
+  WHO_CAN_COPY_MESSAGES("row_who_can_copy_messages", isAnyoneFriends = false, requiresCreatorOrPro = true),
+  WHO_CAN_SHARE_CHATS("row_who_can_share_chats", isAnyoneFriends = false),
+  WHO_CAN_SCREENSHOT("row_who_can_screenshot", isAnyoneFriends = false, requiresCreatorOrPro = true),
+  READ_RECEIPTS("row_read_receipts", isAnyoneFriends = false),
 }
 
 @Composable
@@ -133,6 +138,8 @@ fun TelefamChatPrivacyHostScreen(
   route: ChatPrivacyRoute,
   state: ChatPrivacySettingsState,
   previewSenderName: String = "Telefam",
+  isCreatorOrPro: Boolean = false,
+  onOpenGetVerified: () -> Unit = {},
   onNavigateBack: () -> Unit,
   onUpdatePrivacy: (ChatPrivacySettingsState) -> Unit,
   onOpenChatsTheme: () -> Unit,
@@ -147,6 +154,8 @@ fun TelefamChatPrivacyHostScreen(
   when (route) {
     ChatPrivacyRoute.PRIVACY -> TelefamChatPrivacyScreen(
       state = state,
+      isCreatorOrPro = isCreatorOrPro,
+      onOpenGetVerified = onOpenGetVerified,
       onBack = onNavigateBack,
       onUpdatePrivacy = onUpdatePrivacy,
       onOpenChatsTheme = onOpenChatsTheme,
@@ -175,6 +184,8 @@ fun TelefamChatPrivacyHostScreen(
 @Composable
 fun TelefamChatPrivacyScreen(
   state: ChatPrivacySettingsState,
+  isCreatorOrPro: Boolean = false,
+  onOpenGetVerified: () -> Unit = {},
   onBack: () -> Unit,
   onUpdatePrivacy: (ChatPrivacySettingsState) -> Unit,
   onOpenChatsTheme: () -> Unit,
@@ -228,13 +239,6 @@ fun TelefamChatPrivacyScreen(
         color = TelefamPureWhite,
         modifier = Modifier.padding(start = 12.dp, top = 2.dp),
       )
-      Spacer(modifier = Modifier.height(6.dp))
-      Text(
-        text = stringResource(R.string.chat_privacy_subtitle),
-        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-        color = TelefamPureWhite.copy(alpha = 0.92f),
-        modifier = Modifier.padding(start = 12.dp),
-      )
     }
 
     Surface(
@@ -260,8 +264,7 @@ fun TelefamChatPrivacyScreen(
           item {
             ChatPrivacyActionRow(
               icon = Icons.Outlined.Sms,
-              title = stringResource(R.string.chat_privacy_message_requests),
-              subtitle = stringResource(R.string.chat_privacy_message_requests_sub),
+              title = "Who can text me",
               valueLabel = state.messageRequests.label,
               cardBg = cardBg,
               cardBorder = cardBorder,
@@ -276,8 +279,7 @@ fun TelefamChatPrivacyScreen(
           item {
             ChatPrivacyActionRow(
               icon = Icons.Outlined.Call,
-              title = stringResource(R.string.chat_privacy_who_can_call),
-              subtitle = stringResource(R.string.chat_privacy_who_can_call_sub),
+              title = "Who can call me",
               valueLabel = state.whoCanCall.label,
               cardBg = cardBg,
               cardBorder = cardBorder,
@@ -291,25 +293,89 @@ fun TelefamChatPrivacyScreen(
           }
           item {
             ChatPrivacyActionRow(
-              icon = Icons.Outlined.Smartphone,
-              title = stringResource(R.string.chat_privacy_screenshot),
-              subtitle = stringResource(R.string.chat_privacy_screenshot_sub),
-              valueLabel = state.whoCanScreenshot.label,
+              icon = Icons.Outlined.Visibility,
+              title = "Online indicators",
+              valueLabel = state.onlineIndicators.label,
               cardBg = cardBg,
               cardBorder = cardBorder,
               titleColor = titleColor,
               subtitleColor = subtitleColor,
               badgeBg = badgeBg,
               badgeTint = badgeTint,
-              testTag = "chat_privacy_screenshot",
-              onClick = { pickingField = ChatAudienceField.WHO_CAN_SCREENSHOT },
+              testTag = "chat_privacy_online_indicators",
+              onClick = { pickingField = ChatAudienceField.ONLINE_INDICATORS },
+            )
+          }
+          item {
+            ChatPrivacyActionRow(
+              icon = Icons.Outlined.MoreHoriz,
+              title = "Typing indicators",
+              valueLabel = state.typingIndicators.label,
+              cardBg = cardBg,
+              cardBorder = cardBorder,
+              titleColor = titleColor,
+              subtitleColor = subtitleColor,
+              badgeBg = badgeBg,
+              badgeTint = badgeTint,
+              testTag = "chat_privacy_typing_indicators",
+              onClick = { pickingField = ChatAudienceField.TYPING_INDICATORS },
+            )
+          }
+          item {
+            ChatPrivacyActionRow(
+              icon = Icons.Outlined.DoneAll,
+              title = "Last seen",
+              valueLabel = state.lastSeen.label,
+              cardBg = cardBg,
+              cardBorder = cardBorder,
+              titleColor = titleColor,
+              subtitleColor = subtitleColor,
+              badgeBg = badgeBg,
+              badgeTint = badgeTint,
+              testTag = "chat_privacy_last_seen",
+              onClick = { pickingField = ChatAudienceField.LAST_SEEN },
+            )
+          }
+          item {
+            ChatPrivacyActionRow(
+              icon = Icons.Outlined.Download,
+              title = "Who can save media",
+              valueLabel = state.whoCanDownloadMedia.label,
+              cardBg = cardBg,
+              cardBorder = cardBorder,
+              titleColor = titleColor,
+              subtitleColor = subtitleColor,
+              badgeBg = badgeBg,
+              badgeTint = badgeTint,
+              testTag = "chat_privacy_download_media",
+              onClick = { pickingField = ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA },
+            )
+          }
+          item {
+            ChatPrivacyActionRow(
+              icon = Icons.Outlined.ContentCopy,
+              title = "Who can copy message",
+              valueLabel = state.whoCanCopyMessages.label,
+              showPremiumBadge = true,
+              isPremiumUnlocked = isCreatorOrPro,
+              onPremiumBadgeClick = onOpenGetVerified,
+              cardBg = cardBg,
+              cardBorder = cardBorder,
+              titleColor = titleColor,
+              subtitleColor = subtitleColor,
+              badgeBg = badgeBg,
+              badgeTint = badgeTint,
+              testTag = "chat_privacy_copy_messages",
+              onClick = {
+                if (isCreatorOrPro) pickingField = ChatAudienceField.WHO_CAN_COPY_MESSAGES
+                else onOpenGetVerified()
+              },
             )
           }
           item {
             ChatPrivacyActionRow(
               icon = Icons.Outlined.Share,
-              title = stringResource(R.string.chat_privacy_share_chats),
-              subtitle = stringResource(R.string.chat_privacy_share_chats_sub),
+              title = "Who can forward messages",
               valueLabel = state.whoCanShareChats.label,
               cardBg = cardBg,
               cardBorder = cardBorder,
@@ -323,41 +389,29 @@ fun TelefamChatPrivacyScreen(
           }
           item {
             ChatPrivacyActionRow(
-              icon = Icons.Outlined.ContentCopy,
-              title = stringResource(R.string.chat_privacy_copy_messages),
-              subtitle = stringResource(R.string.chat_privacy_copy_messages_sub),
-              valueLabel = state.whoCanCopyMessages.label,
+              icon = Icons.Outlined.Smartphone,
+              title = "Who can screenshot chats",
+              valueLabel = state.whoCanScreenshot.label,
+              showPremiumBadge = true,
+              isPremiumUnlocked = isCreatorOrPro,
+              onPremiumBadgeClick = onOpenGetVerified,
               cardBg = cardBg,
               cardBorder = cardBorder,
               titleColor = titleColor,
               subtitleColor = subtitleColor,
               badgeBg = badgeBg,
               badgeTint = badgeTint,
-              testTag = "chat_privacy_copy_messages",
-              onClick = { pickingField = ChatAudienceField.WHO_CAN_COPY_MESSAGES },
-            )
-          }
-          item {
-            ChatPrivacyActionRow(
-              icon = Icons.Outlined.Download,
-              title = stringResource(R.string.chat_privacy_download_media),
-              subtitle = stringResource(R.string.chat_privacy_download_media_sub),
-              valueLabel = state.whoCanDownloadMedia.label,
-              cardBg = cardBg,
-              cardBorder = cardBorder,
-              titleColor = titleColor,
-              subtitleColor = subtitleColor,
-              badgeBg = badgeBg,
-              badgeTint = badgeTint,
-              testTag = "chat_privacy_download_media",
-              onClick = { pickingField = ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA },
+              testTag = "chat_privacy_screenshot",
+              onClick = {
+                if (isCreatorOrPro) pickingField = ChatAudienceField.WHO_CAN_SCREENSHOT
+                else onOpenGetVerified()
+              },
             )
           }
           item {
             ChatPrivacyCustomRow(
               icon = Icons.Outlined.Palette,
               title = stringResource(R.string.chat_privacy_theme),
-              subtitle = stringResource(R.string.chat_privacy_theme_sub),
               cardBg = cardBg,
               cardBorder = cardBorder,
               titleColor = titleColor,
@@ -390,7 +444,6 @@ fun TelefamChatPrivacyScreen(
             ChatPrivacyCustomRow(
               icon = Icons.Filled.Title,
               title = stringResource(R.string.chat_privacy_bubble_colour),
-              subtitle = stringResource(R.string.chat_privacy_bubble_colour_sub),
               cardBg = cardBg,
               cardBorder = cardBorder,
               titleColor = titleColor,
@@ -414,7 +467,6 @@ fun TelefamChatPrivacyScreen(
             ChatPrivacyActionRow(
               icon = Icons.Outlined.DoneAll,
               title = stringResource(R.string.chat_privacy_read_receipts),
-              subtitle = stringResource(R.string.chat_privacy_read_receipts_sub),
               valueLabel = state.readReceipts.label,
               cardBg = cardBg,
               cardBorder = cardBorder,
@@ -426,38 +478,6 @@ fun TelefamChatPrivacyScreen(
               onClick = { pickingField = ChatAudienceField.READ_RECEIPTS },
             )
           }
-          item {
-            ChatPrivacyActionRow(
-              icon = Icons.Outlined.MoreHoriz,
-              title = stringResource(R.string.chat_privacy_typing_indicators),
-              subtitle = stringResource(R.string.chat_privacy_typing_indicators_sub),
-              valueLabel = state.typingIndicators.label,
-              cardBg = cardBg,
-              cardBorder = cardBorder,
-              titleColor = titleColor,
-              subtitleColor = subtitleColor,
-              badgeBg = badgeBg,
-              badgeTint = badgeTint,
-              testTag = "chat_privacy_typing_indicators",
-              onClick = { pickingField = ChatAudienceField.TYPING_INDICATORS },
-            )
-          }
-          item {
-            ChatPrivacyActionRow(
-              icon = Icons.Outlined.Visibility,
-              title = stringResource(R.string.chat_privacy_online_indicators),
-              subtitle = stringResource(R.string.chat_privacy_online_indicators_sub),
-              valueLabel = state.onlineIndicators.label,
-              cardBg = cardBg,
-              cardBorder = cardBorder,
-              titleColor = titleColor,
-              subtitleColor = subtitleColor,
-              badgeBg = badgeBg,
-              badgeTint = badgeTint,
-              testTag = "chat_privacy_online_indicators",
-              onClick = { pickingField = ChatAudienceField.ONLINE_INDICATORS },
-            )
-          }
           item { Spacer(modifier = Modifier.height(12.dp)) }
         }
       }
@@ -467,20 +487,21 @@ fun TelefamChatPrivacyScreen(
   val activePicker = pickingField
   if (activePicker != null) {
     val (sheetTitle, currentOption) = when (activePicker) {
-      ChatAudienceField.MESSAGE_REQUESTS -> stringResource(R.string.chat_privacy_message_requests) to state.messageRequests
-      ChatAudienceField.WHO_CAN_CALL -> stringResource(R.string.chat_privacy_who_can_call) to state.whoCanCall
-      ChatAudienceField.WHO_CAN_SCREENSHOT -> stringResource(R.string.chat_privacy_screenshot) to state.whoCanScreenshot
-      ChatAudienceField.WHO_CAN_SHARE_CHATS -> stringResource(R.string.chat_privacy_share_chats) to state.whoCanShareChats
-      ChatAudienceField.WHO_CAN_COPY_MESSAGES -> stringResource(R.string.chat_privacy_copy_messages) to state.whoCanCopyMessages
-      ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA -> stringResource(R.string.chat_privacy_download_media) to state.whoCanDownloadMedia
+      ChatAudienceField.MESSAGE_REQUESTS -> "Who can text me" to state.messageRequests
+      ChatAudienceField.WHO_CAN_CALL -> "Who can call me" to state.whoCanCall
+      ChatAudienceField.ONLINE_INDICATORS -> "Online indicators" to state.onlineIndicators
+      ChatAudienceField.TYPING_INDICATORS -> "Typing indicators" to state.typingIndicators
+      ChatAudienceField.LAST_SEEN -> "Last seen" to state.lastSeen
+      ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA -> "Who can save media" to state.whoCanDownloadMedia
+      ChatAudienceField.WHO_CAN_COPY_MESSAGES -> "Who can copy message" to state.whoCanCopyMessages
+      ChatAudienceField.WHO_CAN_SHARE_CHATS -> "Who can forward messages" to state.whoCanShareChats
+      ChatAudienceField.WHO_CAN_SCREENSHOT -> "Who can screenshot chats" to state.whoCanScreenshot
       ChatAudienceField.READ_RECEIPTS -> stringResource(R.string.chat_privacy_read_receipts) to state.readReceipts
-      ChatAudienceField.TYPING_INDICATORS -> stringResource(R.string.chat_privacy_typing_indicators) to state.typingIndicators
-      ChatAudienceField.ONLINE_INDICATORS -> stringResource(R.string.chat_privacy_online_indicators) to state.onlineIndicators
     }
-    val options = if (activePicker.allowContacts) {
-      TelefamChatPrivacyCatalog.audienceOptions4
+    val options = if (activePicker.isAnyoneFriends) {
+      TelefamChatPrivacyCatalog.audienceOptionsAnyoneFriends
     } else {
-      TelefamChatPrivacyCatalog.audienceOptions3
+      TelefamChatPrivacyCatalog.audienceOptionsAnyoneNobody
     }
 
     ModalBottomSheet(
@@ -509,18 +530,19 @@ fun TelefamChatPrivacyScreen(
                 val updated = when (activePicker) {
                   ChatAudienceField.MESSAGE_REQUESTS -> state.copy(messageRequests = option)
                   ChatAudienceField.WHO_CAN_CALL -> state.copy(whoCanCall = option)
-                  ChatAudienceField.WHO_CAN_SCREENSHOT -> state.copy(whoCanScreenshot = option)
-                  ChatAudienceField.WHO_CAN_SHARE_CHATS -> state.copy(whoCanShareChats = option)
-                  ChatAudienceField.WHO_CAN_COPY_MESSAGES -> state.copy(whoCanCopyMessages = option)
-                  ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA -> state.copy(whoCanDownloadMedia = option)
-                  ChatAudienceField.READ_RECEIPTS -> state.copy(readReceipts = option)
-                  ChatAudienceField.TYPING_INDICATORS -> state.copy(typingIndicators = option)
                   ChatAudienceField.ONLINE_INDICATORS -> state.copy(onlineIndicators = option)
+                  ChatAudienceField.TYPING_INDICATORS -> state.copy(typingIndicators = option)
+                  ChatAudienceField.LAST_SEEN -> state.copy(lastSeen = option)
+                  ChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA -> state.copy(whoCanDownloadMedia = option)
+                  ChatAudienceField.WHO_CAN_COPY_MESSAGES -> state.copy(whoCanCopyMessages = option)
+                  ChatAudienceField.WHO_CAN_SHARE_CHATS -> state.copy(whoCanShareChats = option)
+                  ChatAudienceField.WHO_CAN_SCREENSHOT -> state.copy(whoCanScreenshot = option)
+                  ChatAudienceField.READ_RECEIPTS -> state.copy(readReceipts = option)
                 }
                 onUpdatePrivacy(updated)
                 pickingField = null
               }
-              .padding(horizontal = 8.dp, vertical = 12.dp)
+              .padding(horizontal = 8.dp, vertical = 14.dp)
               .testTag("audience_option_${option.apiValue}"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -548,7 +570,6 @@ fun TelefamChatPrivacyScreen(
 private fun ChatPrivacyActionRow(
   icon: ImageVector,
   title: String,
-  subtitle: String,
   valueLabel: String,
   cardBg: Color,
   cardBorder: Color,
@@ -557,12 +578,17 @@ private fun ChatPrivacyActionRow(
   badgeBg: Color,
   badgeTint: Color,
   testTag: String,
+  showPremiumBadge: Boolean = false,
+  isPremiumUnlocked: Boolean = false,
+  onPremiumBadgeClick: () -> Unit = {},
   onClick: () -> Unit,
 ) {
   ChatPrivacyCustomRow(
     icon = icon,
     title = title,
-    subtitle = subtitle,
+    showPremiumBadge = showPremiumBadge,
+    isPremiumUnlocked = isPremiumUnlocked,
+    onPremiumBadgeClick = onPremiumBadgeClick,
     cardBg = cardBg,
     cardBorder = cardBorder,
     titleColor = titleColor,
@@ -588,7 +614,6 @@ private fun ChatPrivacyActionRow(
 private fun ChatPrivacyCustomRow(
   icon: ImageVector,
   title: String,
-  subtitle: String,
   cardBg: Color,
   cardBorder: Color,
   titleColor: Color,
@@ -596,6 +621,9 @@ private fun ChatPrivacyCustomRow(
   badgeBg: Color,
   badgeTint: Color,
   testTag: String,
+  showPremiumBadge: Boolean = false,
+  isPremiumUnlocked: Boolean = false,
+  onPremiumBadgeClick: () -> Unit = {},
   onClick: () -> Unit,
   trailing: @Composable () -> Unit,
 ) {
@@ -612,7 +640,7 @@ private fun ChatPrivacyCustomRow(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 13.dp),
+        .padding(horizontal = 14.dp, vertical = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Box(
@@ -632,7 +660,11 @@ private fun ChatPrivacyCustomRow(
 
       Spacer(modifier = Modifier.width(14.dp))
 
-      Column(modifier = Modifier.weight(1f)) {
+      Row(
+        modifier = Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         Text(
           text = title,
           style = MaterialTheme.typography.titleSmall.copy(
@@ -642,15 +674,24 @@ private fun ChatPrivacyCustomRow(
           color = titleColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
         )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-          color = subtitleColor,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
+        if (showPremiumBadge) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (isPremiumUnlocked) Color(0xFF1F3B2C) else Color(0xFFF5B400),
+            modifier = Modifier.testTag("${testTag}_premium_badge"),
+          ) {
+            Text(
+              text = "PRO",
+              color = if (isPremiumUnlocked) Color(0xFF5CE08C) else Color(0xFF171300),
+              fontSize = 10.sp,
+              fontWeight = FontWeight.ExtraBold,
+              letterSpacing = 0.4.sp,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.width(10.dp))
@@ -953,15 +994,26 @@ private fun ThemePreviewTile(
           )
         }
         Spacer(modifier = Modifier.height(3.dp))
+        val labelPillModifier = if (theme.wallpaperBaseName != null) {
+          Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+              if (isDark) Color.Black.copy(alpha = 0.62f) else TelefamPureWhite.copy(alpha = 0.84f),
+            )
+            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+        } else {
+          Modifier
+        }
         Text(
           text = theme.title,
           style = MaterialTheme.typography.labelSmall.copy(
             fontSize = 9.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
           ),
-          color = if (isDark) TelefamPureWhite.copy(alpha = 0.9f) else Color(0xFF1E222B),
+          color = if (isDark) TelefamPureWhite.copy(alpha = 0.94f) else Color(0xFF1E222B),
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = labelPillModifier,
         )
       }
     }
@@ -1332,6 +1384,15 @@ private fun themeEmblemVector(kind: ChatPatternKind): ImageVector = when (kind) 
 /**
  * Luminous Telegram-grade vector line-art doodle wallpaper supporting all 12+1 themes across Light and Dark palettes.
  */
+fun resolveChatWallpaperDrawable(theme: ChatThemeSpec, isDark: Boolean): Int? =
+  when (theme.wallpaperBaseName) {
+    "bg_chat_doodle_crimson" -> if (isDark) R.drawable.bg_chat_doodle_crimson_dark else R.drawable.bg_chat_doodle_crimson_light
+    "bg_chat_doodle_amber" -> if (isDark) R.drawable.bg_chat_doodle_amber_dark else R.drawable.bg_chat_doodle_amber_light
+    "bg_chat_doodle_rose" -> if (isDark) R.drawable.bg_chat_doodle_rose_dark else R.drawable.bg_chat_doodle_rose_light
+    "bg_chat_doodle_violet" -> if (isDark) R.drawable.bg_chat_doodle_violet_dark else R.drawable.bg_chat_doodle_violet_light
+    else -> null
+  }
+
 @Composable
 fun ChatWallpaperCanvas(
   theme: ChatThemeSpec,
@@ -1339,6 +1400,31 @@ fun ChatWallpaperCanvas(
   modifier: Modifier = Modifier,
 ) {
   val baseBg = Color(if (isDark) theme.darkBgHex else theme.lightBgHex)
+  val wallpaperResId = resolveChatWallpaperDrawable(theme, isDark)
+  if (wallpaperResId != null) {
+    Box(
+      modifier = modifier
+        .background(baseBg)
+        .testTag("chat_wallpaper_image_${theme.themeId}_${if (isDark) "dark" else "light"}"),
+    ) {
+      Image(
+        painter = painterResource(id = wallpaperResId),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        alignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize(),
+      )
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(
+            if (isDark) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f),
+          ),
+      )
+    }
+    return
+  }
+
   val accentStart = Color(theme.accentStartHex)
   val accentEnd = Color(theme.accentEndHex)
   val selectColor = Color(theme.selectionHex)

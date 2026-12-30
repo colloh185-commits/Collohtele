@@ -544,6 +544,8 @@ struct TelefamIosChatsHostView: View {
     private func conversationListColumn(theme: TelefamChatThemeSpec, bubble: TelefamChatBubbleColorOption, isCompact: Bool) -> some View {
         let accentColor = TelefamChatPrivacyCatalog.color(colorScheme == .dark ? bubble.darkStartHex : bubble.lightStartHex)
         let isSearching = !chatFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let listBg = colorScheme == .dark ? Color(red: 0.055, green: 0.055, blue: 0.063) : Color.white
+        let sortedConversations = chatStore.conversations.sorted { max($0.lastMessageAtMs, $0.updatedAtMs) > max($1.lastMessageAtMs, $1.updatedAtMs) }
 
         return ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
@@ -556,67 +558,37 @@ struct TelefamIosChatsHostView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            if !chatStore.archivedConversations.isEmpty {
-                                Button {
-                                    showArchivedSheet = true
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        ChatSvgIcon(kind: .archive, color: accentColor, size: 19)
-                                            .frame(width: 40, height: 40)
-                                            .background(accentColor.opacity(0.14))
-                                            .clipShape(Circle())
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("Archived Chats")
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                            Text("\(chatStore.archivedConversations.count) hidden conversation(s)")
-                                                .font(.system(size: 12.5))
-                                                .foregroundColor(TelefamPalette.textMuted(colorScheme))
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundColor(TelefamPalette.textMuted(colorScheme))
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                }
-                                .buttonStyle(.plain)
-                                Divider().background(TelefamPalette.border(colorScheme).opacity(0.5))
-                            }
-
-                            if chatStore.conversations.isEmpty {
-                                VStack(spacing: 14) {
-                                    Spacer().frame(height: 56)
+                            if sortedConversations.isEmpty {
+                                VStack(spacing: 16) {
+                                    Spacer().frame(height: 84)
                                     ZStack {
                                         Circle()
                                             .fill(accentColor.opacity(0.14))
                                             .frame(width: 66, height: 66)
-                                        ChatSvgIcon(kind: .lock, color: accentColor, size: 28)
+                                        Image(systemName: "bubble.left.and.bubble.right")
+                                            .font(.system(size: 26, weight: .medium))
+                                            .foregroundColor(accentColor)
                                     }
-                                    Text("No conversations yet")
-                                        .font(.system(size: 17, weight: .bold))
+                                    Text("No chats yet")
+                                        .font(.system(size: 18, weight: .bold))
                                         .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                    Text("Search above or open any profile to start an end-to-end encrypted chat.")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(TelefamPalette.textMuted(colorScheme))
-                                        .multilineTextAlignment(.center)
-                                        .padding(.horizontal, 28)
                                     Button(action: onBrowseContacts) {
-                                        Text("Browse Contacts")
-                                            .font(.system(size: 14, weight: .semibold))
+                                        Text("Friends")
+                                            .font(.system(size: 15, weight: .semibold))
                                             .foregroundColor(.white)
-                                            .padding(.horizontal, 20)
-                                            .frame(height: 44)
-                                            .background(accentColor)
+                                            .padding(.horizontal, 28)
+                                            .frame(minHeight: 48)
+                                            .background(TelefamPalette.crimson)
                                             .clipShape(Capsule())
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
                             } else {
-                                ForEach(chatStore.conversations) { conv in
+                                ForEach(sortedConversations) { conv in
                                     conversationRow(conv, accentColor: accentColor)
-                                    Divider().padding(.leading, 78).background(TelefamPalette.border(colorScheme).opacity(0.45))
+                                    Divider()
+                                        .padding(.leading, 82)
+                                        .background(colorScheme == .dark ? Color.white.opacity(0.08) : TelefamPalette.border(colorScheme).opacity(0.45))
                                 }
                             }
                         }
@@ -624,7 +596,7 @@ struct TelefamIosChatsHostView: View {
                     }
                 }
             }
-            .background(TelefamPalette.background(colorScheme))
+            .background(listBg)
 
             if let undo = chatStore.undoBanner {
                 HStack(spacing: 12) {
@@ -665,7 +637,7 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .close, color: TelefamPalette.textPrimary(colorScheme), size: 18)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             Text("\(ids.count)")
                 .font(.system(size: 16, weight: .bold))
@@ -676,7 +648,7 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .markUnread, color: TelefamPalette.textPrimary(colorScheme), size: 19)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             .accessibilityLabel(anyUnread ? "Mark read" : "Mark unread")
 
@@ -685,7 +657,7 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .mute, color: TelefamPalette.textPrimary(colorScheme), size: 19)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             .accessibilityLabel(allMuted ? "Unmute" : "Mute")
 
@@ -694,7 +666,7 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .archive, color: TelefamPalette.textPrimary(colorScheme), size: 19)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             .accessibilityLabel("Archive")
 
@@ -703,7 +675,7 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .block, color: TelefamPalette.crimson, size: 19)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             .accessibilityLabel("Block")
 
@@ -712,12 +684,12 @@ struct TelefamIosChatsHostView: View {
                 selectedConvIds.removeAll()
             } label: {
                 ChatSvgIcon(kind: .trash, color: TelefamPalette.crimson, size: 19)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 48, height: 48)
             }
             .accessibilityLabel("Delete")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .background(TelefamPalette.surface(colorScheme))
         .overlay(Divider(), alignment: .bottom)
     }
@@ -729,29 +701,55 @@ struct TelefamIosChatsHostView: View {
         let typingMode = conv.permissions.showTypingIndicator ? rawTypingMode : ""
         let isShowingTyping = (typingMode == "recording" || typingMode == "recording_voice" || typingMode == "typing")
         let isOwnLast = conv.lastSenderId == chatStore.currentUserId
+        let displayTitle = conv.peerDeleted
+            ? "Deleted Account"
+            : (conv.peerFullName.isEmpty ? "@\(conv.peerUsername)" : conv.peerFullName)
 
-        return HStack(spacing: 12) {
-            avatarCircle(
-                url: conv.peerAvatarUrl,
-                name: conv.peerFullName.isEmpty ? conv.peerUsername : conv.peerFullName,
-                isOnline: conv.isOnline && conv.permissions.showOnlineIndicator,
-                size: 52
-            )
+        return HStack(spacing: 14) {
+            if conv.peerDeleted {
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.588, blue: 0.212))
+                        .frame(width: 54, height: 54)
+                    Image(systemName: "person.fill.xmark")
+                        .font(.system(size: 23, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+            } else {
+                avatarCircle(
+                    url: conv.peerAvatarUrl,
+                    name: conv.peerFullName.isEmpty ? conv.peerUsername : conv.peerFullName,
+                    isOnline: conv.isOnline && conv.permissions.showOnlineIndicator,
+                    size: 54
+                )
+            }
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(conv.peerFullName.isEmpty ? "@\(conv.peerUsername)" : conv.peerFullName)
+                HStack(spacing: 5) {
+                    Text(displayTitle)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(TelefamPalette.textPrimary(colorScheme))
                         .lineLimit(1)
 
+                    if !conv.peerDeleted && !conv.peerVerificationTier.isEmpty {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(
+                                conv.peerVerificationTier.lowercased() == "gold" || conv.peerVerificationTier.lowercased() == "pro"
+                                    ? Color(red: 0.96, green: 0.65, blue: 0.14)
+                                    : (conv.peerVerificationTier.lowercased() == "creator" || conv.peerVerificationTier.lowercased() == "red"
+                                        ? TelefamPalette.crimson
+                                        : Color(red: 0.20, green: 0.56, blue: 0.98))
+                            )
+                    }
+
                     if conv.isMuted {
-                        ChatSvgIcon(kind: .mute, color: TelefamPalette.textMuted(colorScheme), size: 14)
+                        ChatSvgIcon(kind: .mute, color: TelefamPalette.textMuted(colorScheme), size: 13)
                     }
 
                     Spacer()
 
-                    if isOwnLast && !conv.lastMessageId.isEmpty && !isShowingTyping {
+                    if isOwnLast && !conv.lastMessageId.isEmpty && !isShowingTyping && !conv.peerDeleted {
                         DeliveryTickBadge(
                             status: conv.lastDeliveryStatus,
                             peerAvatarUrl: conv.peerAvatarUrl,
@@ -762,25 +760,25 @@ struct TelefamIosChatsHostView: View {
                         )
                     }
 
-                    Text(formatCompactChatTime(conv.lastMessageAtMs))
-                        .font(.system(size: 12))
+                    Text(formatCompactChatDateOrTime(conv.lastMessageAtMs))
+                        .font(.system(size: 12.5))
                         .foregroundColor(conv.unreadCount > 0 ? accentColor : TelefamPalette.textMuted(colorScheme))
                 }
 
                 HStack(spacing: 8) {
                     if typingMode == "recording" || typingMode == "recording_voice" {
                         Text("recording voice...")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundColor(accentColor)
                             .lineLimit(1)
                     } else if typingMode == "typing" {
                         Text("typing...")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundColor(accentColor)
                             .lineLimit(1)
                     } else {
-                        Text(conv.lastMessagePreviewPlain.isEmpty ? "Start encrypted chat" : conv.lastMessagePreviewPlain)
-                            .font(.system(size: 13.5, weight: conv.unreadCount > 0 ? .semibold : .regular))
+                        Text(conv.lastMessagePreviewPlain)
+                            .font(.system(size: 14, weight: conv.unreadCount > 0 ? .semibold : .regular))
                             .foregroundColor(conv.unreadCount > 0 ? TelefamPalette.textPrimary(colorScheme) : TelefamPalette.textMuted(colorScheme))
                             .lineLimit(1)
                     }
@@ -819,6 +817,14 @@ struct TelefamIosChatsHostView: View {
             if isSelected { selectedConvIds.remove(conv.conversationId) }
             else { selectedConvIds.insert(conv.conversationId) }
         }
+    }
+
+    private func formatCompactChatDateOrTime(_ epochMs: Int64) -> String {
+        guard epochMs > 0 else { return "" }
+        let d = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM.yy"
+        return f.string(from: d)
     }
 
     private func searchResultsScroll(accentColor: Color, bottomPad: CGFloat) -> some View {

@@ -216,6 +216,7 @@ data class DesktopChatThemeSpec(
   val accentStartHex: Long,
   val accentEndHex: Long,
   val selectionHex: Long,
+  val wallpaperBaseName: String? = null,
 )
 
 data class DesktopChatBubbleColorOption(
@@ -230,19 +231,30 @@ data class DesktopChatBubbleColorOption(
 data class DesktopChatPrivacySettings(
   val messageRequests: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
   val whoCanCall: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
-  val whoCanScreenshot: DesktopChatAudienceOption = DesktopChatAudienceOption.NOBODY,
-  val whoCanShareChats: DesktopChatAudienceOption = DesktopChatAudienceOption.NOBODY,
-  val whoCanCopyMessages: DesktopChatAudienceOption = DesktopChatAudienceOption.NOBODY,
+  val whoCanScreenshot: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
+  val whoCanShareChats: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
+  val whoCanCopyMessages: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
   val whoCanDownloadMedia: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
   val chatThemeId: String = "none",
   val bubbleColorId: String = "cyan",
   val readReceipts: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
-  val typingIndicators: DesktopChatAudienceOption = DesktopChatAudienceOption.NOBODY,
-  val onlineIndicators: DesktopChatAudienceOption = DesktopChatAudienceOption.NOBODY,
+  val typingIndicators: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
+  val onlineIndicators: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
+  val lastSeen: DesktopChatAudienceOption = DesktopChatAudienceOption.ANYONE,
   val updatedAtMs: Long = 0L,
 )
 
 object DesktopChatPrivacyCatalog {
+  val audienceOptionsAnyoneFriends: List<DesktopChatAudienceOption> = listOf(
+    DesktopChatAudienceOption.ANYONE,
+    DesktopChatAudienceOption.FRIENDS,
+  )
+
+  val audienceOptionsAnyoneNobody: List<DesktopChatAudienceOption> = listOf(
+    DesktopChatAudienceOption.ANYONE,
+    DesktopChatAudienceOption.NOBODY,
+  )
+
   val audienceOptions4: List<DesktopChatAudienceOption> = listOf(
     DesktopChatAudienceOption.ANYONE,
     DesktopChatAudienceOption.FRIENDS,
@@ -258,6 +270,10 @@ object DesktopChatPrivacyCatalog {
 
   val themes: List<DesktopChatThemeSpec> = listOf(
     DesktopChatThemeSpec("none", "Default", DesktopChatPatternKind.CLEAN, 0xFFF9FAFB, 0xFF0E1014, 0.04f, 0.04f, 0xFFD91E2A, 0xFFE11319, 0xFFD91E2A),
+    DesktopChatThemeSpec("doodle_crimson", "Red Doodle", DesktopChatPatternKind.TELEFAM, 0xFFFFFFFF, 0xFF050507, 0.14f, 0.14f, 0xFFD91E2A, 0xFFEF233C, 0xFFEF4444, wallpaperBaseName = "bg_chat_doodle_crimson"),
+    DesktopChatThemeSpec("doodle_amber", "Orange Doodle", DesktopChatPatternKind.FIRESIDE, 0xFFFFFFFF, 0xFF070503, 0.14f, 0.14f, 0xFFEA580C, 0xFFF97316, 0xFFFB923C, wallpaperBaseName = "bg_chat_doodle_amber"),
+    DesktopChatThemeSpec("doodle_rose", "Pink Doodle", DesktopChatPatternKind.ROMANCE, 0xFFFFFFFF, 0xFF070306, 0.14f, 0.14f, 0xFFDB2777, 0xFFEC4899, 0xFFF472B6, wallpaperBaseName = "bg_chat_doodle_rose"),
+    DesktopChatThemeSpec("doodle_violet", "Violet Blue", DesktopChatPatternKind.COSMIC, 0xFFFFFFFF, 0xFF05040A, 0.14f, 0.14f, 0xFF7C3AED, 0xFF2563EB, 0xFF8B5CF6, wallpaperBaseName = "bg_chat_doodle_violet"),
     DesktopChatThemeSpec("classic_home", "Cozy Home", DesktopChatPatternKind.HOME, 0xFFEAF3FC, 0xFF0C1219, 0.14f, 0.14f, 0xFF0EA5E9, 0xFF0284C7, 0xFF38BDF8),
     DesktopChatThemeSpec("spring_meadow", "Spring Meadow", DesktopChatPatternKind.MEADOW, 0xFFEAF5EE, 0xFF0C140E, 0.16f, 0.15f, 0xFF16A34A, 0xFF22C55E, 0xFF7ED957),
     DesktopChatThemeSpec("arctic_snow", "Arctic Frost", DesktopChatPatternKind.WINTER, 0xFFEBF3F9, 0xFF0B131A, 0.15f, 0.14f, 0xFF2B7A9E, 0xFF5BA4CF, 0xFF60A5FA),

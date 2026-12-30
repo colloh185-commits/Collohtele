@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum IosChatAudienceField: String, Identifiable {
     case messageRequests
@@ -10,38 +11,30 @@ private enum IosChatAudienceField: String, Identifiable {
     case readReceipts
     case typingIndicators
     case onlineIndicators
+    case lastSeen
 
     var id: String { rawValue }
 
-    var allowContacts: Bool {
+    var usesFriendsOption: Bool {
         self == .messageRequests || self == .whoCanCall
+    }
+
+    var isPremiumGated: Bool {
+        self == .whoCanScreenshot || self == .whoCanCopyMessages
     }
 
     var title: String {
         switch self {
-        case .messageRequests: return "Message Requests"
-        case .whoCanCall: return "Who Can Call Me"
-        case .whoCanScreenshot: return "Who Can Screenshot Chats"
-        case .whoCanShareChats: return "Who Can ShareChats"
-        case .whoCanCopyMessages: return "Who Can Copy Messages"
-        case .whoCanDownloadMedia: return "Who Can Download My Media"
-        case .readReceipts: return "Read Receipts"
-        case .typingIndicators: return "Typing Indicators"
-        case .onlineIndicators: return "Online Indicators"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .messageRequests: return "Set who can send you message requests."
-        case .whoCanCall: return "Control who can call you."
-        case .whoCanScreenshot: return "Choose who can take screenshots of your chats."
-        case .whoCanShareChats: return "Control who can share your chats."
-        case .whoCanCopyMessages: return "Control who can copy your messages."
-        case .whoCanDownloadMedia: return "Control who can download your photos, videos and files."
-        case .readReceipts: return "Control who can see if you read messages."
-        case .typingIndicators: return "Control who can see when you are typing."
-        case .onlineIndicators: return "Control who can see when you are online."
+        case .messageRequests: return "Who can text me"
+        case .whoCanCall: return "Who can call me"
+        case .whoCanScreenshot: return "Who can screenshot chats"
+        case .whoCanShareChats: return "Who can forward messages"
+        case .whoCanCopyMessages: return "Who can copy message"
+        case .whoCanDownloadMedia: return "Who can save media"
+        case .readReceipts: return "Read receipts"
+        case .typingIndicators: return "Typing indicators"
+        case .onlineIndicators: return "Online indicators"
+        case .lastSeen: return "Last seen"
         }
     }
 }
@@ -51,6 +44,8 @@ struct TelefamIosChatPrivacyAndThemesView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var settingsStore: TelefamIosSettingsStore
     var previewSenderName: String = "Telefam"
+    var isCreatorOrPro: Bool = false
+    var onOpenGetVerified: () -> Void = {}
 
     @State private var pickingField: IosChatAudienceField? = nil
 
@@ -59,7 +54,7 @@ struct TelefamIosChatPrivacyAndThemesView: View {
     }
 
     private var isDark: Bool { colorScheme == .dark }
-    private var sheetBg: Color { isDark ? Color(red: 0.055, green: 0.059, blue: 0.075) : Color(red: 0.965, green: 0.969, blue: 0.980) }
+    private var sheetBg: Color { isDark ? Color(red: 0.055, green: 0.055, blue: 0.063) : Color(red: 0.965, green: 0.969, blue: 0.980) }
     private var cardBg: Color { isDark ? Color(red: 0.090, green: 0.094, blue: 0.118) : .white }
     private var cardBorder: Color { isDark ? Color(red: 0.149, green: 0.157, blue: 0.192) : Color(red: 0.898, green: 0.906, blue: 0.922) }
     private var titleColor: Color { isDark ? Color(red: 0.957, green: 0.961, blue: 0.973) : Color(red: 0.078, green: 0.082, blue: 0.102) }
@@ -70,29 +65,26 @@ struct TelefamIosChatPrivacyAndThemesView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
                     Button {
                         dismiss()
                     } label: {
                         Image(systemName: "arrow.left")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 44, height: 44, alignment: .leading)
+                            .frame(width: 48, height: 48, alignment: .leading)
                     }
                     .accessibilityLabel("Back")
 
                     Text("Privacy")
-                        .font(.system(size: 26, weight: .bold))
+                        .font(.system(size: 24, weight: .bold))
                         .foregroundColor(.white)
 
-                    Text("Control who can interact with you and your messages.")
-                        .font(.system(size: 13.5))
-                        .foregroundColor(.white.opacity(0.92))
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 18)
+                .padding(.bottom, 14)
                 .background(TelefamPalette.crimson)
 
                 ScrollView {
@@ -100,32 +92,47 @@ struct TelefamIosChatPrivacyAndThemesView: View {
                         audienceRow(
                             field: .messageRequests,
                             symbol: "text.bubble.fill",
-                            value: TelefamChatAudienceOption.fromApi(state.messageRequests, allowContacts: true).label
+                            value: TelefamChatAudienceOption.fromApi(state.messageRequests, allowContacts: false, fallback: .anyone).label
                         )
                         audienceRow(
                             field: .whoCanCall,
                             symbol: "phone.fill",
-                            value: TelefamChatAudienceOption.fromApi(state.whoCanCall, allowContacts: true).label
+                            value: TelefamChatAudienceOption.fromApi(state.whoCanCall, allowContacts: false, fallback: .anyone).label
                         )
                         audienceRow(
-                            field: .whoCanScreenshot,
-                            symbol: "iphone",
-                            value: TelefamChatAudienceOption.fromApi(state.whoCanScreenshot, allowContacts: false, fallback: .nobody).label
+                            field: .onlineIndicators,
+                            symbol: "eye.fill",
+                            value: TelefamChatAudienceOption.fromApi(state.onlineIndicators, allowContacts: false, fallback: .anyone).label
                         )
                         audienceRow(
-                            field: .whoCanShareChats,
-                            symbol: "point.3.connected.trianglepath.dotted",
-                            value: TelefamChatAudienceOption.fromApi(state.whoCanShareChats, allowContacts: false, fallback: .nobody).label
+                            field: .typingIndicators,
+                            symbol: "ellipsis.bubble.fill",
+                            value: TelefamChatAudienceOption.fromApi(state.typingIndicators, allowContacts: false, fallback: .anyone).label
                         )
                         audienceRow(
-                            field: .whoCanCopyMessages,
-                            symbol: "doc.on.doc.fill",
-                            value: TelefamChatAudienceOption.fromApi(state.whoCanCopyMessages, allowContacts: false, fallback: .nobody).label
+                            field: .lastSeen,
+                            symbol: "clock.fill",
+                            value: TelefamChatAudienceOption.fromApi(state.lastSeen, allowContacts: false, fallback: .anyone).label
                         )
                         audienceRow(
                             field: .whoCanDownloadMedia,
                             symbol: "arrow.down.to.line",
                             value: TelefamChatAudienceOption.fromApi(state.whoCanDownloadMedia, allowContacts: false, fallback: .anyone).label
+                        )
+                        audienceRow(
+                            field: .whoCanCopyMessages,
+                            symbol: "doc.on.doc.fill",
+                            value: TelefamChatAudienceOption.fromApi(state.whoCanCopyMessages, allowContacts: false, fallback: .anyone).label
+                        )
+                        audienceRow(
+                            field: .whoCanShareChats,
+                            symbol: "arrowshape.turn.up.right.fill",
+                            value: TelefamChatAudienceOption.fromApi(state.whoCanShareChats, allowContacts: false, fallback: .anyone).label
+                        )
+                        audienceRow(
+                            field: .whoCanScreenshot,
+                            symbol: "iphone",
+                            value: TelefamChatAudienceOption.fromApi(state.whoCanScreenshot, allowContacts: false, fallback: .anyone).label
                         )
 
                         NavigationLink(value: TelefamChatPrivacyRoute.chatsTheme) {
@@ -142,16 +149,6 @@ struct TelefamIosChatPrivacyAndThemesView: View {
                             field: .readReceipts,
                             symbol: "checkmark.rectangle.stack.fill",
                             value: TelefamChatAudienceOption.fromApi(state.readReceipts, allowContacts: false, fallback: .anyone).label
-                        )
-                        audienceRow(
-                            field: .typingIndicators,
-                            symbol: "ellipsis.bubble.fill",
-                            value: TelefamChatAudienceOption.fromApi(state.typingIndicators, allowContacts: false, fallback: .nobody).label
-                        )
-                        audienceRow(
-                            field: .onlineIndicators,
-                            symbol: "eye.fill",
-                            value: TelefamChatAudienceOption.fromApi(state.onlineIndicators, allowContacts: false, fallback: .nobody).label
                         )
                     }
                     .frame(maxWidth: 720)
@@ -174,14 +171,18 @@ struct TelefamIosChatPrivacyAndThemesView: View {
             }
             .sheet(item: $pickingField) { field in
                 audiencePickerSheet(for: field)
-                    .presentationDetents([.medium])
+                    .presentationDetents([.fraction(0.34)])
             }
         }
     }
 
     private func audienceRow(field: IosChatAudienceField, symbol: String, value: String) -> some View {
         Button {
-            pickingField = field
+            if field.isPremiumGated && !isCreatorOrPro {
+                onOpenGetVerified()
+            } else {
+                pickingField = field
+            }
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: symbol)
@@ -191,14 +192,21 @@ struct TelefamIosChatPrivacyAndThemesView: View {
                     .background(badgeBg)
                     .clipShape(Circle())
 
-                VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
                     Text(field.title)
-                        .font(.system(size: 15.5, weight: .bold))
+                        .font(.system(size: 15.5, weight: .semibold))
                         .foregroundColor(titleColor)
-                    Text(field.subtitle)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(subtitleColor)
-                        .multilineTextAlignment(.leading)
+                        .lineLimit(1)
+
+                    if field.isPremiumGated {
+                        Text("PRO")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(Color(red: 0.96, green: 0.65, blue: 0.14))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(red: 0.96, green: 0.65, blue: 0.14).opacity(0.16))
+                            .clipShape(Capsule())
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -212,6 +220,7 @@ struct TelefamIosChatPrivacyAndThemesView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
+            .frame(minHeight: 60)
             .background(cardBg)
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(cardBorder, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -229,15 +238,10 @@ struct TelefamIosChatPrivacyAndThemesView: View {
                 .background(badgeBg)
                 .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Chats Theme")
-                    .font(.system(size: 15.5, weight: .bold))
-                    .foregroundColor(titleColor)
-                Text("Choose your chat background theme.")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(subtitleColor)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Chats Theme")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundColor(titleColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             if activeTheme.themeId == "none" {
                 ZStack {
@@ -274,6 +278,7 @@ struct TelefamIosChatPrivacyAndThemesView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
+        .frame(minHeight: 60)
         .background(cardBg)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(cardBorder, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -290,15 +295,10 @@ struct TelefamIosChatPrivacyAndThemesView: View {
                 .background(badgeBg)
                 .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Message Bubbles Colour")
-                    .font(.system(size: 15.5, weight: .bold))
-                    .foregroundColor(titleColor)
-                Text("Choose the colour of your message bubbles.")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(subtitleColor)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Bubble Color")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundColor(titleColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             Circle()
                 .fill(swatch)
@@ -310,13 +310,16 @@ struct TelefamIosChatPrivacyAndThemesView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
+        .frame(minHeight: 60)
         .background(cardBg)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(cardBorder, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
     private func audiencePickerSheet(for field: IosChatAudienceField) -> some View {
-        let options = field.allowContacts ? TelefamChatPrivacyCatalog.audienceOptions4 : TelefamChatPrivacyCatalog.audienceOptions3
+        let options = field.usesFriendsOption
+            ? TelefamChatPrivacyCatalog.audienceOptionsAnyoneFriends
+            : TelefamChatPrivacyCatalog.audienceOptionsAnyoneNobody
         let currentRaw: String = {
             switch field {
             case .messageRequests: return state.messageRequests
@@ -328,47 +331,43 @@ struct TelefamIosChatPrivacyAndThemesView: View {
             case .readReceipts: return state.readReceipts
             case .typingIndicators: return state.typingIndicators
             case .onlineIndicators: return state.onlineIndicators
+            case .lastSeen: return state.lastSeen
             }
         }()
-        let current = TelefamChatAudienceOption.fromApi(currentRaw, allowContacts: field.allowContacts)
+        let current = TelefamChatAudienceOption.fromApi(currentRaw, allowContacts: false, fallback: .anyone)
 
         return NavigationStack {
             List {
-                Section {
-                    Text(field.subtitle)
-                        .font(.system(size: 13.5))
-                        .foregroundColor(.secondary)
-                }
-                Section {
-                    ForEach(options) { opt in
-                        Button {
-                            var updated = state
-                            switch field {
-                            case .messageRequests: updated.messageRequests = opt.rawValue
-                            case .whoCanCall: updated.whoCanCall = opt.rawValue
-                            case .whoCanScreenshot: updated.whoCanScreenshot = opt.rawValue
-                            case .whoCanShareChats: updated.whoCanShareChats = opt.rawValue
-                            case .whoCanCopyMessages: updated.whoCanCopyMessages = opt.rawValue
-                            case .whoCanDownloadMedia: updated.whoCanDownloadMedia = opt.rawValue
-                            case .readReceipts: updated.readReceipts = opt.rawValue
-                            case .typingIndicators: updated.typingIndicators = opt.rawValue
-                            case .onlineIndicators: updated.onlineIndicators = opt.rawValue
-                            }
-                            pickingField = nil
-                            Task { await settingsStore.saveChatPrivacy(updated) }
-                        } label: {
-                            HStack {
-                                Text(opt.label)
-                                    .font(.system(size: 16, weight: opt == current ? .bold : .regular))
-                                    .foregroundColor(opt == current ? TelefamPalette.crimson : .primary)
-                                Spacer()
-                                if opt == current {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(TelefamPalette.crimson)
-                                }
+                ForEach(options) { opt in
+                    Button {
+                        var updated = state
+                        switch field {
+                        case .messageRequests: updated.messageRequests = opt.rawValue
+                        case .whoCanCall: updated.whoCanCall = opt.rawValue
+                        case .whoCanScreenshot: updated.whoCanScreenshot = opt.rawValue
+                        case .whoCanShareChats: updated.whoCanShareChats = opt.rawValue
+                        case .whoCanCopyMessages: updated.whoCanCopyMessages = opt.rawValue
+                        case .whoCanDownloadMedia: updated.whoCanDownloadMedia = opt.rawValue
+                        case .readReceipts: updated.readReceipts = opt.rawValue
+                        case .typingIndicators: updated.typingIndicators = opt.rawValue
+                        case .onlineIndicators: updated.onlineIndicators = opt.rawValue
+                        case .lastSeen: updated.lastSeen = opt.rawValue
+                        }
+                        pickingField = nil
+                        Task { await settingsStore.saveChatPrivacy(updated) }
+                    } label: {
+                        HStack {
+                            Text(opt.label)
+                                .font(.system(size: 16, weight: opt == current ? .bold : .regular))
+                                .foregroundColor(opt == current ? TelefamPalette.crimson : .primary)
+                            Spacer()
+                            if opt == current {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(TelefamPalette.crimson)
                             }
                         }
+                        .frame(minHeight: 44)
                     }
                 }
             }
@@ -520,6 +519,15 @@ struct TelefamIosChatsThemePickerView: View {
                             .font(.system(size: 10.5, weight: selected ? .bold : .medium))
                             .foregroundColor(isDark ? Color(red: 0.95, green: 0.96, blue: 0.97) : Color(red: 0.08, green: 0.08, blue: 0.10))
                             .lineLimit(1)
+                            .padding(.horizontal, theme.wallpaperBaseName != nil ? 6 : 0)
+                            .padding(.vertical, theme.wallpaperBaseName != nil ? 2 : 0)
+                            .background(
+                                Group {
+                                    if theme.wallpaperBaseName != nil {
+                                        Capsule().fill(isDark ? Color.black.opacity(0.62) : Color.white.opacity(0.84))
+                                    }
+                                }
+                            )
                     }
                 }
                 .padding(8)
@@ -781,9 +789,41 @@ struct TelefamIosChatWallpaperView: View {
         )
     }
 
+    private static var cachedImages: [String: UIImage] = [:]
+
+    private static func loadWallpaperImage(baseName: String, isDark: Bool) -> UIImage? {
+        let assetName = "\(baseName)_\(isDark ? "dark" : "light")"
+        if let hit = cachedImages[assetName] {
+            return hit
+        }
+        let img: UIImage? = UIImage(named: assetName)
+            ?? Bundle.main.url(forResource: assetName, withExtension: "jpg", subdirectory: "ChatWallpapers")
+                .flatMap { UIImage(contentsOfFile: $0.path) }
+            ?? Bundle.main.url(forResource: assetName, withExtension: "jpg")
+                .flatMap { UIImage(contentsOfFile: $0.path) }
+        if let img = img {
+            cachedImages[assetName] = img
+        }
+        return img
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         let baseHex = isDark ? theme.darkBgHex : theme.lightBgHex
+        if let baseName = theme.wallpaperBaseName,
+           let uiImage = Self.loadWallpaperImage(baseName: baseName, isDark: isDark) {
+            ZStack {
+                TelefamChatPrivacyCatalog.color(baseHex)
+                GeometryReader { geo in
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                (isDark ? Color.black.opacity(0.14) : Color.white.opacity(0.08))
+            }
+        } else {
         let gradTopLeft = blendHex(baseHex, theme.accentStartHex, ratio: 0.0)
         let gradMid = blendHex(baseHex, theme.accentStartHex, ratio: isDark ? 0.08 : 0.07)
         let gradBottomRight = blendHex(baseHex, theme.accentEndHex, ratio: isDark ? 0.16 : 0.13)
@@ -893,6 +933,7 @@ struct TelefamIosChatWallpaperView: View {
                     }
                 }
             }
+        }
         }
     }
 

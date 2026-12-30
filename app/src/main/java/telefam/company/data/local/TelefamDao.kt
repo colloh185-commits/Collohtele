@@ -350,8 +350,20 @@ interface TelefamDao {
   suspend fun upsertSignalKeyState(state: SignalKeyStateEntity)
 
   // 1-on-1 Conversations (reactive list + long-press actions + search)
-  @Query("SELECT * FROM chat_conversations WHERE isDeletedLocally = 0 AND isArchived = 0 ORDER BY lastMessageAtMs DESC, updatedAtMs DESC")
+  @Query("SELECT * FROM chat_conversations WHERE isDeletedLocally = 0 AND isArchived = 0 AND requestStatus NOT IN ('pending_in', 'declined', 'blocked') ORDER BY lastMessageAtMs DESC, updatedAtMs DESC")
   fun observeActiveConversations(): Flow<List<ChatConversationEntity>>
+
+  @Query("SELECT * FROM chat_conversations WHERE isDeletedLocally = 0 AND isArchived = 1 AND requestStatus NOT IN ('pending_in', 'declined', 'blocked') ORDER BY lastMessageAtMs DESC, updatedAtMs DESC")
+  fun observeArchivedConversations(): Flow<List<ChatConversationEntity>>
+
+  @Query("SELECT * FROM chat_conversations WHERE isDeletedLocally = 0 AND requestStatus = 'pending_in' ORDER BY lastMessageAtMs DESC, updatedAtMs DESC")
+  fun observeMessageRequests(): Flow<List<ChatConversationEntity>>
+
+  @Query("SELECT COUNT(*) FROM chat_conversations WHERE isDeletedLocally = 0 AND requestStatus = 'pending_in'")
+  fun observePendingRequestCount(): Flow<Int>
+
+  @Query("UPDATE chat_conversations SET requestStatus = :status WHERE conversationId = :conversationId")
+  suspend fun setConversationRequestStatus(conversationId: String, status: String)
 
   @Query("SELECT * FROM chat_conversations WHERE isDeletedLocally = 0 ORDER BY lastMessageAtMs DESC, updatedAtMs DESC")
   suspend fun getAllActiveConversations(): List<ChatConversationEntity>

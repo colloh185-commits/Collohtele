@@ -896,104 +896,186 @@ private struct TelefamIosStarsHubView: View {
     let onOpenSenderProfile: (String) -> Void
 
     @State private var selectedTab: Int = 0
+    @State private var historyFilter: String = "all" // all | received | sent
+
+    private var filteredTransactions: [IosStarTx] {
+        switch historyFilter {
+        case "received": return starsStore.transactions.filter { $0.direction == "received" }
+        case "sent": return starsStore.transactions.filter { $0.direction == "sent" }
+        default: return starsStore.transactions
+        }
+    }
+
+    private var pendingIntent: IosStarPaymentIntent? {
+        starsStore.pendingIntents.first(where: { !$0.credited && $0.status.lowercased() == "pending" })
+            ?? starsStore.pendingCheckoutIntent.flatMap { (!$0.credited && $0.status.lowercased() == "pending") ? $0 : nil }
+    }
 
     var body: some View {
-        let bg = colorScheme == .dark ? TelefamPalette.darkBackground : Color(red: 0.965, green: 0.969, blue: 0.980)
-        let cardBg = colorScheme == .dark ? TelefamPalette.darkSurface : Color.white
-        let border = colorScheme == .dark ? TelefamPalette.darkBorder : Color(red: 0.906, green: 0.922, blue: 0.945)
+        let isDark = colorScheme == .dark
+        let bg = isDark ? Color(red: 0.039, green: 0.043, blue: 0.055) : Color(red: 0.953, green: 0.961, blue: 0.976)
+        let cardBg = isDark ? Color(red: 0.075, green: 0.086, blue: 0.110) : Color.white
+        let border = isDark ? Color(red: 0.122, green: 0.141, blue: 0.176) : Color(red: 0.886, green: 0.910, blue: 0.941)
+        let metricBg = isDark ? Color(red: 0.102, green: 0.118, blue: 0.149) : Color(red: 0.945, green: 0.961, blue: 0.976)
+        let receivedGreen = isDark ? Color(red: 0.133, green: 0.773, blue: 0.369) : Color(red: 0.082, green: 0.502, blue: 0.239)
+        let sentRed = isDark ? Color(red: 0.937, green: 0.267, blue: 0.267) : iosStarRed
+        let textPrimary = TelefamPalette.textPrimary(colorScheme)
+        let textMuted = TelefamPalette.textMuted(colorScheme)
 
         VStack(spacing: 0) {
-            IosStarsCrimsonBar(title: "Stars", onBack: { starsStore.navigateBack() }) {
+            // Minimal header matching reference
+            HStack(spacing: 8) {
+                Button {
+                    starsStore.navigateBack()
+                } label: {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(textPrimary)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+
+                Text("Stars")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(textPrimary)
+
+                Spacer()
+
                 Button {
                     starsStore.refreshSummary(silent: false)
                 } label: {
                     Text(starsStore.isLoadingSummary ? "Syncing" : "Refresh")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color(red: 0.663, green: 0.071, blue: 0.094))
-                        .clipShape(Capsule())
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(textPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .overlay(Capsule().stroke(border, lineWidth: 1))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(starsStore.isLoadingSummary)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(spacing: 14) {
-                        HStack(spacing: 12) {
-                            TelefamIos3DAnimatedStar(size: 56, starAmount: max(100, starsStore.wallet.availableBalance))
+                VStack(alignment: .leading, spacing: 14) {
+                    // Hero Balance Card
+                    VStack(spacing: 16) {
+                        HStack(spacing: 14) {
+                            VStack(spacing: 2) {
+                                TelefamIos3DAnimatedStar(size: 54, starAmount: max(100, starsStore.wallet.availableBalance))
+                                Text("Telefam")
+                                    .font(.system(size: 11.5, weight: .heavy))
+                                    .foregroundColor(iosStarRed)
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Available Balance")
                                     .font(.system(size: 12.5))
-                                    .foregroundColor(.white.opacity(0.85))
+                                    .foregroundColor(textMuted)
                                 Text("\(IosStarsCatalog.formatComma(starsStore.wallet.availableBalance)) Stars")
-                                    .font(.system(size: 25, weight: .heavy))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 23, weight: .heavy))
+                                    .foregroundColor(textPrimary)
                                 Text(IosStarsCatalog.formatConvertedPrice(countryIso: starsStore.countryIso, stars: starsStore.wallet.availableBalance))
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.white.opacity(0.88))
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(textMuted)
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
                             Button {
                                 starsStore.openBuyStars(preselectedTier: 100)
                             } label: {
                                 Text("Buy Stars")
                                     .font(.system(size: 13.5, weight: .bold))
-                                    .foregroundColor(iosStarRed)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .background(Color.white)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 44)
+                                    .background(iosStarRed)
                                     .clipShape(Capsule())
                             }
+                            .buttonStyle(.plain)
                         }
 
                         HStack(spacing: 10) {
-                            statCard(title: "Stars Received", value: IosStarsCatalog.formatComma(starsStore.wallet.totalReceived))
-                            statCard(title: "Stars Sent", value: IosStarsCatalog.formatComma(starsStore.wallet.totalSent))
+                            statCard(
+                                title: "Stars Received",
+                                value: IosStarsCatalog.formatComma(starsStore.wallet.totalReceived),
+                                accent: receivedGreen,
+                                tileBg: metricBg,
+                                textMuted: textMuted
+                            )
+                            statCard(
+                                title: "Stars Sent",
+                                value: IosStarsCatalog.formatComma(starsStore.wallet.totalSent),
+                                accent: sentRed,
+                                tileBg: metricBg,
+                                textMuted: textMuted
+                            )
                         }
                     }
                     .padding(18)
-                    .background(LinearGradient(colors: [Color(red: 0.773, green: 0.075, blue: 0.106), iosStarRed], startPoint: .leading, endPoint: .trailing))
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .background(cardBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 22))
+                    .overlay(RoundedRectangle(cornerRadius: 22).stroke(border, lineWidth: 1))
 
-                    if let pending = starsStore.pendingIntents.first(where: { !$0.credited }) {
-                        HStack(spacing: 10) {
-                            IosFlatStarBadge(size: 34)
+                    // Pending Payment Recovery Banner
+                    if let pending = pendingIntent {
+                        let amountStr = !pending.gatewayAmountStr.isEmpty
+                            ? pending.gatewayAmountStr
+                            : IosStarsCatalog.formatMinorAmount(currencyCode: pending.localCurrency, amountMinor: pending.localAmountMinor)
+                        HStack(spacing: 12) {
+                            IosFlatStarBadge(size: 28)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Pending \(IosStarsCatalog.formatComma(pending.starAmount)) Stars (\(pending.provider.uppercased()))")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                Text("Ref: \(pending.providerReference)")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                Text("Pending · \(IosStarsCatalog.formatComma(pending.starAmount)) Stars")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(textPrimary)
+                                Text([pending.provider.capitalized, amountStr].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.system(size: 12))
+                                    .foregroundColor(textMuted)
+                                    .lineLimit(1)
                             }
                             Spacer()
                             Button {
                                 starsStore.verifyPendingPayment(silent: false)
                             } label: {
-                                Text("Verify")
+                                Text(starsStore.isVerifyingPayment ? "Checking" : "Verify Payment")
                                     .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(Color(red: 0.11, green: 0.08, blue: 0.0))
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(iosStarRed)
+                                    .frame(height: 38)
+                                    .background(Color(red: 0.984, green: 0.749, blue: 0.141))
                                     .clipShape(Capsule())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(starsStore.isVerifyingPayment)
                         }
                         .padding(14)
                         .background(cardBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(iosStarRed.opacity(0.35), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.984, green: 0.749, blue: 0.141).opacity(0.45), lineWidth: 1))
                     }
 
-                    HStack(spacing: 8) {
-                        tabChip(idx: 0, label: "Star Senders (\(starsStore.senders.count))", cardBg: cardBg, border: border)
-                        tabChip(idx: 1, label: "History (\(starsStore.transactions.count))", cardBg: cardBg, border: border)
+                    // Segmented Toggle: Senders | History
+                    HStack(spacing: 4) {
+                        segmentedTab(idx: 0, label: "Senders (\(starsStore.senders.count))", textMuted: textMuted)
+                        segmentedTab(idx: 1, label: "History (\(starsStore.transactions.count))", textMuted: textMuted)
                     }
+                    .padding(4)
+                    .background(cardBg)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(border, lineWidth: 1))
 
                     if selectedTab == 0 {
                         if starsStore.senders.isEmpty {
-                            emptyBox("No star senders yet", cardBg: cardBg, border: border)
+                            emptyOrbitCard(
+                                title: "No star senders yet",
+                                subtitle: "Supporters who send Stars to you will appear here in real time.",
+                                cardBg: cardBg,
+                                border: border,
+                                isDark: isDark
+                            )
                         } else {
                             ForEach(starsStore.senders) { sender in
                                 Button {
@@ -1011,8 +1093,8 @@ private struct TelefamIosStarsHubView: View {
                                                     fallbackInitials: initials.isEmpty ? "T" : initials
                                                 )
                                             } else {
-                                                Circle().fill(iosStarRed.opacity(0.16))
-                                                    .overlay(Text(initials.isEmpty ? "T" : initials).font(.system(size: 14, weight: .bold)).foregroundColor(iosStarRed))
+                                                Circle().fill(iosStarRed)
+                                                    .overlay(Text(initials.isEmpty ? "T" : initials).font(.system(size: 14, weight: .bold)).foregroundColor(.white))
                                             }
                                         }
                                         .frame(width: 44, height: 44)
@@ -1021,112 +1103,274 @@ private struct TelefamIosStarsHubView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(sender.senderName.isEmpty ? "@\(sender.senderUsername)" : sender.senderName)
                                                 .font(.system(size: 14.5, weight: .bold))
-                                                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                                                .foregroundColor(textPrimary)
+                                                .lineLimit(1)
                                             Text("@\(sender.senderUsername) · \(sender.giftsCount) \(sender.giftsCount == 1 ? "gift" : "gifts")")
                                                 .font(.system(size: 12))
-                                                .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                                .foregroundColor(textMuted)
+                                                .lineLimit(1)
                                         }
                                         Spacer()
-                                        HStack(spacing: 5) {
-                                            IosFlatStarBadge(size: 24)
-                                            Text(IosStarsCatalog.formatComma(sender.totalStars))
-                                                .font(.system(size: 15, weight: .bold))
-                                                .foregroundColor(iosStarRed)
+                                        HStack(spacing: 4) {
+                                            IosFlatStarBadge(size: 16)
+                                            Text("+\(IosStarsCatalog.formatComma(sender.totalStars))")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundColor(receivedGreen)
                                         }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(receivedGreen.opacity(0.14))
+                                        .clipShape(Capsule())
                                     }
                                     .padding(14)
                                     .background(cardBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(border, lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     } else {
-                        if starsStore.transactions.isEmpty {
-                            emptyBox("No star transactions yet", cardBg: cardBg, border: border)
+                        // Filter pills: All | Received | Sent
+                        HStack(spacing: 8) {
+                            ForEach([("all", "All"), ("received", "Received"), ("sent", "Sent")], id: \.0) { item in
+                                let active = historyFilter == item.0
+                                Button {
+                                    historyFilter = item.0
+                                } label: {
+                                    Text(item.1)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundColor(active ? .white : textMuted)
+                                        .padding(.horizontal, 16)
+                                        .frame(height: 38)
+                                        .background(active ? iosStarRed : cardBg)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(active ? Color.clear : border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                        }
+
+                        if filteredTransactions.isEmpty {
+                            let emptyTitle: String = {
+                                switch historyFilter {
+                                case "received": return "No received Stars yet"
+                                case "sent": return "No sent Stars yet"
+                                default: return "No transactions yet"
+                                }
+                            }()
+                            let emptySub: String = {
+                                switch historyFilter {
+                                case "received": return "Stars sent to your chats or comments will appear here."
+                                case "sent": return "Stars you send to creators and friends will appear here."
+                                default: return "Verified purchases and gifts appear here automatically."
+                                }
+                            }()
+                            emptyOrbitCard(
+                                title: emptyTitle,
+                                subtitle: emptySub,
+                                cardBg: cardBg,
+                                border: border,
+                                isDark: isDark
+                            )
                         } else {
-                            ForEach(starsStore.transactions) { tx in
+                            ForEach(filteredTransactions) { tx in
                                 let isCredit = tx.direction == "received" || tx.direction == "purchased"
                                 let title: String = {
                                     switch tx.direction {
-                                    case "purchased": return "Purchased Stars (\(tx.provider.capitalized))"
-                                    case "received": return "Received from \(tx.senderName.isEmpty ? tx.senderUsername : tx.senderName)"
-                                    case "sent": return "Sent to \(tx.recipientName.isEmpty ? tx.recipientUsername : tx.recipientName)"
+                                    case "purchased": return tx.provider.isEmpty ? "Purchase" : tx.provider.capitalized
+                                    case "received": return tx.senderName.isEmpty ? "@\(tx.senderUsername)" : tx.senderName
+                                    case "sent": return tx.recipientName.isEmpty ? "@\(tx.recipientUsername)" : tx.recipientName
                                     default: return "Stars"
                                     }
                                 }()
+                                let sourceTag = tx.direction == "purchased" ? "Purchase" : "Gift"
+                                let stLower = tx.status.lowercased()
+                                let statusLabel = (stLower == "completed" || stLower == "verified" || stLower == "success") ? "Verified" : tx.status.capitalized
+                                let statusColor = (stLower == "completed" || stLower == "verified" || stLower == "success") ? receivedGreen : (stLower == "pending" ? Color(red: 0.984, green: 0.749, blue: 0.141) : sentRed)
+                                let fiatText = tx.direction == "purchased" ? IosStarsCatalog.formatMinorAmount(currencyCode: tx.currency, amountMinor: tx.amountMinor) : ""
+
                                 HStack(spacing: 12) {
-                                    IosFlatStarBadge(size: 38)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    Circle()
+                                        .fill(isCredit ? Color(red: 0.984, green: 0.749, blue: 0.141).opacity(isDark ? 0.14 : 0.22) : sentRed.opacity(0.14))
+                                        .frame(width: 40, height: 40)
+                                        .overlay(IosFlatStarBadge(size: 22))
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(title)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(TelefamPalette.textPrimary(colorScheme))
-                                        Text("\(formatCompactChatTime(tx.createdAtMs)) · \(tx.status.capitalized)")
-                                            .font(.system(size: 12))
-                                            .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(textPrimary)
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text(sourceTag)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundColor(textMuted)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(metricBg)
+                                                .clipShape(Capsule())
+                                            Text(statusLabel)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundColor(statusColor)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(statusColor.opacity(0.14))
+                                                .clipShape(Capsule())
+                                            Text(formatCompactChatTime(tx.createdAtMs))
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(textMuted)
+                                                .lineLimit(1)
+                                        }
                                     }
                                     Spacer()
-                                    Text("\(isCredit ? "+" : "-")\(IosStarsCatalog.formatComma(tx.starAmount))")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(isCredit ? Color(red: 0.082, green: 0.502, blue: 0.239) : iosStarRed)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text("\(isCredit ? "+" : "-")\(IosStarsCatalog.formatComma(tx.starAmount))")
+                                            .font(.system(size: 14.5, weight: .heavy))
+                                            .foregroundColor(isCredit ? receivedGreen : sentRed)
+                                        if !fiatText.isEmpty {
+                                            Text(fiatText)
+                                                .font(.system(size: 11))
+                                                .foregroundColor(textMuted)
+                                        }
+                                    }
                                 }
                                 .padding(14)
                                 .background(cardBg)
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(border, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
                             }
                         }
                     }
                 }
                 .frame(maxWidth: 740)
-                .padding(16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity)
             }
         }
         .background(bg.ignoresSafeArea())
     }
 
-    private func statCard(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func statCard(title: String, value: String, accent: Color, tileBg: Color, textMuted: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.82))
-            Text(value)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(textMuted)
+            HStack(spacing: 6) {
+                IosFlatStarBadge(size: 16)
+                Text(value)
+                    .font(.system(size: 16.5, weight: .bold))
+                    .foregroundColor(accent)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.white.opacity(0.14))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(tileBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func tabChip(idx: Int, label: String, cardBg: Color, border: Color) -> some View {
+    private func segmentedTab(idx: Int, label: String, textMuted: Color) -> some View {
         let active = selectedTab == idx
         return Button {
             selectedTab = idx
         } label: {
             Text(label)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(active ? .white : TelefamPalette.textPrimary(colorScheme))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(active ? iosStarRed : cardBg)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundColor(active ? .white : textMuted)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(active ? iosStarRed : Color.clear)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(active ? Color.clear : border, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
 
-    private func emptyBox(_ text: String, cardBg: Color, border: Color) -> some View {
-        Text(text)
-            .font(.system(size: 14))
-            .foregroundColor(TelefamPalette.textMuted(colorScheme))
-            .frame(maxWidth: .infinity)
-            .padding(28)
-            .background(cardBg)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(border, lineWidth: 1))
+    private func emptyOrbitCard(title: String, subtitle: String, cardBg: Color, border: Color, isDark: Bool) -> some View {
+        VStack(spacing: 10) {
+            IosStarsHeroOrbitView(isDark: isDark)
+                .frame(height: 164)
+                .frame(maxWidth: .infinity)
+            Text(title)
+                .font(.system(size: 16.5, weight: .bold))
+                .foregroundColor(TelefamPalette.textPrimary(colorScheme))
+                .multilineTextAlignment(.center)
+            Text(subtitle)
+                .font(.system(size: 13))
+                .foregroundColor(TelefamPalette.textMuted(colorScheme))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 300)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 28)
+        .background(cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(border, lineWidth: 1))
+    }
+}
+
+private struct IosStarsHeroOrbitView: View {
+    let isDark: Bool
+    @State private var orbitAngle: Double = 0
+
+    var body: some View {
+        ZStack {
+            if !isDark {
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(red: 0.051, green: 0.063, blue: 0.086))
+            }
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2
+                let glow = RadialGradient(
+                    colors: [
+                        Color(red: 0.984, green: 0.749, blue: 0.141).opacity(0.32),
+                        Color(red: 0.851, green: 0.467, blue: 0.024).opacity(0.10),
+                        Color.clear
+                    ],
+                    center: .center,
+                    startRadius: 8,
+                    endRadius: min(size.width, size.height) * 0.56
+                )
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - 120, y: cy - 80, width: 240, height: 160)), with: .radialGradient(Gradient(colors: [Color(red: 0.984, green: 0.749, blue: 0.141).opacity(0.32), Color.clear]), center: CGPoint(x: cx, y: cy), startRadius: 6, endRadius: 110))
+                _ = glow
+
+                // Tilted luminous orbital rings
+                var ringCtx = ctx
+                ringCtx.translateBy(x: cx, y: cy)
+                ringCtx.rotate(by: .degrees(-18))
+                let outerRect = CGRect(x: -96, y: -32, width: 192, height: 64)
+                ringCtx.stroke(Path(ellipseIn: outerRect), with: .color(Color(red: 1.0, green: 0.933, blue: 0.541).opacity(0.55)), lineWidth: 2.2)
+                let innerRect = CGRect(x: -82, y: -26, width: 164, height: 52)
+                ringCtx.stroke(Path(ellipseIn: innerRect), with: .color(Color(red: 0.984, green: 0.749, blue: 0.141).opacity(0.35)), lineWidth: 1.2)
+
+                // Orbiting 4-point sparkles
+                for i in 0..<8 {
+                    let theta = orbitAngle + Double(i) * (Double.pi * 2.0 / 8.0)
+                    let sx = cx + CGFloat(cos(theta)) * 96
+                    let sy = cy + CGFloat(sin(theta)) * 34
+                    let tw = 0.4 + 0.6 * abs(sin(orbitAngle * 1.6 + Double(i)))
+                    let r = CGFloat(4 + 5 * tw)
+                    var sp = Path()
+                    sp.move(to: CGPoint(x: sx, y: sy - r))
+                    sp.addLine(to: CGPoint(x: sx + r * 0.28, y: sy - r * 0.28))
+                    sp.addLine(to: CGPoint(x: sx + r, y: sy))
+                    sp.addLine(to: CGPoint(x: sx + r * 0.28, y: sy + r * 0.28))
+                    sp.addLine(to: CGPoint(x: sx, y: sy + r))
+                    sp.addLine(to: CGPoint(x: sx - r * 0.28, y: sy + r * 0.28))
+                    sp.addLine(to: CGPoint(x: sx - r, y: sy))
+                    sp.addLine(to: CGPoint(x: sx - r * 0.28, y: sy - r * 0.28))
+                    sp.closeSubpath()
+                    ctx.fill(sp, with: .color(Color(red: 1.0, green: 0.933, blue: 0.541).opacity(0.9 * tw)))
+                }
+            }
+            TelefamIos3DAnimatedStar(size: 98, starAmount: 5000)
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 6.0).repeatForever(autoreverses: false)) {
+                orbitAngle = Double.pi * 2.0
+            }
+        }
     }
 }

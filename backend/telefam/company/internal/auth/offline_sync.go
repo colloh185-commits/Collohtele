@@ -237,18 +237,36 @@ func (h *Handler) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 	if req.ChatPrivacy != nil {
 		prev := h.getUserChatPrivacyLocked(claims.UserID)
 		if req.ChatPrivacy.UpdatedAtMs == 0 || req.ChatPrivacy.UpdatedAtMs >= prev.UpdatedAtMs {
+			premiumUnlocked := h.isCreatorOrProLocked(claims.UserID)
+			rawMsgReq := req.ChatPrivacy.MessageRequests
+			if strings.TrimSpace(rawMsgReq) == "" {
+				rawMsgReq = req.ChatPrivacy.WhoCanText
+			}
+			nextMsgReq := normalizeChatAudience4(rawMsgReq, prev.MessageRequests)
+			nextScreenshot := normalizeChatAudience3(req.ChatPrivacy.WhoCanScreenshot, prev.WhoCanScreenshot)
+			nextCopy := normalizeChatAudience3(req.ChatPrivacy.WhoCanCopyMessages, prev.WhoCanCopyMessages)
+			if !premiumUnlocked {
+				if nextScreenshot != "anyone" && prev.WhoCanScreenshot == "anyone" {
+					nextScreenshot = "anyone"
+				}
+				if nextCopy != "anyone" && prev.WhoCanCopyMessages == "anyone" {
+					nextCopy = "anyone"
+				}
+			}
 			h.chatPrivacySettings[claims.UserID] = ChatPrivacySettingsDTO{
-				MessageRequests:     normalizeChatAudience4(req.ChatPrivacy.MessageRequests, prev.MessageRequests),
+				MessageRequests:     nextMsgReq,
+				WhoCanText:          nextMsgReq,
 				WhoCanCall:          normalizeChatAudience4(req.ChatPrivacy.WhoCanCall, prev.WhoCanCall),
-				WhoCanScreenshot:    normalizeChatAudience3(req.ChatPrivacy.WhoCanScreenshot, prev.WhoCanScreenshot),
+				WhoCanScreenshot:    nextScreenshot,
 				WhoCanShareChats:    normalizeChatAudience3(req.ChatPrivacy.WhoCanShareChats, prev.WhoCanShareChats),
-				WhoCanCopyMessages:  normalizeChatAudience3(req.ChatPrivacy.WhoCanCopyMessages, prev.WhoCanCopyMessages),
+				WhoCanCopyMessages:  nextCopy,
 				WhoCanDownloadMedia: normalizeChatAudience3(req.ChatPrivacy.WhoCanDownloadMedia, prev.WhoCanDownloadMedia),
 				ChatThemeID:         normalizeChatThemeID(req.ChatPrivacy.ChatThemeID, prev.ChatThemeID),
 				BubbleColorID:       normalizeBubbleColorID(req.ChatPrivacy.BubbleColorID, prev.BubbleColorID),
 				ReadReceipts:        normalizeChatAudience3(req.ChatPrivacy.ReadReceipts, prev.ReadReceipts),
 				TypingIndicators:    normalizeChatAudience3(req.ChatPrivacy.TypingIndicators, prev.TypingIndicators),
 				OnlineIndicators:    normalizeChatAudience3(req.ChatPrivacy.OnlineIndicators, prev.OnlineIndicators),
+				LastSeen:            normalizeChatAudience3(req.ChatPrivacy.LastSeen, prev.LastSeen),
 				UpdatedAtMs:         nowMs,
 			}
 			appliedSections++

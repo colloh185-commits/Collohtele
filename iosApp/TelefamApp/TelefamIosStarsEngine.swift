@@ -88,6 +88,13 @@ enum IosStarsCatalog {
         return fmt.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
+    static func formatMinorAmount(currencyCode: String, amountMinor: Int64) -> String {
+        guard amountMinor > 0 else { return "" }
+        let clean = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let rule = rulesByCurrency[clean] ?? CurrencyRule(currencyCode: clean.isEmpty ? "USD" : clean, symbol: clean.isEmpty ? "$" : clean, ratePerStar: 0.01, decimals: 2)
+        return formatRuleAmount(rule, major: Double(amountMinor) / 100.0)
+    }
+
     private static func formatRuleAmount(_ rule: CurrencyRule, major: Double) -> String {
         let rounded = (major * 100.0).rounded() / 100.0
         let intRounded = rounded.rounded()

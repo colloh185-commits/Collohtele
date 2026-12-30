@@ -118,14 +118,25 @@ func (s *Service) walletLocked(userID string) *StarWalletDTO {
 }
 
 func (s *Service) GetSummary(userID, countryOverride string) StarSummaryResponse {
-	country := strings.ToUpper(strings.TrimSpace(countryOverride))
-	if country == "" && s.hooks.ResolveUser != nil {
-		if u, ok := s.hooks.ResolveUser(userID); ok && u.CountryISO != "" {
-			country = u.CountryISO
+	return s.GetSummaryWithFilter(userID, countryOverride, "all")
+}
+
+func (s *Service) GetSummaryWithFilter(userID, countryOverride, directionFilter string) StarSummaryResponse {
+	country := ""
+	if s.hooks.ResolveUser != nil {
+		if u, ok := s.hooks.ResolveUser(userID); ok && strings.TrimSpace(u.CountryISO) != "" {
+			country = strings.ToUpper(strings.TrimSpace(u.CountryISO))
 		}
+	}
+	if override := strings.ToUpper(strings.TrimSpace(countryOverride)); override != "" {
+		country = override
 	}
 	if country == "" {
 		country = "US"
+	}
+	filter := strings.ToLower(strings.TrimSpace(directionFilter))
+	if filter != "received" && filter != "sent" {
+		filter = "all"
 	}
 	rule := RuleForCountry(country)
 	pkgs := BuildPackagesForCountry(country)
@@ -166,9 +177,11 @@ func (s *Service) GetSummary(userID, countryOverride string) StarSummaryResponse
 		default:
 			copyTx.Direction = "sent"
 		}
-		txs = append(txs, copyTx)
-		if len(txs) >= 80 {
-			break
+		if filter != "all" && copyTx.Direction != filter {
+			continue
+		}
+		if len(txs) < 100 {
+			txs = append(txs, copyTx)
 		}
 	}
 
@@ -257,9 +270,9 @@ func (s *Service) CreateCheckout(userID, deviceFP, ipFP string, req CreateStarCh
 	if s.hooks.ResolveUser != nil {
 		uInfo, _ = s.hooks.ResolveUser(userID)
 	}
-	country := strings.ToUpper(strings.TrimSpace(req.CountryISO))
+	country := strings.ToUpper(strings.TrimSpace(uInfo.CountryISO))
 	if country == "" {
-		country = uInfo.CountryISO
+		country = strings.ToUpper(strings.TrimSpace(req.CountryISO))
 	}
 	if country == "" {
 		country = "US"

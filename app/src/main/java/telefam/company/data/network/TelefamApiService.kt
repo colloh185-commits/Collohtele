@@ -981,16 +981,18 @@ data class ContentPreferencesDto(
 @JsonClass(generateAdapter = true)
 data class ChatPrivacySettingsDto(
   @Json(name = "message_requests") val messageRequests: String = "anyone",
+  @Json(name = "who_can_text") val whoCanText: String = "anyone",
   @Json(name = "who_can_call") val whoCanCall: String = "anyone",
-  @Json(name = "who_can_screenshot") val whoCanScreenshot: String = "nobody",
-  @Json(name = "who_can_share_chats") val whoCanShareChats: String = "nobody",
-  @Json(name = "who_can_copy_messages") val whoCanCopyMessages: String = "nobody",
+  @Json(name = "who_can_screenshot") val whoCanScreenshot: String = "anyone",
+  @Json(name = "who_can_share_chats") val whoCanShareChats: String = "anyone",
+  @Json(name = "who_can_copy_messages") val whoCanCopyMessages: String = "anyone",
   @Json(name = "who_can_download_media") val whoCanDownloadMedia: String = "anyone",
   @Json(name = "chat_theme_id") val chatThemeId: String = "none",
   @Json(name = "bubble_color_id") val bubbleColorId: String = "cyan",
   @Json(name = "read_receipts") val readReceipts: String = "anyone",
-  @Json(name = "typing_indicators") val typingIndicators: String = "nobody",
-  @Json(name = "online_indicators") val onlineIndicators: String = "nobody",
+  @Json(name = "typing_indicators") val typingIndicators: String = "anyone",
+  @Json(name = "online_indicators") val onlineIndicators: String = "anyone",
+  @Json(name = "last_seen") val lastSeen: String = "anyone",
   @Json(name = "updated_at_ms") val updatedAtMs: Long = 0L,
 )
 
@@ -1020,6 +1022,7 @@ data class ChatBubbleColorDto(
 data class ChatPrivacyResponseDto(
   val success: Boolean = false,
   @Json(name = "chat_privacy") val chatPrivacy: ChatPrivacySettingsDto? = null,
+  @Json(name = "premium_unlocked") val premiumUnlocked: Boolean = false,
   val themes: List<ChatThemeCatalogItemDto> = emptyList(),
   @Json(name = "bubble_colors") val bubbleColors: List<ChatBubbleColorDto> = emptyList(),
   @Json(name = "server_epoch_ms") val serverEpochMs: Long = 0L,
@@ -1242,13 +1245,14 @@ data class E2eeKeyBundleResponseDto(
 @JsonClass(generateAdapter = true)
 data class ChatPeerCapabilitiesDto(
   @Json(name = "can_call") val canCall: Boolean = true,
-  @Json(name = "can_screenshot") val canScreenshot: Boolean = false,
-  @Json(name = "can_share_chats") val canShareChats: Boolean = false,
-  @Json(name = "can_copy_messages") val canCopyMessages: Boolean = false,
+  @Json(name = "can_screenshot") val canScreenshot: Boolean = true,
+  @Json(name = "can_share_chats") val canShareChats: Boolean = true,
+  @Json(name = "can_copy_messages") val canCopyMessages: Boolean = true,
   @Json(name = "can_download_media") val canDownloadMedia: Boolean = true,
   @Json(name = "show_read_receipts") val showReadReceipts: Boolean = true,
-  @Json(name = "show_typing_indicator") val showTypingIndicator: Boolean = false,
-  @Json(name = "show_online_indicator") val showOnlineIndicator: Boolean = false,
+  @Json(name = "show_typing_indicator") val showTypingIndicator: Boolean = true,
+  @Json(name = "show_online_indicator") val showOnlineIndicator: Boolean = true,
+  @Json(name = "show_last_seen") val showLastSeen: Boolean = true,
   @Json(name = "is_blocked") val isBlocked: Boolean = false,
   @Json(name = "is_muted") val isMuted: Boolean = false,
 )
@@ -1260,6 +1264,11 @@ data class ChatConversationDto(
   @Json(name = "peer_full_name") val peerFullName: String = "",
   @Json(name = "peer_username") val peerUsername: String = "",
   @Json(name = "peer_avatar_url") val peerAvatarUrl: String = "",
+  @Json(name = "peer_deleted") val peerDeleted: Boolean = false,
+  @Json(name = "peer_verification_tier") val peerVerificationTier: String = "",
+  @Json(name = "request_status") val requestStatus: String = "none",
+  @Json(name = "is_group") val isGroup: Boolean = false,
+  @Json(name = "is_channel") val isChannel: Boolean = false,
   @Json(name = "last_message_id") val lastMessageId: String = "",
   @Json(name = "last_message_type") val lastMessageType: String = "",
   @Json(name = "last_sender_id") val lastSenderId: String = "",
@@ -1285,6 +1294,21 @@ data class ChatConversationDto(
 data class ChatConversationsResponseDto(
   val success: Boolean = false,
   val conversations: List<ChatConversationDto> = emptyList(),
+  @Json(name = "pending_request_count") val pendingRequestCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class MessageRequestsResponseDto(
+  val success: Boolean = false,
+  val requests: List<ChatConversationDto> = emptyList(),
+  @Json(name = "pending_request_count") val pendingRequestCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class MessageRequestActionResponseDto(
+  val success: Boolean = false,
+  val conversation: ChatConversationDto = ChatConversationDto(),
+  @Json(name = "pending_request_count") val pendingRequestCount: Int = 0,
 )
 
 @JsonClass(generateAdapter = true)
@@ -1511,13 +1535,19 @@ data class ChatSearchPersonDto(
   @Json(name = "avatar_url") val avatarUrl: String = "",
   val location: String = "",
   @Json(name = "conversation_id") val conversationId: String = "",
+  @Json(name = "verification_tier") val verificationTier: String = "",
+  @Json(name = "is_deleted") val isDeleted: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
 data class ChatGlobalSearchResponseDto(
   val success: Boolean = false,
+  val tab: String = "",
   val conversations: List<ChatConversationDto> = emptyList(),
+  val groups: List<ChatConversationDto> = emptyList(),
+  val channels: List<ChatConversationDto> = emptyList(),
   val people: List<ChatSearchPersonDto> = emptyList(),
+  @Json(name = "pending_request_count") val pendingRequestCount: Int = 0,
 )
 
 @JsonClass(generateAdapter = true)
@@ -2427,6 +2457,33 @@ interface TelefamApiService {
     @Query("archived") archived: Boolean = false,
   ): Response<ChatConversationsResponseDto>
 
+  @GET("v1/chat/requests")
+  suspend fun listMessageRequests(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<MessageRequestsResponseDto>
+
+  @POST("v1/chat/requests/{id}/accept")
+  suspend fun acceptMessageRequest(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") conversationId: String,
+  ): Response<MessageRequestActionResponseDto>
+
+  @POST("v1/chat/requests/{id}/decline")
+  suspend fun declineMessageRequest(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") conversationId: String,
+  ): Response<MessageRequestActionResponseDto>
+
+  @POST("v1/chat/requests/{id}/block")
+  suspend fun blockMessageRequest(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") conversationId: String,
+  ): Response<MessageRequestActionResponseDto>
+
   @POST("v1/chat/conversations/direct/{userId}")
   suspend fun openDirectConversation(
     @Header("Authorization") bearer: String,
@@ -2543,6 +2600,7 @@ interface TelefamApiService {
     @Header("Authorization") bearer: String,
     @Header("X-Telefam-Device-FP") deviceFingerprint: String,
     @Query("q") query: String = "",
+    @Query("tab") tab: String = "",
   ): Response<ChatGlobalSearchResponseDto>
 
   @POST("v1/chat/conversations/{id}/typing")
@@ -3049,6 +3107,61 @@ interface TelefamApiService {
     @Header("Authorization") bearer: String,
     @Header("X-Telefam-Device-FP") deviceFingerprint: String,
   ): Response<UserVerificationStateDto>
+
+  @POST("v1/devices/link/challenge")
+  suspend fun createDeviceLinkChallenge(
+    @Header("Authorization") bearer: String?,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: CreateDeviceLinkChallengeRequestDto,
+  ): Response<CreateDeviceLinkChallengeResponseDto>
+
+  @GET("v1/devices/link/challenge/{id}/status")
+  suspend fun getDeviceLinkStatus(
+    @Header("Authorization") bearer: String?,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("id") challengeId: String,
+    @Query("poll_token") pollToken: String,
+  ): Response<DeviceLinkStatusResponseDto>
+
+  @POST("v1/devices/link/preview")
+  suspend fun previewDeviceLink(
+    @Header("Authorization") bearer: String?,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: DeviceLinkPreviewRequestDto,
+  ): Response<DeviceLinkPreviewResponseDto>
+
+  @POST("v1/devices/link/respond")
+  suspend fun respondDeviceLink(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: DeviceLinkRespondRequestDto,
+  ): Response<DeviceLinkRespondResponseDto>
+
+  @POST("v1/devices/link/sync-ack")
+  suspend fun ackDeviceLinkSync(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Body request: DeviceLinkSyncAckRequestDto,
+  ): Response<DeviceLinkSyncAckResponseDto>
+
+  @GET("v1/devices/active")
+  suspend fun getActiveDevices(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<ActiveLinkedDevicesResponseDto>
+
+  @DELETE("v1/devices/{deviceId}")
+  suspend fun revokeLinkedDevice(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+    @Path("deviceId") deviceId: String,
+  ): Response<RevokeDeviceResponseDto>
+
+  @POST("v1/devices/logout-others")
+  suspend fun logoutOtherDevices(
+    @Header("Authorization") bearer: String,
+    @Header("X-Telefam-Device-FP") deviceFingerprint: String,
+  ): Response<RevokeDeviceResponseDto>
 
   companion object {
     fun isAllowedBaseUrl(baseUrl: String, enforceHttps: Boolean): Boolean {

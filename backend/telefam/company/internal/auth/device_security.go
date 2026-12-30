@@ -424,11 +424,14 @@ func (h *Handler) handleGetLoginRequestStatus(w http.ResponseWriter, r *http.Req
 		h.mu.Unlock()
 
 		h.limiter.ResetAccountCooldown(req.AccountHash, deviceFP)
-		pair, _, err := h.tokens.IssueInitialPair(userID, email, deviceFP)
+		pair, familyID, err := h.tokens.IssueInitialPair(userID, email, deviceFP)
 		if err != nil {
 			sanitizer.WriteSanitizedError(w, http.StatusInternalServerError, "login_approval_issue_tokens", err, sanitizer.GenericErrorMessage)
 			return
 		}
+		h.mu.Lock()
+		h.recordDeviceSessionLocked(userID, deviceFP, familyID)
+		h.mu.Unlock()
 		fullName, username := security.AutofillFromEmail(email)
 		if storedProf.FullName != "" {
 			fullName = storedProf.FullName
@@ -928,20 +931,34 @@ func extractRequestDeviceContext(r *http.Request) (deviceName, platform, locatio
 	}
 
 	locHint := security.SanitizeText(r.Header.Get("X-Telefam-Location-Hint"), 96, false)
+	ipCity := security.SanitizeText(firstNonEmpty(
+		r.Header.Get("X-Telefam-IP-City"),
+		r.Header.Get("CF-IPCity"),
+		r.Header.Get("X-AppEngine-City"),
+		r.Header.Get("X-City-Name"),
+	), 48, false)
 	ipCountryISO = sanitizeCountryISO(firstNonEmpty(
 		r.Header.Get("X-Telefam-IP-Country"),
 		r.Header.Get("CF-IPCountry"),
 		r.Header.Get("X-AppEngine-Country"),
 		r.Header.Get("X-Country-Code"),
 	))
-	if locHint != "" {
-		location = locHint
-	} else if ipCountryISO != "" {
+	countryName := ""
+	if ipCountryISO != "" {
 		if cname := isoCountryNames[ipCountryISO]; cname != "" {
-			location = cname
+			countryName = cname
 		} else {
-			location = ipCountryISO
+			countryName = ipCountryISO
 		}
+	}
+	if ipCity != "" && countryName != "" {
+		location = ipCity + ", " + countryName
+	} else if ipCity != "" {
+		location = ipCity
+	} else if locHint != "" {
+		location = locHint
+	} else if countryName != "" {
+		location = countryName
 	}
 
 	rawIP := parseRequestClientIP(r)

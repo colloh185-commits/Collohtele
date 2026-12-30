@@ -82,6 +82,14 @@ object TelefamStarsCatalog {
   fun formatComma(value: Long): String =
     NumberFormat.getNumberInstance(Locale.US).format(value)
 
+  fun formatMinorAmount(currencyCode: String, amountMinor: Long): String {
+    if (amountMinor <= 0L) return ""
+    val cleanCode = currencyCode.trim().uppercase(Locale.US)
+    val rule = rulesByCurrency[cleanCode] ?: CurrencyRule(cleanCode.ifBlank { "USD" }, cleanCode.ifBlank { "$" }, 0.01, 2)
+    val major = amountMinor / 100.0
+    return formatRuleAmount(rule, major)
+  }
+
   private fun formatRuleAmount(rule: CurrencyRule, major: Double): String {
     val rounded = (major * 100.0).roundToLong() / 100.0
     val numberFmt = NumberFormat.getNumberInstance(Locale.US)

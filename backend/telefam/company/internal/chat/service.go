@@ -37,17 +37,20 @@ type PrivacyView struct {
 	ReadReceipts        string
 	TypingIndicators    string
 	OnlineIndicators    string
+	LastSeen            string
 }
 
 // HostHooks decouples chat from auth/contacts/feeds internals cleanly.
 type HostHooks struct {
-	ResolveUser      func(userID string) (UserInfo, bool)
-	ListAllUsers     func(query string) []UserInfo
-	GetPrivacy       func(userID string) PrivacyView
-	IsBlocked        func(a, b string) bool
-	BlockUser        func(caller, target string)
-	IsFriendOrFollow func(owner, viewer string) (isFollowing, followsYou bool)
-	UpdateAvatarURL  func(mediaID string) string
+	ResolveUser         func(userID string) (UserInfo, bool)
+	ListAllUsers        func(query string) []UserInfo
+	GetPrivacy          func(userID string) PrivacyView
+	IsBlocked           func(a, b string) bool
+	BlockUser           func(caller, target string)
+	IsFriendOrFollow    func(owner, viewer string) (isFollowing, followsYou bool)
+	UpdateAvatarURL     func(mediaID string) string
+	IsUserDeleted       func(userID string) bool
+	GetVerificationTier func(userID string) string
 }
 
 type storedKeyBundle struct {
@@ -85,6 +88,8 @@ type storedConversation struct {
 	MutedB               bool
 	UnreadA              int
 	UnreadB              int
+	RequestStatusA       string // "" / "none" | "pending_in" | "accepted" | "declined" | "blocked"
+	RequestStatusB       string
 	DeletedBeforeAMs     int64
 	DeletedBeforeBMs     int64
 	CreatedAtMs          int64
@@ -349,6 +354,9 @@ func (s *Service) ListConversations(callerID string, includeArchived bool) []Con
 		}
 
 		dto := s.toConversationDTOLocked(callerID, c)
+		if dto.RequestStatus == "pending_in" || dto.RequestStatus == "declined" {
+			continue
+		}
 		if dto.IsArchived && !includeArchived {
 			continue
 		}
@@ -362,7 +370,15 @@ func (s *Service) ListConversations(callerID string, includeArchived bool) []Con
 		out = append(out, dto)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].UpdatedAtMs > out[j].UpdatedAtMs
+		ti := out[i].LastMessageAtMs
+		if ti == 0 {
+			ti = out[i].UpdatedAtMs
+		}
+		tj := out[j].LastMessageAtMs
+		if tj == 0 {
+			tj = out[j].UpdatedAtMs
+		}
+		return ti > tj
 	})
 	s.mu.Unlock()
 
@@ -552,15 +568,39 @@ func (s *Service) SendMessage(callerID, convID string, req SendMessagePayload) (
 	if peerID == c.UserA {
 		c.UnreadA++
 		c.ArchivedA = false
+		if c.RequestStatusA == "" && c.RequestStatusB == "" {
+			if !s.areMutualFriends(callerID, peerID) && len(s.messages[convID]) == 1 {
+				c.RequestStatusA = "pending_in"
+				c.RequestStatusB = "accepted"
+			}
+		} else if c.RequestStatusA == "declined" {
+			c.RequestStatusA = "pending_in"
+		}
 	} else {
 		c.UnreadB++
 		c.ArchivedB = false
+		if c.RequestStatusB == "" && c.RequestStatusA == "" {
+			if !s.areMutualFriends(callerID, peerID) && len(s.messages[convID]) == 1 {
+				c.RequestStatusB = "pending_in"
+				c.RequestStatusA = "accepted"
+			}
+		} else if c.RequestStatusB == "declined" {
+			c.RequestStatusB = "pending_in"
+		}
+	}
+	peerReqStatus := c.RequestStatusB
+	if peerID == c.UserA {
+		peerReqStatus = c.RequestStatusA
 	}
 	s.lastSeenMs[callerID] = now
 	s.mu.Unlock()
 
+	eventKind := "message_new"
+	if peerReqStatus == "pending_in" {
+		eventKind = "message_request_updated"
+	}
 	s.pushWSEvent(peerID, WebSocketEvent{
-		Event:          "message_new",
+		Event:          eventKind,
 		ConversationID: convID,
 		UserID:         callerID,
 		MessageID:      dto.MessageID,
@@ -569,6 +609,119 @@ func (s *Service) SendMessage(callerID, convID string, req SendMessagePayload) (
 		TimestampMs:    now,
 	})
 	return dto, nil
+}
+
+func (s *Service) areMutualFriends(a, b string) bool {
+	if s.hooks.IsFriendOrFollow == nil {
+		return false
+	}
+	f1, f2 := s.hooks.IsFriendOrFollow(a, b)
+	return f1 && f2
+}
+
+func (s *Service) ListMessageRequests(callerID string) []ConversationDTO {
+	s.mu.Lock()
+	out := make([]ConversationDTO, 0)
+	for _, c := range s.conversations {
+		if c.UserA != callerID && c.UserB != callerID {
+			continue
+		}
+		dto := s.toConversationDTOLocked(callerID, c)
+		if dto.RequestStatus != "pending_in" {
+			continue
+		}
+		if s.hooks.IsBlocked != nil && s.hooks.IsBlocked(callerID, dto.PeerUserID) {
+			continue
+		}
+		out = append(out, dto)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti := out[i].LastMessageAtMs
+		if ti == 0 {
+			ti = out[i].UpdatedAtMs
+		}
+		tj := out[j].LastMessageAtMs
+		if tj == 0 {
+			tj = out[j].UpdatedAtMs
+		}
+		return ti > tj
+	})
+	s.mu.Unlock()
+	return out
+}
+
+func (s *Service) PendingRequestCount(callerID string) int {
+	return len(s.ListMessageRequests(callerID))
+}
+
+func (s *Service) RespondToMessageRequest(callerID, convID, action string) (ConversationDTO, int, error) {
+	clean := strings.ToLower(strings.TrimSpace(action))
+	if clean != "accept" && clean != "decline" && clean != "block" {
+		return ConversationDTO{}, 0, ErrBadRequest
+	}
+	now := s.nowMs()
+	s.mu.Lock()
+	c, ok := s.conversations[convID]
+	if !ok {
+		s.mu.Unlock()
+		return ConversationDTO{}, 0, ErrNotFound
+	}
+	if c.UserA != callerID && c.UserB != callerID {
+		s.mu.Unlock()
+		return ConversationDTO{}, 0, ErrForbidden
+	}
+	isA := callerID == c.UserA
+	peerID := c.UserB
+	if !isA {
+		peerID = c.UserA
+	}
+	switch clean {
+	case "accept":
+		if isA {
+			c.RequestStatusA = "accepted"
+		} else {
+			c.RequestStatusB = "accepted"
+		}
+	case "decline":
+		if isA {
+			c.RequestStatusA = "declined"
+			c.UnreadA = 0
+		} else {
+			c.RequestStatusB = "declined"
+			c.UnreadB = 0
+		}
+	case "block":
+		if isA {
+			c.RequestStatusA = "blocked"
+			c.UnreadA = 0
+		} else {
+			c.RequestStatusB = "blocked"
+			c.UnreadB = 0
+		}
+		if s.hooks.BlockUser != nil {
+			s.hooks.BlockUser(callerID, peerID)
+		}
+	}
+	c.UpdatedAtMs = now
+	dto := s.toConversationDTOLocked(callerID, c)
+	s.mu.Unlock()
+
+	s.pushWSEvent(callerID, WebSocketEvent{
+		Event:          "message_request_updated",
+		ConversationID: convID,
+		UserID:         peerID,
+		Status:         clean,
+		TimestampMs:    now,
+	})
+	if clean == "accept" || clean == "block" {
+		s.pushWSEvent(peerID, WebSocketEvent{
+			Event:          "conversation_updated",
+			ConversationID: convID,
+			UserID:         callerID,
+			TimestampMs:    now,
+		})
+	}
+	return dto, s.PendingRequestCount(callerID), nil
 }
 
 // CreateVerifiedStarGiftMessage appends an authoritative server-verified star_gift bubble
@@ -1381,13 +1534,23 @@ func (s *Service) SearchDirectoryAndConversations(callerID, query string) ([]Con
 			if s.hooks.IsBlocked != nil && s.hooks.IsBlocked(callerID, u.UserID) {
 				continue
 			}
+			tier := ""
+			if s.hooks.GetVerificationTier != nil {
+				tier = s.hooks.GetVerificationTier(u.UserID)
+			}
+			isDeleted := s.hooks.IsUserDeleted != nil && s.hooks.IsUserDeleted(u.UserID)
+			if isDeleted {
+				continue
+			}
 			people = append(people, ChatSearchPersonDTO{
-				UserID:         u.UserID,
-				FullName:       u.FullName,
-				Username:       u.Username,
-				AvatarURL:      u.AvatarURL,
-				Location:       u.Location,
-				ConversationID: byUserConv[u.UserID],
+				UserID:           u.UserID,
+				FullName:         u.FullName,
+				Username:         u.Username,
+				AvatarURL:        u.AvatarURL,
+				Location:         u.Location,
+				ConversationID:   byUserConv[u.UserID],
+				VerificationTier: tier,
+				IsDeleted:        isDeleted,
 			})
 		}
 	}
@@ -1654,36 +1817,57 @@ func (s *Service) toConversationDTOLocked(callerID string, c *storedConversation
 	archived := c.ArchivedA
 	muted := c.MutedA
 	unread := c.UnreadA
+	reqStatus := c.RequestStatusA
 	if !isA {
 		peerID = c.UserA
 		archived = c.ArchivedB
 		muted = c.MutedB
 		unread = c.UnreadB
+		reqStatus = c.RequestStatusB
+	}
+	if reqStatus == "" {
+		reqStatus = "none"
 	}
 
+	peerDeleted := s.hooks.IsUserDeleted != nil && s.hooks.IsUserDeleted(peerID)
 	var peerInfo UserInfo
-	if s.hooks.ResolveUser != nil {
-		peerInfo, _ = s.hooks.ResolveUser(peerID)
-	}
-	if peerInfo.FullName == "" {
-		peerInfo.FullName = peerID
+	peerTier := ""
+	if peerDeleted {
+		peerInfo = UserInfo{
+			UserID:   peerID,
+			FullName: "Deleted Account",
+		}
+	} else {
+		if s.hooks.ResolveUser != nil {
+			peerInfo, _ = s.hooks.ResolveUser(peerID)
+		}
+		if peerInfo.FullName == "" {
+			peerInfo.FullName = peerID
+		}
+		if s.hooks.GetVerificationTier != nil {
+			peerTier = s.hooks.GetVerificationTier(peerID)
+		}
 	}
 
 	caps := ChatPeerCapabilitiesDTO{
-		CanCall:          true,
-		CanScreenshot:    false,
-		CanShareChats:    false,
-		CanCopyMessages:  false,
-		CanDownloadMedia: true,
-		ShowReadReceipts: true,
+		CanCall:             true,
+		CanScreenshot:       true,
+		CanShareChats:       true,
+		CanCopyMessages:     true,
+		CanDownloadMedia:    true,
+		ShowReadReceipts:    true,
+		ShowTypingIndicator: true,
+		ShowOnlineIndicator: true,
+		ShowLastSeen:        true,
 	}
 	if s.hooks.IsBlocked != nil {
 		caps.IsBlocked = s.hooks.IsBlocked(callerID, peerID)
 	}
 	caps.IsMuted = muted
 
-	showOnline := false
-	if s.hooks.GetPrivacy != nil {
+	showOnline := !peerDeleted
+	showLastSeen := !peerDeleted
+	if !peerDeleted && s.hooks.GetPrivacy != nil {
 		peerPv := s.hooks.GetPrivacy(peerID)
 		callerPv := s.hooks.GetPrivacy(callerID)
 		caps.CanCall = s.allowsRule(peerID, callerID, peerPv.WhoCanCall)
@@ -1698,27 +1882,41 @@ func (s *Service) toConversationDTOLocked(callerID string, c *storedConversation
 			s.allowsRule(callerID, peerID, callerPv.ReadReceipts)
 		caps.ShowTypingIndicator = s.allowsRule(peerID, callerID, peerPv.TypingIndicators)
 		caps.ShowOnlineIndicator = s.allowsRule(peerID, callerID, peerPv.OnlineIndicators)
+		lastSeenRule := peerPv.LastSeen
+		if lastSeenRule == "" {
+			lastSeenRule = "anyone"
+		}
+		caps.ShowLastSeen = s.allowsRule(peerID, callerID, lastSeenRule)
 		showOnline = caps.ShowOnlineIndicator
+		showLastSeen = caps.ShowLastSeen
 	}
 
 	online := false
 	lastSeen := int64(0)
-	lastSeenLabel := "last seen recently"
-	if showOnline {
-		online = s.isOnlineLocked(peerID)
-		lastSeen = s.lastSeenMs[peerID]
-		if online {
-			lastSeenLabel = "online"
-		} else if lastSeen > 0 {
-			diff := time.Duration(s.nowMs()-lastSeen) * time.Millisecond
-			switch {
-			case diff < time.Minute:
-				lastSeenLabel = "last seen just now"
-			case diff < time.Hour:
-				lastSeenLabel = fmt.Sprintf("last seen %dm ago", int(diff.Minutes()))
-			default:
+	lastSeenLabel := ""
+	if !peerDeleted {
+		if showOnline {
+			online = s.isOnlineLocked(peerID)
+		}
+		if showLastSeen {
+			lastSeen = s.lastSeenMs[peerID]
+			if online {
+				lastSeenLabel = "online"
+			} else if lastSeen > 0 {
+				diff := time.Duration(s.nowMs()-lastSeen) * time.Millisecond
+				switch {
+				case diff < time.Minute:
+					lastSeenLabel = "last seen just now"
+				case diff < time.Hour:
+					lastSeenLabel = fmt.Sprintf("last seen %dm ago", int(diff.Minutes()))
+				default:
+					lastSeenLabel = "last seen recently"
+				}
+			} else {
 				lastSeenLabel = "last seen recently"
 			}
+		} else if online {
+			lastSeenLabel = "online"
 		}
 	}
 
@@ -1728,6 +1926,9 @@ func (s *Service) toConversationDTOLocked(callerID string, c *storedConversation
 		PeerFullName:         peerInfo.FullName,
 		PeerUsername:         peerInfo.Username,
 		PeerAvatarURL:        peerInfo.AvatarURL,
+		PeerDeleted:          peerDeleted,
+		PeerVerificationTier: peerTier,
+		RequestStatus:        reqStatus,
 		LastMessageID:        c.LastMessageID,
 		LastMessageType:      c.LastMessageType,
 		LastSenderID:         c.LastSenderID,

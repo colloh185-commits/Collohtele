@@ -3,6 +3,7 @@ package telefam.company.desktop
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,12 +49,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import java.util.concurrent.ConcurrentHashMap
+import org.jetbrains.skia.Image as SkiaImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -69,19 +75,20 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private enum class DesktopChatAudienceField(
-  val allowContacts: Boolean,
+  val usesFriendsOption: Boolean,
+  val isPremiumGated: Boolean,
   val title: String,
-  val subtitle: String,
 ) {
-  MESSAGE_REQUESTS(true, "Message Requests", "Set who can send you message requests."),
-  WHO_CAN_CALL(true, "Who Can Call Me", "Control who can call you."),
-  WHO_CAN_SCREENSHOT(false, "Who Can Screenshot Chats", "Choose who can take screenshots of your chats."),
-  WHO_CAN_SHARE_CHATS(false, "Who Can ShareChats", "Control who can share your chats."),
-  WHO_CAN_COPY_MESSAGES(false, "Who Can Copy Messages", "Control who can copy your messages."),
-  WHO_CAN_DOWNLOAD_MEDIA(false, "Who Can Download My Media", "Control who can download your photos, videos and files."),
-  READ_RECEIPTS(false, "Read Receipts", "Control who can see if you read messages."),
-  TYPING_INDICATORS(false, "Typing Indicators", "Control who can see when you are typing."),
-  ONLINE_INDICATORS(false, "Online Indicators", "Control who can see when you are online."),
+  MESSAGE_REQUESTS(true, false, "Who can text me"),
+  WHO_CAN_CALL(true, false, "Who can call me"),
+  WHO_CAN_SCREENSHOT(false, true, "Who can screenshot chats"),
+  WHO_CAN_SHARE_CHATS(false, false, "Who can forward messages"),
+  WHO_CAN_COPY_MESSAGES(false, true, "Who can copy message"),
+  WHO_CAN_DOWNLOAD_MEDIA(false, false, "Who can save media"),
+  READ_RECEIPTS(false, false, "Read receipts"),
+  TYPING_INDICATORS(false, false, "Typing indicators"),
+  ONLINE_INDICATORS(false, false, "Online indicators"),
+  LAST_SEEN(false, false, "Last seen"),
 }
 
 private enum class DesktopChatPrivacySvg {
@@ -119,6 +126,8 @@ fun DesktopChatPrivacyHostScreen(
   isDark: Boolean,
   state: DesktopChatPrivacySettings,
   previewSenderName: String = "Telefam",
+  isCreatorOrPro: Boolean = false,
+  onOpenGetVerified: () -> Unit = {},
   onNavigateBack: () -> Unit,
   onUpdatePrivacy: (DesktopChatPrivacySettings) -> Unit,
   onOpenChatsTheme: () -> Unit,
@@ -142,6 +151,8 @@ fun DesktopChatPrivacyHostScreen(
       DesktopChatPrivacyRoute.PRIVACY -> DesktopChatPrivacyMainScreen(
         isDark = isDark,
         state = state,
+        isCreatorOrPro = isCreatorOrPro,
+        onOpenGetVerified = onOpenGetVerified,
         onBack = onNavigateBack,
         onUpdatePrivacy = onUpdatePrivacy,
         onOpenChatsTheme = onOpenChatsTheme,
@@ -173,13 +184,15 @@ fun DesktopChatPrivacyHostScreen(
 private fun DesktopChatPrivacyMainScreen(
   isDark: Boolean,
   state: DesktopChatPrivacySettings,
+  isCreatorOrPro: Boolean,
+  onOpenGetVerified: () -> Unit,
   onBack: () -> Unit,
   onUpdatePrivacy: (DesktopChatPrivacySettings) -> Unit,
   onOpenChatsTheme: () -> Unit,
   onOpenBubbleColors: () -> Unit,
 ) {
   val crimson = Color(0xFFD91E2A)
-  val sheetBg = if (isDark) Color(0xFF0E0F13) else Color(0xFFF6F7FA)
+  val sheetBg = if (isDark) Color(0xFF0E0E10) else Color(0xFFF6F7FA)
   val cardBg = if (isDark) Color(0xFF17181E) else Color.White
   val cardBorder = if (isDark) Color(0xFF262831) else Color(0xFFE5E7EB)
   val titleColor = if (isDark) Color(0xFFF4F5F8) else Color(0xFF14151A)
@@ -193,6 +206,14 @@ private fun DesktopChatPrivacyMainScreen(
   val activeBubble = DesktopChatPrivacyCatalog.bubbleColorById(state.bubbleColorId)
   val bubbleSwatchColor = Color(if (isDark) activeBubble.darkStartHex else activeBubble.lightStartHex)
 
+  val openField: (DesktopChatAudienceField) -> Unit = { field ->
+    if (field.isPremiumGated && !isCreatorOrPro) {
+      onOpenGetVerified()
+    } else {
+      pickingField = field
+    }
+  }
+
   Box(modifier = Modifier.fillMaxSize()) {
     Column(
       modifier = Modifier
@@ -202,33 +223,25 @@ private fun DesktopChatPrivacyMainScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 24.dp, vertical = 18.dp),
+          .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(onClick = onBack),
           contentAlignment = Alignment.Center,
         ) {
           DesktopChatPrivacyVectorIcon(DesktopChatPrivacySvg.BACK_ARROW, Color.White, 22.dp)
         }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Privacy",
-            color = Color.White,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-          )
-          Spacer(modifier = Modifier.height(3.dp))
-          Text(
-            text = "Control who can interact with you and your messages.",
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = 13.5.sp,
-          )
-        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = "Privacy",
+          color = Color.White,
+          fontSize = 24.sp,
+          fontWeight = FontWeight.Bold,
+        )
       }
 
       Surface(
@@ -248,9 +261,9 @@ private fun DesktopChatPrivacyMainScreen(
             item {
               DesktopChatPrivacyRowCard(
                 icon = DesktopChatPrivacySvg.MESSAGE_BUBBLE,
-                title = "Message Requests",
-                subtitle = "Set who can send you message requests.",
+                title = DesktopChatAudienceField.MESSAGE_REQUESTS.title,
                 valueLabel = state.messageRequests.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -258,15 +271,15 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.MESSAGE_REQUESTS },
+                onClick = { openField(DesktopChatAudienceField.MESSAGE_REQUESTS) },
               )
             }
             item {
               DesktopChatPrivacyRowCard(
                 icon = DesktopChatPrivacySvg.CALL_PHONE,
-                title = "Who Can Call Me",
-                subtitle = "Control who can call you.",
+                title = DesktopChatAudienceField.WHO_CAN_CALL.title,
                 valueLabel = state.whoCanCall.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -274,15 +287,15 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.WHO_CAN_CALL },
+                onClick = { openField(DesktopChatAudienceField.WHO_CAN_CALL) },
               )
             }
             item {
               DesktopChatPrivacyRowCard(
-                icon = DesktopChatPrivacySvg.SCREENSHOT_PHONE,
-                title = "Who Can Screenshot Chats",
-                subtitle = "Choose who can take screenshots of your chats.",
-                valueLabel = state.whoCanScreenshot.label,
+                icon = DesktopChatPrivacySvg.ONLINE_EYE,
+                title = DesktopChatAudienceField.ONLINE_INDICATORS.title,
+                valueLabel = state.onlineIndicators.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -290,15 +303,15 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.WHO_CAN_SCREENSHOT },
+                onClick = { openField(DesktopChatAudienceField.ONLINE_INDICATORS) },
               )
             }
             item {
               DesktopChatPrivacyRowCard(
-                icon = DesktopChatPrivacySvg.SHARE_NODES,
-                title = "Who Can ShareChats",
-                subtitle = "Control who can share your chats.",
-                valueLabel = state.whoCanShareChats.label,
+                icon = DesktopChatPrivacySvg.TYPING_DOTS,
+                title = DesktopChatAudienceField.TYPING_INDICATORS.title,
+                valueLabel = state.typingIndicators.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -306,15 +319,15 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.WHO_CAN_SHARE_CHATS },
+                onClick = { openField(DesktopChatAudienceField.TYPING_INDICATORS) },
               )
             }
             item {
               DesktopChatPrivacyRowCard(
-                icon = DesktopChatPrivacySvg.COPY_DOCS,
-                title = "Who Can Copy Messages",
-                subtitle = "Control who can copy your messages.",
-                valueLabel = state.whoCanCopyMessages.label,
+                icon = DesktopChatPrivacySvg.ONLINE_EYE,
+                title = DesktopChatAudienceField.LAST_SEEN.title,
+                valueLabel = state.lastSeen.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -322,15 +335,15 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.WHO_CAN_COPY_MESSAGES },
+                onClick = { openField(DesktopChatAudienceField.LAST_SEEN) },
               )
             }
             item {
               DesktopChatPrivacyRowCard(
                 icon = DesktopChatPrivacySvg.DOWNLOAD_ARROW,
-                title = "Who Can Download My Media",
-                subtitle = "Control who can download your photos, videos and files.",
+                title = DesktopChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA.title,
                 valueLabel = state.whoCanDownloadMedia.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -338,7 +351,55 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA },
+                onClick = { openField(DesktopChatAudienceField.WHO_CAN_DOWNLOAD_MEDIA) },
+              )
+            }
+            item {
+              DesktopChatPrivacyRowCard(
+                icon = DesktopChatPrivacySvg.COPY_DOCS,
+                title = DesktopChatAudienceField.WHO_CAN_COPY_MESSAGES.title,
+                valueLabel = state.whoCanCopyMessages.label,
+                isPremiumGated = true,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                titleColor = titleColor,
+                subtitleColor = subtitleColor,
+                badgeBg = badgeBg,
+                badgeTint = badgeTint,
+                crimson = crimson,
+                onClick = { openField(DesktopChatAudienceField.WHO_CAN_COPY_MESSAGES) },
+              )
+            }
+            item {
+              DesktopChatPrivacyRowCard(
+                icon = DesktopChatPrivacySvg.SHARE_NODES,
+                title = DesktopChatAudienceField.WHO_CAN_SHARE_CHATS.title,
+                valueLabel = state.whoCanShareChats.label,
+                isPremiumGated = false,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                titleColor = titleColor,
+                subtitleColor = subtitleColor,
+                badgeBg = badgeBg,
+                badgeTint = badgeTint,
+                crimson = crimson,
+                onClick = { openField(DesktopChatAudienceField.WHO_CAN_SHARE_CHATS) },
+              )
+            }
+            item {
+              DesktopChatPrivacyRowCard(
+                icon = DesktopChatPrivacySvg.SCREENSHOT_PHONE,
+                title = DesktopChatAudienceField.WHO_CAN_SCREENSHOT.title,
+                valueLabel = state.whoCanScreenshot.label,
+                isPremiumGated = true,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                titleColor = titleColor,
+                subtitleColor = subtitleColor,
+                badgeBg = badgeBg,
+                badgeTint = badgeTint,
+                crimson = crimson,
+                onClick = { openField(DesktopChatAudienceField.WHO_CAN_SCREENSHOT) },
               )
             }
             item {
@@ -369,9 +430,9 @@ private fun DesktopChatPrivacyMainScreen(
             item {
               DesktopChatPrivacyRowCard(
                 icon = DesktopChatPrivacySvg.DOUBLE_CHECK,
-                title = "Read Receipts",
-                subtitle = "Control who can see if you read messages.",
+                title = DesktopChatAudienceField.READ_RECEIPTS.title,
                 valueLabel = state.readReceipts.label,
+                isPremiumGated = false,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
                 titleColor = titleColor,
@@ -379,39 +440,7 @@ private fun DesktopChatPrivacyMainScreen(
                 badgeBg = badgeBg,
                 badgeTint = badgeTint,
                 crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.READ_RECEIPTS },
-              )
-            }
-            item {
-              DesktopChatPrivacyRowCard(
-                icon = DesktopChatPrivacySvg.TYPING_DOTS,
-                title = "Typing Indicators",
-                subtitle = "Control who can see when you are typing.",
-                valueLabel = state.typingIndicators.label,
-                cardBg = cardBg,
-                cardBorder = cardBorder,
-                titleColor = titleColor,
-                subtitleColor = subtitleColor,
-                badgeBg = badgeBg,
-                badgeTint = badgeTint,
-                crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.TYPING_INDICATORS },
-              )
-            }
-            item {
-              DesktopChatPrivacyRowCard(
-                icon = DesktopChatPrivacySvg.ONLINE_EYE,
-                title = "Online Indicators",
-                subtitle = "Control who can see when you are online.",
-                valueLabel = state.onlineIndicators.label,
-                cardBg = cardBg,
-                cardBorder = cardBorder,
-                titleColor = titleColor,
-                subtitleColor = subtitleColor,
-                badgeBg = badgeBg,
-                badgeTint = badgeTint,
-                crimson = crimson,
-                onClick = { pickingField = DesktopChatAudienceField.ONLINE_INDICATORS },
+                onClick = { openField(DesktopChatAudienceField.READ_RECEIPTS) },
               )
             }
           }
@@ -431,11 +460,12 @@ private fun DesktopChatPrivacyMainScreen(
         DesktopChatAudienceField.READ_RECEIPTS -> state.readReceipts
         DesktopChatAudienceField.TYPING_INDICATORS -> state.typingIndicators
         DesktopChatAudienceField.ONLINE_INDICATORS -> state.onlineIndicators
+        DesktopChatAudienceField.LAST_SEEN -> state.lastSeen
       }
-      val options = if (field.allowContacts) {
-        DesktopChatPrivacyCatalog.audienceOptions4
+      val options = if (field.usesFriendsOption) {
+        DesktopChatPrivacyCatalog.audienceOptionsAnyoneFriends
       } else {
-        DesktopChatPrivacyCatalog.audienceOptions3
+        DesktopChatPrivacyCatalog.audienceOptionsAnyoneNobody
       }
       Box(
         modifier = Modifier
@@ -460,12 +490,6 @@ private fun DesktopChatPrivacyMainScreen(
               fontWeight = FontWeight.Bold,
               color = titleColor,
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = field.subtitle,
-              fontSize = 13.sp,
-              color = subtitleColor,
-            )
             Spacer(modifier = Modifier.height(14.dp))
             options.forEach { opt ->
               val selected = opt == currentChoice
@@ -484,11 +508,12 @@ private fun DesktopChatPrivacyMainScreen(
                       DesktopChatAudienceField.READ_RECEIPTS -> state.copy(readReceipts = opt)
                       DesktopChatAudienceField.TYPING_INDICATORS -> state.copy(typingIndicators = opt)
                       DesktopChatAudienceField.ONLINE_INDICATORS -> state.copy(onlineIndicators = opt)
+                      DesktopChatAudienceField.LAST_SEEN -> state.copy(lastSeen = opt)
                     }
                     onUpdatePrivacy(updated)
                     pickingField = null
                   }
-                  .padding(horizontal = 8.dp, vertical = 10.dp),
+                  .padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 RadioButton(
@@ -516,8 +541,8 @@ private fun DesktopChatPrivacyMainScreen(
 private fun DesktopChatPrivacyRowCard(
   icon: DesktopChatPrivacySvg,
   title: String,
-  subtitle: String,
   valueLabel: String,
+  isPremiumGated: Boolean,
   cardBg: Color,
   cardBorder: Color,
   titleColor: Color,
@@ -545,10 +570,26 @@ private fun DesktopChatPrivacyRowCard(
         DesktopChatPrivacyVectorIcon(icon, badgeTint, 21.dp)
       }
       Spacer(modifier = Modifier.width(14.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = titleColor)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(subtitle, fontSize = 12.5.sp, lineHeight = 16.5.sp, color = subtitleColor)
+      Row(
+        modifier = Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (isPremiumGated) {
+          Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xFFF5A623).copy(alpha = 0.16f),
+          ) {
+            Text(
+              text = "PRO",
+              fontSize = 10.sp,
+              fontWeight = FontWeight.Bold,
+              color = Color(0xFFF5A623),
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
       }
       Spacer(modifier = Modifier.width(10.dp))
       Text(valueLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = crimson)
@@ -875,6 +916,14 @@ private fun DesktopChatThemeTile(
           )
         }
         Spacer(modifier = Modifier.height(5.dp))
+        val pillModifier = if (theme.wallpaperBaseName != null) {
+          Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isDark) Color.Black.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.84f))
+            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+        } else {
+          Modifier
+        }
         Text(
           text = theme.title,
           fontSize = 11.sp,
@@ -882,6 +931,7 @@ private fun DesktopChatThemeTile(
           color = if (isDark) Color(0xFFF3F4F6) else Color(0xFF14151A),
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = pillModifier,
         )
       }
     }
@@ -1122,6 +1172,26 @@ fun DesktopLiveChatPreviewCard(
   }
 }
 
+private object DesktopChatWallpaperCache {
+  private val cache = ConcurrentHashMap<String, ImageBitmap>()
+
+  fun load(baseName: String, isDark: Boolean): ImageBitmap? {
+    val fileName = "${baseName}_${if (isDark) "dark" else "light"}.jpg"
+    cache[fileName]?.let { return it }
+    return try {
+      val stream = DesktopChatWallpaperCache::class.java
+        .getResourceAsStream("/chat_wallpapers/$fileName")
+        ?: return null
+      val bytes = stream.use { it.readBytes() }
+      val bitmap = SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+      cache[fileName] = bitmap
+      bitmap
+    } catch (_: Exception) {
+      null
+    }
+  }
+}
+
 @Composable
 fun DesktopChatWallpaperCanvas(
   theme: DesktopChatThemeSpec,
@@ -1129,6 +1199,27 @@ fun DesktopChatWallpaperCanvas(
   modifier: Modifier = Modifier,
 ) {
   val baseBg = Color(if (isDark) theme.darkBgHex else theme.lightBgHex)
+  val wallpaperBitmap = remember(theme.wallpaperBaseName, isDark) {
+    theme.wallpaperBaseName?.let { DesktopChatWallpaperCache.load(it, isDark) }
+  }
+  if (wallpaperBitmap != null) {
+    Box(modifier = modifier.background(baseBg)) {
+      Image(
+        bitmap = wallpaperBitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        alignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize(),
+      )
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(if (isDark) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f)),
+      )
+    }
+    return
+  }
+
   val accentStart = Color(theme.accentStartHex)
   val accentEnd = Color(theme.accentEndHex)
   val selectColor = Color(theme.selectionHex)

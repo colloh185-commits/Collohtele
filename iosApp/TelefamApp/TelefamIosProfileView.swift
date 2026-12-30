@@ -868,6 +868,8 @@ struct TelefamIosProfileView: View {
     @State private var showOwnerSubscriptionSheet: Bool = false
     @State private var showVisitorSubscribeSheet: Bool = false
     @State private var showCreateCampaignSheet: Bool = false
+    @State private var showGetVerifiedSheet: Bool = false
+    @State private var showLinkDevicesSheet: Bool = false
     @State private var heroIndex: Int = 0
     private let heroCycleTimer = Timer.publish(every: 5.0, on: .main, in: .common).autoconnect()
 
@@ -1271,6 +1273,14 @@ struct TelefamIosProfileView: View {
                         showDashboardSheet = true
                     }
                 },
+                onOpenStars: {
+                    showProfileMenuSheet = false
+                    if let onOpenStars {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            onOpenStars()
+                        }
+                    }
+                },
                 onOpenSubscription: {
                     showProfileMenuSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -1282,7 +1292,36 @@ struct TelefamIosProfileView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         showCreateCampaignSheet = true
                     }
+                },
+                onOpenGetVerified: {
+                    showProfileMenuSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showGetVerifiedSheet = true
+                    }
+                },
+                onOpenLinkedDevices: {
+                    showProfileMenuSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showLinkDevicesSheet = true
+                    }
                 }
+            )
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showLinkDevicesSheet) {
+            TelefamIosLinkDevicesView(
+                baseURL: feedStore.baseURL,
+                sessionStore: sessionStore
+            )
+            .preferredColorScheme(themeMode.preferredColorScheme)
+        }
+        .fullScreenCover(isPresented: $showGetVerifiedSheet) {
+            TelefamIosGetVerifiedView(
+                baseURL: feedStore.baseURL,
+                sessionStore: sessionStore,
+                userFullName: profile?.fullName ?? "",
+                userUsername: profile?.username ?? "",
+                userAvatarUrl: profile?.avatarUrl ?? ""
             )
             .preferredColorScheme(themeMode.preferredColorScheme)
         }
@@ -3160,21 +3199,24 @@ private struct IosProfileMenuEntry: Identifiable {
 
 private let iosProfileMenuEntries: [IosProfileMenuEntry] = [
     IosProfileMenuEntry(id: "dashboard", title: "Dashboard", subtitle: "View your performance, analytics and insights", icon: .dashboard, hasVerifyPillCta: false, isComingSoon: false),
-    IosProfileMenuEntry(id: "stars", title: "Stars", subtitle: "Get support from your fans", icon: .stars, hasVerifyPillCta: false),
+    IosProfileMenuEntry(id: "stars", title: "Stars", subtitle: "Get support from your fans", icon: .stars, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "subscription", title: "Subscription", subtitle: "Manage your subscriptions and exclusive content", icon: .subscription, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "monetization", title: "Monetization", subtitle: "Earn from your content and creator programs", icon: .monetization, hasVerifyPillCta: false),
     IosProfileMenuEntry(id: "wallet", title: "Wallet", subtitle: "View your balance and transaction history", icon: .wallet, hasVerifyPillCta: false),
-    IosProfileMenuEntry(id: "linked_device", title: "Linked device", subtitle: "Manage your linked devices", icon: .linkedDevice, hasVerifyPillCta: false),
+    IosProfileMenuEntry(id: "linked_device", title: "Linked device", subtitle: "Manage your linked devices", icon: .linkedDevice, hasVerifyPillCta: false, isComingSoon: false),
     IosProfileMenuEntry(id: "create_campaign", title: "Create campaign", subtitle: "Collaborate with brands and grow your reach", icon: .createCampaign, hasVerifyPillCta: false, isComingSoon: false),
-    IosProfileMenuEntry(id: "get_verified", title: "Get Verified", subtitle: "Apply for a verified badge and build more trust with your audience.", icon: .verified, hasVerifyPillCta: true),
+    IosProfileMenuEntry(id: "get_verified", title: "Get Verified", subtitle: "Apply for a verified badge and build more trust with your audience.", icon: .verified, hasVerifyPillCta: true, isComingSoon: false),
 ]
 
 struct TelefamIosProfileMenuView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     var onOpenDashboard: (() -> Void)? = nil
+    var onOpenStars: (() -> Void)? = nil
     var onOpenSubscription: (() -> Void)? = nil
     var onOpenCreateCampaign: (() -> Void)? = nil
+    var onOpenGetVerified: (() -> Void)? = nil
+    var onOpenLinkedDevices: (() -> Void)? = nil
     @State private var localToast: String? = nil
 
     private var screenBg: Color {
@@ -3223,12 +3265,21 @@ struct TelefamIosProfileMenuView: View {
                                 if !entry.isComingSoon, entry.id == "dashboard", let onOpenDashboard {
                                     dismiss()
                                     onOpenDashboard()
+                                } else if !entry.isComingSoon, entry.id == "stars", let onOpenStars {
+                                    dismiss()
+                                    onOpenStars()
                                 } else if !entry.isComingSoon, entry.id == "subscription", let onOpenSubscription {
                                     dismiss()
                                     onOpenSubscription()
                                 } else if !entry.isComingSoon, entry.id == "create_campaign", let onOpenCreateCampaign {
                                     dismiss()
                                     onOpenCreateCampaign()
+                                } else if !entry.isComingSoon, entry.id == "get_verified", let onOpenGetVerified {
+                                    dismiss()
+                                    onOpenGetVerified()
+                                } else if !entry.isComingSoon, entry.id == "linked_device", let onOpenLinkedDevices {
+                                    dismiss()
+                                    onOpenLinkedDevices()
                                 } else {
                                     showToast("\(entry.title) — Coming soon")
                                 }

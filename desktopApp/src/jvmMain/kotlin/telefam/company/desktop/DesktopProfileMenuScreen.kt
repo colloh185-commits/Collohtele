@@ -80,6 +80,7 @@ private val DesktopProfileMenuItems = listOf(
     title = "Stars",
     subtitle = "Get support from your fans",
     icon = DesktopProfileMenuIconKind.STARS,
+    isComingSoon = false,
   ),
   DesktopProfileMenuItem(
     id = "subscription",
@@ -119,6 +120,7 @@ private val DesktopProfileMenuItems = listOf(
     subtitle = "Apply for a verified badge and build more trust with your audience.",
     icon = DesktopProfileMenuIconKind.VERIFIED,
     hasVerifyPillCta = true,
+    isComingSoon = false,
   ),
 )
 
@@ -127,8 +129,10 @@ fun DesktopProfileMenuOverlay(
   isDark: Boolean,
   onBack: () -> Unit,
   onOpenDashboard: () -> Unit = {},
+  onOpenStars: () -> Unit = {},
   onOpenSubscription: () -> Unit = {},
   onOpenCreateCampaign: () -> Unit = {},
+  onOpenGetVerified: () -> Unit = {},
   onToast: (String) -> Unit,
 ) {
   val bg = if (isDark) Color(0xFF0E1014) else Color(0xFFF3F5F9)
@@ -188,8 +192,10 @@ fun DesktopProfileMenuOverlay(
           val handleClick = {
             when {
               !entry.isComingSoon && entry.id == "dashboard" -> onOpenDashboard()
+              !entry.isComingSoon && entry.id == "stars" -> onOpenStars()
               !entry.isComingSoon && entry.id == "subscription" -> onOpenSubscription()
               !entry.isComingSoon && entry.id == "create_campaign" -> onOpenCreateCampaign()
+              !entry.isComingSoon && entry.id == "get_verified" -> onOpenGetVerified()
               else -> onToast("${entry.title} — Coming soon")
             }
           }

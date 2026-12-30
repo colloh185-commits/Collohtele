@@ -382,6 +382,7 @@ struct TelefamChatThemeSpec: Identifiable, Equatable {
     let accentStartHex: UInt32
     let accentEndHex: UInt32
     let selectionHex: UInt32
+    var wallpaperBaseName: String? = nil
 
     var id: String { themeId }
 }
@@ -400,15 +401,16 @@ struct TelefamChatBubbleColorOption: Identifiable, Equatable {
 struct TelefamChatPrivacySettings: Codable, Equatable {
     var messageRequests: String = TelefamChatAudienceOption.anyone.rawValue
     var whoCanCall: String = TelefamChatAudienceOption.anyone.rawValue
-    var whoCanScreenshot: String = TelefamChatAudienceOption.nobody.rawValue
-    var whoCanShareChats: String = TelefamChatAudienceOption.nobody.rawValue
-    var whoCanCopyMessages: String = TelefamChatAudienceOption.nobody.rawValue
+    var whoCanScreenshot: String = TelefamChatAudienceOption.anyone.rawValue
+    var whoCanShareChats: String = TelefamChatAudienceOption.anyone.rawValue
+    var whoCanCopyMessages: String = TelefamChatAudienceOption.anyone.rawValue
     var whoCanDownloadMedia: String = TelefamChatAudienceOption.anyone.rawValue
     var chatThemeId: String = "none"
     var bubbleColorId: String = "cyan"
     var readReceipts: String = TelefamChatAudienceOption.anyone.rawValue
-    var typingIndicators: String = TelefamChatAudienceOption.nobody.rawValue
-    var onlineIndicators: String = TelefamChatAudienceOption.nobody.rawValue
+    var typingIndicators: String = TelefamChatAudienceOption.anyone.rawValue
+    var onlineIndicators: String = TelefamChatAudienceOption.anyone.rawValue
+    var lastSeen: String = TelefamChatAudienceOption.anyone.rawValue
     var updatedAtMs: Int64 = 0
 
     enum CodingKeys: String, CodingKey {
@@ -423,6 +425,7 @@ struct TelefamChatPrivacySettings: Codable, Equatable {
         case readReceipts = "read_receipts"
         case typingIndicators = "typing_indicators"
         case onlineIndicators = "online_indicators"
+        case lastSeen = "last_seen"
         case updatedAtMs = "updated_at_ms"
     }
 
@@ -432,25 +435,32 @@ struct TelefamChatPrivacySettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         messageRequests = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .messageRequests), allowContacts: true, fallback: .anyone).rawValue
         whoCanCall = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanCall), allowContacts: true, fallback: .anyone).rawValue
-        whoCanScreenshot = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanScreenshot), allowContacts: false, fallback: .nobody).rawValue
-        whoCanShareChats = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanShareChats), allowContacts: false, fallback: .nobody).rawValue
-        whoCanCopyMessages = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanCopyMessages), allowContacts: false, fallback: .nobody).rawValue
+        whoCanScreenshot = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanScreenshot), allowContacts: false, fallback: .anyone).rawValue
+        whoCanShareChats = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanShareChats), allowContacts: false, fallback: .anyone).rawValue
+        whoCanCopyMessages = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanCopyMessages), allowContacts: false, fallback: .anyone).rawValue
         whoCanDownloadMedia = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .whoCanDownloadMedia), allowContacts: false, fallback: .anyone).rawValue
         chatThemeId = TelefamChatPrivacyCatalog.themeById(try c.decodeIfPresent(String.self, forKey: .chatThemeId)).themeId
         bubbleColorId = TelefamChatPrivacyCatalog.bubbleColorById(try c.decodeIfPresent(String.self, forKey: .bubbleColorId)).colorId
         readReceipts = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .readReceipts), allowContacts: false, fallback: .anyone).rawValue
-        typingIndicators = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .typingIndicators), allowContacts: false, fallback: .nobody).rawValue
-        onlineIndicators = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .onlineIndicators), allowContacts: false, fallback: .nobody).rawValue
+        typingIndicators = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .typingIndicators), allowContacts: false, fallback: .anyone).rawValue
+        onlineIndicators = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .onlineIndicators), allowContacts: false, fallback: .anyone).rawValue
+        lastSeen = TelefamChatAudienceOption.fromApi(try c.decodeIfPresent(String.self, forKey: .lastSeen), allowContacts: false, fallback: .anyone).rawValue
         updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 }
 
 enum TelefamChatPrivacyCatalog {
+    static let audienceOptionsAnyoneFriends: [TelefamChatAudienceOption] = [.anyone, .friends]
+    static let audienceOptionsAnyoneNobody: [TelefamChatAudienceOption] = [.anyone, .nobody]
     static let audienceOptions4: [TelefamChatAudienceOption] = [.anyone, .friends, .contacts, .nobody]
     static let audienceOptions3: [TelefamChatAudienceOption] = [.anyone, .friends, .nobody]
 
     static let themes: [TelefamChatThemeSpec] = [
         TelefamChatThemeSpec(themeId: "none", title: "Default", patternKind: .clean, lightBgHex: 0xF9FAFB, darkBgHex: 0x0E1014, lightPatternAlpha: 0.04, darkPatternAlpha: 0.04, accentStartHex: 0xD91E2A, accentEndHex: 0xE11319, selectionHex: 0xD91E2A),
+        TelefamChatThemeSpec(themeId: "doodle_crimson", title: "Red Doodle", patternKind: .telefam, lightBgHex: 0xFFFFFF, darkBgHex: 0x050507, lightPatternAlpha: 0.14, darkPatternAlpha: 0.14, accentStartHex: 0xD91E2A, accentEndHex: 0xEF233C, selectionHex: 0xEF4444, wallpaperBaseName: "bg_chat_doodle_crimson"),
+        TelefamChatThemeSpec(themeId: "doodle_amber", title: "Orange Doodle", patternKind: .fireside, lightBgHex: 0xFFFFFF, darkBgHex: 0x070503, lightPatternAlpha: 0.14, darkPatternAlpha: 0.14, accentStartHex: 0xEA580C, accentEndHex: 0xF97316, selectionHex: 0xFB923C, wallpaperBaseName: "bg_chat_doodle_amber"),
+        TelefamChatThemeSpec(themeId: "doodle_rose", title: "Pink Doodle", patternKind: .romance, lightBgHex: 0xFFFFFF, darkBgHex: 0x070306, lightPatternAlpha: 0.14, darkPatternAlpha: 0.14, accentStartHex: 0xDB2777, accentEndHex: 0xEC4899, selectionHex: 0xF472B6, wallpaperBaseName: "bg_chat_doodle_rose"),
+        TelefamChatThemeSpec(themeId: "doodle_violet", title: "Violet Blue", patternKind: .cosmic, lightBgHex: 0xFFFFFF, darkBgHex: 0x05040A, lightPatternAlpha: 0.14, darkPatternAlpha: 0.14, accentStartHex: 0x7C3AED, accentEndHex: 0x2563EB, selectionHex: 0x8B5CF6, wallpaperBaseName: "bg_chat_doodle_violet"),
         TelefamChatThemeSpec(themeId: "classic_home", title: "Cozy Home", patternKind: .home, lightBgHex: 0xEAF3FC, darkBgHex: 0x0C1219, lightPatternAlpha: 0.14, darkPatternAlpha: 0.14, accentStartHex: 0x0EA5E9, accentEndHex: 0x0284C7, selectionHex: 0x38BDF8),
         TelefamChatThemeSpec(themeId: "spring_meadow", title: "Spring Meadow", patternKind: .meadow, lightBgHex: 0xEAF5EE, darkBgHex: 0x0C140E, lightPatternAlpha: 0.16, darkPatternAlpha: 0.15, accentStartHex: 0x16A34A, accentEndHex: 0x22C55E, selectionHex: 0x7ED957),
         TelefamChatThemeSpec(themeId: "arctic_snow", title: "Arctic Frost", patternKind: .winter, lightBgHex: 0xEBF3F9, darkBgHex: 0x0B131A, lightPatternAlpha: 0.15, darkPatternAlpha: 0.14, accentStartHex: 0x2B7A9E, accentEndHex: 0x5BA4CF, selectionHex: 0x60A5FA),

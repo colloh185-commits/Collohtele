@@ -2558,15 +2558,16 @@ class DesktopApiClient(
   private fun parseChatPrivacy(m: Map<String, Any?>): DesktopChatPrivacySettings = DesktopChatPrivacySettings(
     messageRequests = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "message_requests"), allowContacts = true, fallback = DesktopChatAudienceOption.ANYONE),
     whoCanCall = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_call"), allowContacts = true, fallback = DesktopChatAudienceOption.ANYONE),
-    whoCanScreenshot = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_screenshot"), allowContacts = false, fallback = DesktopChatAudienceOption.NOBODY),
-    whoCanShareChats = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_share_chats"), allowContacts = false, fallback = DesktopChatAudienceOption.NOBODY),
-    whoCanCopyMessages = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_copy_messages"), allowContacts = false, fallback = DesktopChatAudienceOption.NOBODY),
+    whoCanScreenshot = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_screenshot"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
+    whoCanShareChats = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_share_chats"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
+    whoCanCopyMessages = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_copy_messages"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
     whoCanDownloadMedia = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "who_can_download_media"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
     chatThemeId = DesktopChatPrivacyCatalog.themeById(DesktopJson.str(m, "chat_theme_id")).themeId,
     bubbleColorId = DesktopChatPrivacyCatalog.bubbleColorById(DesktopJson.str(m, "bubble_color_id")).colorId,
     readReceipts = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "read_receipts"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
-    typingIndicators = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "typing_indicators"), allowContacts = false, fallback = DesktopChatAudienceOption.NOBODY),
-    onlineIndicators = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "online_indicators"), allowContacts = false, fallback = DesktopChatAudienceOption.NOBODY),
+    typingIndicators = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "typing_indicators"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
+    onlineIndicators = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "online_indicators"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
+    lastSeen = DesktopChatAudienceOption.fromApi(DesktopJson.str(m, "last_seen"), allowContacts = false, fallback = DesktopChatAudienceOption.ANYONE),
     updatedAtMs = DesktopJson.long(m, "updated_at_ms", 0L),
   )
 
@@ -2583,6 +2584,7 @@ class DesktopApiClient(
     append("\"read_receipts\":\"").append(s.readReceipts.apiValue).append("\",")
     append("\"typing_indicators\":\"").append(s.typingIndicators.apiValue).append("\",")
     append("\"online_indicators\":\"").append(s.onlineIndicators.apiValue).append("\",")
+    append("\"last_seen\":\"").append(s.lastSeen.apiValue).append("\",")
     append("\"updated_at_ms\":").append(s.updatedAtMs)
     append('}')
   }

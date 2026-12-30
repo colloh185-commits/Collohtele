@@ -99,7 +99,35 @@ class ChatFeatureController(
           if (!ready) flowOf(emptyList()) else chatRepo.observeActiveConversations()
         }
         .collect { list ->
-          updateChat { it.copy(conversations = list) }
+          updateChat { s ->
+            val recents = if (s.recentSearches.isEmpty()) list.take(10) else s.recentSearches
+            s.copy(conversations = list, recentSearches = recents)
+          }
+        }
+    }
+
+    // 2b. Observe archived conversations and inbound message requests + count badge
+    scope.launch {
+      uiStateFlow
+        .map { it.isAuthenticated && it.userId.isNotBlank() }
+        .distinctUntilChanged()
+        .flatMapLatest { ready ->
+          if (!ready) flowOf(emptyList()) else chatRepo.observeArchivedConversations()
+        }
+        .collect { list ->
+          updateChat { it.copy(archivedConversations = list) }
+        }
+    }
+
+    scope.launch {
+      uiStateFlow
+        .map { it.isAuthenticated && it.userId.isNotBlank() }
+        .distinctUntilChanged()
+        .flatMapLatest { ready ->
+          if (!ready) flowOf(emptyList()) else chatRepo.observeMessageRequests()
+        }
+        .collect { list ->
+          updateChat { it.copy(messageRequests = list, pendingRequestCount = list.size) }
         }
     }
 
@@ -180,6 +208,9 @@ class ChatFeatureController(
               val conv = uiStateFlow.value.chatState.conversations.firstOrNull { it.conversationId == ev.conversationId }
               ChatSoundEffects.playIncomingChime(soundAllowed(conv?.isMuted == true))
             }
+          }
+          "message_request_updated" -> {
+            scope.launch { chatRepo.refreshMessageRequests() }
           }
           "call_incoming", "call_state", "call_accepted", "call_connected", "call_rejected", "call_ended", "call_signal", "call_media" -> {
             callManager.handleWsEvent(ev)
@@ -320,6 +351,17 @@ class ChatFeatureController(
     }
   }
 
+  fun startReplyingToMessage(draft: ChatReplyDraft) {
+    updateChat { it.copy(replyingToMessage = draft, editingMessageId = null) }
+  }
+
+  fun cancelReplyingToMessage() {
+    updateChat { it.copy(replyingToMessage = null) }
+  }
+
+  suspend fun loadE2eeVerification(conversationId: String, peerUserId: String): E2eeVerificationResult =
+    chatRepo.loadE2eeVerification(conversationId, peerUserId)
+
   fun sendCurrentTextOrSaveEdit() {
     val chat = uiStateFlow.value.chatState
     val conv = chat.activeConversation ?: return
@@ -330,8 +372,16 @@ class ChatFeatureController(
     val text = chat.composerText.trim()
     if (text.isBlank()) return
     val editingId = chat.editingMessageId
+    val replyDraft = chat.replyingToMessage
+    val outgoingText = if (editingId.isNullOrBlank() && replyDraft != null) {
+      val cleanSender = replyDraft.senderName.replace("\n", " ").trim().ifBlank { "Telefam" }.take(40)
+      val cleanPreview = replyDraft.preview.replace("\n", " ").trim().ifBlank { "Message" }.take(120)
+      "$cleanSender\n> $cleanPreview\n$text"
+    } else {
+      text
+    }
 
-    updateChat { it.copy(composerText = "", editingMessageId = null) }
+    updateChat { it.copy(composerText = "", editingMessageId = null, replyingToMessage = null) }
     chatRepo.sendTypingIndicator(conv.conversationId, "")
     ChatSoundEffects.playSentPop(soundAllowed(conv.isMuted))
 
@@ -339,7 +389,7 @@ class ChatFeatureController(
       if (!editingId.isNullOrBlank()) {
         chatRepo.editMessage(editingId, conv.conversationId, conv.peerUserId, text)
       } else {
-        chatRepo.sendTextMessage(conv.conversationId, conv.peerUserId, text)
+        chatRepo.sendTextMessage(conv.conversationId, conv.peerUserId, outgoingText)
       }
     }
   }
@@ -740,9 +790,16 @@ class ChatFeatureController(
     updateChat { it.copy(undoBatchState = null) }
   }
 
-  // Global Home Search (Conversations, Encrypted Messages, Users/Contacts)
+  // Global Home Search (Chats, Groups, Channels, Messages, Users)
   fun openHomeChatSearch() {
-    updateChat { it.copy(isHomeSearchOpen = true, homeSearchQuery = "") }
+    updateChat { s ->
+      s.copy(
+        isHomeSearchOpen = true,
+        homeSearchQuery = "",
+        homeSearchActiveTab = "chats",
+        recentSearches = s.recentSearches.ifEmpty { s.conversations.take(10) },
+      )
+    }
     onHomeChatSearchQueryChanged("")
   }
 
@@ -750,13 +807,75 @@ class ChatFeatureController(
     updateChat { it.copy(isHomeSearchOpen = false, homeSearchQuery = "") }
   }
 
+  fun selectHomeSearchTab(tab: String) {
+    updateChat { it.copy(homeSearchActiveTab = tab) }
+    onHomeChatSearchQueryChanged(uiStateFlow.value.chatState.homeSearchQuery)
+  }
+
+  fun clearRecentSearches() {
+    updateChat { it.copy(recentSearches = emptyList()) }
+  }
+
+  fun recordRecentSearchConversation(conv: ChatConversationEntity) {
+    updateChat { s ->
+      val updated = (listOf(conv) + s.recentSearches.filterNot { it.conversationId == conv.conversationId }).take(12)
+      s.copy(recentSearches = updated)
+    }
+  }
+
   fun onHomeChatSearchQueryChanged(query: String) {
+    val tab = uiStateFlow.value.chatState.homeSearchActiveTab
     updateChat { it.copy(homeSearchQuery = query, isSearchingHomeChats = true) }
     homeSearchJob?.cancel()
     homeSearchJob = scope.launch {
       delay(220L)
-      val res = chatRepo.searchChatsAndPeople(query)
+      val res = chatRepo.searchChatsAndPeople(query, tab)
       updateChat { it.copy(homeSearchResults = res, isSearchingHomeChats = false) }
+    }
+  }
+
+  fun openArchivedChatsScreen() {
+    updateChat { it.copy(showArchivedChatsScreen = true, showMessageRequestsScreen = false) }
+    scope.launch { chatRepo.refreshConversations() }
+  }
+
+  fun closeArchivedChatsScreen() {
+    updateChat { it.copy(showArchivedChatsScreen = false) }
+  }
+
+  fun unarchiveConversation(conversationId: String) {
+    scope.launch {
+      chatRepo.unarchiveConversation(conversationId)
+      updateChat { it.copy(toastMessage = "Unarchived") }
+    }
+  }
+
+  fun openMessageRequestsScreen() {
+    updateChat { it.copy(showMessageRequestsScreen = true, showArchivedChatsScreen = false) }
+    scope.launch { chatRepo.refreshMessageRequests() }
+  }
+
+  fun closeMessageRequestsScreen() {
+    updateChat { it.copy(showMessageRequestsScreen = false) }
+  }
+
+  fun respondToMessageRequest(conversationId: String, action: String) {
+    if (uiStateFlow.value.chatState.activeRequestActionIds.contains(conversationId)) return
+    updateChat { it.copy(activeRequestActionIds = it.activeRequestActionIds + conversationId) }
+    scope.launch {
+      val ok = chatRepo.respondToMessageRequest(conversationId, action)
+      updateChat { s ->
+        val label = when {
+          !ok -> "Action failed"
+          action == "accept" -> "Accepted"
+          action == "decline" -> "Declined"
+          else -> "Blocked"
+        }
+        s.copy(
+          activeRequestActionIds = s.activeRequestActionIds - conversationId,
+          toastMessage = label,
+        )
+      }
     }
   }
 

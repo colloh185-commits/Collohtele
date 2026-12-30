@@ -411,7 +411,7 @@
     <string name="chat_gifly_search_hint">Search stickers, GIFs, clips</string>
     <string name="chat_voice_view_once">View once</string>
     <string name="chat_voice_play_once">Play once</string>
-    <string name="chat_security_screenshot_banner">Screenshots restricted. Activity logged.</string>
+    <string name="chat_security_screenshot_banner">Screenshots off</string>
     <string name="chat_search_title">Search chats &amp; people</string>
     <string name="chat_search_hint">Search messages, chats, or people</string>
     <string name="chat_forward_title">Forward to</string>

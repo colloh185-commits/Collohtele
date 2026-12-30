@@ -71,7 +71,7 @@ import coil.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import telefam.company.R
+import com.telefam.company.app.R
 import telefam.company.core.VerificationBillingCycle
 import telefam.company.core.VerificationFlowUiState
 import telefam.company.core.VerificationStatus
@@ -314,12 +314,8 @@ fun TelefamGetVerifiedScreen(
         }
 
         // Subscription Period Toggle — hidden when Basic (free) tier is selected
-        item(key = "period_section") {
-          AnimatedVisibility(
-            visible = showPaidPeriodSelector,
-            enter = fadeIn(),
-            exit = fadeOut(),
-          ) {
+        if (showPaidPeriodSelector) {
+          item(key = "period_section") {
             Column(
               verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.testTag("verify_period_section"),

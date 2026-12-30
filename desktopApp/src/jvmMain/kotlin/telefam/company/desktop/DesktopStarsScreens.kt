@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1233,114 +1234,159 @@ private fun DesktopStarsHubScreen(
   onRefresh: () -> Unit,
   onVerifyPending: () -> Unit,
 ) {
-  var selectedTab by remember { mutableStateOf(0) } // 0 = Senders, 1 = Activity
-  val bg = if (isDark) Color(0xFF0E1014) else Color(0xFFF6F7FA)
-  val cardBg = if (isDark) Color(0xFF171A21) else Color.White
-  val borderCol = if (isDark) Color(0xFF2B303C) else Color(0xFFE7EBF1)
+  var selectedTab by remember { mutableStateOf(0) } // 0 = Senders, 1 = History
+  var historyFilter by remember { mutableStateOf("all") } // all | received | sent
+
+  val bg = if (isDark) Color(0xFF0A0B0E) else Color(0xFFF3F5F9)
+  val cardBg = if (isDark) Color(0xFF13161C) else Color.White
+  val borderCol = if (isDark) Color(0xFF1F242D) else Color(0xFFE2E8F0)
+  val metricBg = if (isDark) Color(0xFF1A1E26) else Color(0xFFF1F5F9)
+  val receivedGreen = if (isDark) Color(0xFF22C55E) else Color(0xFF15803D)
+  val sentRed = if (isDark) Color(0xFFEF4444) else DesktopStarRed
+  val goldMain = Color(0xFFFBBF24)
+  val goldLight = Color(0xFFFFEE8A)
+
+  val filteredTransactions = remember(state.transactions, historyFilter) {
+    when (historyFilter) {
+      "received" -> state.transactions.filter { it.direction == "received" }
+      "sent" -> state.transactions.filter { it.direction == "sent" }
+      else -> state.transactions
+    }
+  }
 
   Column(modifier = Modifier.fillMaxSize().background(bg)) {
-    DesktopStarsCrimsonTopBar(
-      title = "Stars",
-      onBack = onBack,
-      trailingContent = {
-        Surface(
-          onClick = onRefresh,
-          shape = CircleShape,
-          color = Color(0xFFA91218),
-        ) {
-          Text(
-            text = if (state.isLoadingSummary) "Syncing" else "Refresh",
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          )
-        }
-      },
-    )
+    // Minimal header matching reference
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(
+        modifier = Modifier
+          .size(48.dp)
+          .clip(CircleShape)
+          .clickable(onClick = onBack),
+        contentAlignment = Alignment.Center,
+      ) {
+        DesktopSvgIcon(DesktopIconKind.BACK_ARROW, MaterialTheme.colorScheme.onBackground, 22.dp)
+      }
+      Spacer(modifier = Modifier.width(6.dp))
+      Text(
+        text = "Stars",
+        color = MaterialTheme.colorScheme.onBackground,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.weight(1f),
+      )
+      OutlinedButton(
+        onClick = onRefresh,
+        enabled = !state.isLoadingSummary,
+        shape = CircleShape,
+        border = BorderStroke(1.dp, borderCol),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+      ) {
+        Text(
+          text = if (state.isLoadingSummary) "Syncing" else "Refresh",
+          color = MaterialTheme.colorScheme.onBackground,
+          fontSize = 13.sp,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+    }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
       LazyColumn(
         modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         item(key = "balance_card") {
           Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color.Transparent,
-            shadowElevation = if (isDark) 0.dp else 4.dp,
+            shape = RoundedCornerShape(22.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol),
+            shadowElevation = if (isDark) 0.dp else 1.5.dp,
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(Color(0xFFC5131B), DesktopStarRed)))
-                .padding(18.dp),
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(18.dp),
+              verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-              Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Desktop3DAnimatedStar(size = 56.dp, starAmount = state.wallet.availableBalance.coerceAtLeast(100L))
-                  Spacer(modifier = Modifier.width(12.dp))
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = "Available Balance",
-                      color = Color.White.copy(alpha = 0.85f),
-                      fontSize = 12.5.sp,
-                    )
-                    Text(
-                      text = "${DesktopStarsCatalog.formatComma(state.wallet.availableBalance)} Stars",
-                      color = Color.White,
-                      fontSize = 26.sp,
-                      fontWeight = FontWeight.ExtraBold,
-                    )
-                    Text(
-                      text = DesktopStarsCatalog.formatConvertedPrice(state.countryIso, state.wallet.availableBalance),
-                      color = Color.White.copy(alpha = 0.88f),
-                      fontSize = 13.sp,
-                    )
-                  }
-                  Button(
-                    onClick = onBuyStars,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                  ) {
-                    Text("Buy Stars", color = DesktopStarRed, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                  }
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                  Desktop3DAnimatedStar(size = 54.dp, starAmount = state.wallet.availableBalance.coerceAtLeast(100L))
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Text(
+                    text = "Telefam",
+                    color = DesktopStarRed,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                  )
                 }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Available Balance",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                  )
+                  Text(
+                    text = "${DesktopStarsCatalog.formatComma(state.wallet.availableBalance)} Stars",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                  )
+                  Text(
+                    text = DesktopStarsCatalog.formatConvertedPrice(state.countryIso, state.wallet.availableBalance),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                  )
+                }
+                Button(
+                  onClick = onBuyStars,
+                  shape = CircleShape,
+                  colors = ButtonDefaults.buttonColors(containerColor = DesktopStarRed, contentColor = Color.White),
+                  contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                  Text("Buy Stars", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                }
+              }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier.weight(1f),
-                  ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                      Text("Stars Received", color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
-                      Spacer(modifier = Modifier.height(2.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = metricBg,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text("Stars Received", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      DesktopFlatStarBadge(size = 16.dp)
                       Text(
                         text = DesktopStarsCatalog.formatComma(state.wallet.totalReceived),
-                        color = Color.White,
-                        fontSize = 17.sp,
+                        color = receivedGreen,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
                       )
                     }
                   }
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier.weight(1f),
-                  ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                      Text("Stars Sent", color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
-                      Spacer(modifier = Modifier.height(2.dp))
+                }
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = metricBg,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text("Stars Sent", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      DesktopFlatStarBadge(size = 16.dp)
                       Text(
                         text = DesktopStarsCatalog.formatComma(state.wallet.totalSent),
-                        color = Color.White,
-                        fontSize = 17.sp,
+                        color = sentRed,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
                       )
                     }
@@ -1351,63 +1397,81 @@ private fun DesktopStarsHubScreen(
           }
         }
 
-        val pendingIntent = state.pendingIntents.firstOrNull { !it.credited }
+        val pendingIntent = state.pendingIntents.firstOrNull { !it.credited && it.status.equals("pending", ignoreCase = true) }
         if (pendingIntent != null) {
           item(key = "pending_verify") {
+            val amountDisplay = pendingIntent.gatewayAmountStr.ifBlank {
+              DesktopStarsCatalog.formatMinorAmount(pendingIntent.localCurrency, pendingIntent.localAmountMinor)
+            }
             Surface(
-              shape = RoundedCornerShape(14.dp),
+              shape = RoundedCornerShape(16.dp),
               color = cardBg,
-              border = BorderStroke(1.dp, DesktopStarRed.copy(alpha = 0.35f)),
+              border = BorderStroke(1.dp, goldMain.copy(alpha = 0.45f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                DesktopFlatStarBadge(size = 34.dp)
-                Spacer(modifier = Modifier.width(10.dp))
+                DesktopFlatStarBadge(size = 28.dp)
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = "Pending ${DesktopStarsCatalog.formatComma(pendingIntent.starAmount)} Stars (${pendingIntent.provider.uppercase()})",
+                    text = "Pending · ${DesktopStarsCatalog.formatComma(pendingIntent.starAmount)} Stars",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                   )
                   Text(
-                    text = "Ref: ${pendingIntent.providerReference}",
+                    text = listOf(pendingIntent.provider.replaceFirstChar { it.uppercase() }, amountDisplay).filter { it.isNotBlank() }.joinToString(" · "),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                   )
                 }
                 Button(
                   onClick = onVerifyPending,
-                  colors = ButtonDefaults.buttonColors(containerColor = DesktopStarRed),
+                  enabled = !state.isVerifyingPayment,
+                  colors = ButtonDefaults.buttonColors(containerColor = goldMain, contentColor = Color(0xFF1C1400)),
                   shape = CircleShape,
                 ) {
-                  Text("Verify", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                  Text(
+                    text = if (state.isVerifyingPayment) "Checking" else "Verify Payment",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
                 }
               }
             }
           }
         }
 
+        // Segmented Senders / History pill toggle
         item(key = "tabs") {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Star Senders (${state.senders.size})", "History (${state.transactions.size})").forEachIndexed { idx, label ->
-              val active = selectedTab == idx
-              Surface(
-                onClick = { selectedTab = idx },
-                shape = CircleShape,
-                color = if (active) DesktopStarRed else cardBg,
-                border = if (active) null else BorderStroke(1.dp, borderCol),
-              ) {
-                Text(
-                  text = label,
-                  color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.SemiBold,
-                  modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+          Surface(
+            shape = CircleShape,
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+              listOf("Senders (${state.senders.size})", "History (${state.transactions.size})").forEachIndexed { idx, label ->
+                val active = selectedTab == idx
+                Box(
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(if (active) DesktopStarRed else Color.Transparent)
+                    .clickable { selectedTab = idx },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = label,
+                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
               }
             }
           }
@@ -1416,32 +1480,27 @@ private fun DesktopStarsHubScreen(
         if (selectedTab == 0) {
           if (state.senders.isEmpty()) {
             item(key = "empty_senders") {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cardBg,
-                border = BorderStroke(1.dp, borderCol),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Text(
-                  text = "No star senders yet",
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  fontSize = 14.sp,
-                  textAlign = TextAlign.Center,
-                  modifier = Modifier.fillMaxWidth().padding(28.dp),
-                )
-              }
+              DesktopStarsEmptyOrbitCard(
+                title = "No star senders yet",
+                subtitle = "Supporters who send Stars to you will appear here in real time.",
+                cardBg = cardBg,
+                borderCol = borderCol,
+                isDark = isDark,
+                goldMain = goldMain,
+                goldLight = goldLight,
+              )
             }
           } else {
             items(state.senders, key = { it.senderUserId }) { sender ->
               Surface(
                 onClick = { onOpenSenderProfile(sender.senderUserId) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = cardBg,
                 border = BorderStroke(1.dp, borderCol),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Row(
-                  modifier = Modifier.fillMaxWidth().padding(14.dp),
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   DesktopChatAvatar(sender.senderAvatar, sender.senderName, apiClient, size = 44.dp)
@@ -1452,93 +1511,296 @@ private fun DesktopStarsHubScreen(
                       color = MaterialTheme.colorScheme.onSurface,
                       fontSize = 14.5.sp,
                       fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                       text = "@${sender.senderUsername.removePrefix("@")} · ${sender.giftsCount} ${if (sender.giftsCount == 1) "gift" else "gifts"}",
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                       fontSize = 12.sp,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    DesktopFlatStarBadge(size = 24.dp)
-                    Text(
-                      text = DesktopStarsCatalog.formatComma(sender.totalStars),
-                      color = DesktopStarRed,
-                      fontSize = 15.sp,
-                      fontWeight = FontWeight.Bold,
-                    )
+                  Surface(shape = CircleShape, color = receivedGreen.copy(alpha = 0.14f)) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                      DesktopFlatStarBadge(size = 15.dp)
+                      Text(
+                        text = "+${DesktopStarsCatalog.formatComma(sender.totalStars)}",
+                        color = receivedGreen,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                      )
+                    }
                   }
                 }
               }
             }
           }
         } else {
-          if (state.transactions.isEmpty()) {
-            item(key = "empty_txs") {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cardBg,
-                border = BorderStroke(1.dp, borderCol),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Text(
-                  text = "No star transactions yet",
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  fontSize = 14.sp,
-                  textAlign = TextAlign.Center,
-                  modifier = Modifier.fillMaxWidth().padding(28.dp),
-                )
+          // History Filter Pills: All | Received | Sent
+          item(key = "history_filters") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf("all" to "All", "received" to "Received", "sent" to "Sent").forEach { (key, label) ->
+                val active = historyFilter == key
+                Surface(
+                  onClick = { historyFilter = key },
+                  shape = CircleShape,
+                  color = if (active) DesktopStarRed else cardBg,
+                  border = BorderStroke(1.dp, if (active) DesktopStarRed else borderCol),
+                ) {
+                  Text(
+                    text = label,
+                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                  )
+                }
               }
             }
+          }
+
+          if (filteredTransactions.isEmpty()) {
+            val emptyTitle = when (historyFilter) {
+              "received" -> "No received Stars yet"
+              "sent" -> "No sent Stars yet"
+              else -> "No transactions yet"
+            }
+            val emptySub = when (historyFilter) {
+              "received" -> "Stars sent to your chats or comments will appear here."
+              "sent" -> "Stars you send to creators and friends will appear here."
+              else -> "Verified purchases and gifts appear here automatically."
+            }
+            item(key = "empty_txs_$historyFilter") {
+              DesktopStarsEmptyOrbitCard(
+                title = emptyTitle,
+                subtitle = emptySub,
+                cardBg = cardBg,
+                borderCol = borderCol,
+                isDark = isDark,
+                goldMain = goldMain,
+                goldLight = goldLight,
+              )
+            }
           } else {
-            items(state.transactions, key = { it.txId }) { tx ->
+            items(filteredTransactions, key = { it.txId }) { tx ->
               val isCredit = tx.direction == "received" || tx.direction == "purchased"
               val title = when (tx.direction) {
-                "purchased" -> "Purchased Stars (${tx.provider.replaceFirstChar { it.uppercase() }})"
-                "received" -> "Received from ${tx.senderName.ifBlank { tx.senderUsername }}"
-                "sent" -> "Sent to ${tx.recipientName.ifBlank { tx.recipientUsername }}"
+                "purchased" -> tx.provider.replaceFirstChar { it.uppercase() }.ifBlank { "Purchase" }
+                "received" -> tx.senderName.ifBlank { tx.senderUsername.ifBlank { "Supporter" } }
+                "sent" -> tx.recipientName.ifBlank { tx.recipientUsername.ifBlank { "Recipient" } }
                 else -> "Stars"
               }
+              val sourceTag = if (tx.direction == "purchased") "Purchase" else "Gift"
+              val stLower = tx.status.lowercase(Locale.US)
+              val statusLabel = when (stLower) {
+                "completed", "verified", "success" -> "Verified"
+                "pending" -> "Pending"
+                "failed", "rejected" -> "Failed"
+                else -> tx.status.replaceFirstChar { it.uppercase() }
+              }
+              val statusColor = when (stLower) {
+                "completed", "verified", "success" -> receivedGreen
+                "pending" -> goldMain
+                else -> sentRed
+              }
+              val fiatText = if (tx.direction == "purchased") {
+                DesktopStarsCatalog.formatMinorAmount(tx.currency, tx.amountMinor)
+              } else ""
               val dateLabel = remember(tx.createdAtMs) {
                 if (tx.createdAtMs <= 0L) "" else SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(tx.createdAtMs))
               }
               Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = cardBg,
                 border = BorderStroke(1.dp, borderCol),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Row(
-                  modifier = Modifier.fillMaxWidth().padding(14.dp),
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  DesktopFlatStarBadge(size = 38.dp)
+                  Box(
+                    modifier = Modifier
+                      .size(40.dp)
+                      .clip(CircleShape)
+                      .background(if (isCredit) goldMain.copy(alpha = if (isDark) 0.14f else 0.22f) else sentRed.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    DesktopFlatStarBadge(size = 22.dp)
+                  }
                   Spacer(modifier = Modifier.width(12.dp))
-                  Column(modifier = Modifier.weight(1f)) {
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                       text = title,
                       color = MaterialTheme.colorScheme.onSurface,
                       fontSize = 14.sp,
-                      fontWeight = FontWeight.SemiBold,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                      text = "$dateLabel · ${tx.status.replaceFirstChar { it.uppercase() }}",
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      fontSize = 12.sp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Surface(shape = CircleShape, color = metricBg) {
+                        Text(
+                          text = sourceTag,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          fontSize = 10.5.sp,
+                          fontWeight = FontWeight.SemiBold,
+                          modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                      }
+                      Surface(shape = CircleShape, color = statusColor.copy(alpha = 0.14f)) {
+                        Text(
+                          text = statusLabel,
+                          color = statusColor,
+                          fontSize = 10.5.sp,
+                          fontWeight = FontWeight.SemiBold,
+                          modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                      }
+                      if (dateLabel.isNotBlank()) {
+                        Text(
+                          text = dateLabel,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          fontSize = 11.5.sp,
+                          maxLines = 1,
+                        )
+                      }
+                    }
                   }
-                  Text(
-                    text = "${if (isCredit) "+" else "-"}${DesktopStarsCatalog.formatComma(tx.starAmount)}",
-                    color = if (isCredit) Color(0xFF15803D) else DesktopStarRed,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                  )
+                  Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                      text = "${if (isCredit) "+" else "-"}${DesktopStarsCatalog.formatComma(tx.starAmount)}",
+                      color = if (isCredit) receivedGreen else sentRed,
+                      fontSize = 14.5.sp,
+                      fontWeight = FontWeight.ExtraBold,
+                    )
+                    if (fiatText.isNotBlank()) {
+                      Text(
+                        text = fiatText,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                      )
+                    }
+                  }
                 }
               }
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun DesktopStarsEmptyOrbitCard(
+  title: String,
+  subtitle: String,
+  cardBg: Color,
+  borderCol: Color,
+  isDark: Boolean,
+  goldMain: Color,
+  goldLight: Color,
+) {
+  val inf = rememberInfiniteTransition(label = "desktop_star_orbit")
+  val orbitPhase by inf.animateFloat(
+    initialValue = 0f,
+    targetValue = (2.0 * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 5200, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart,
+    ),
+    label = "orbit_phase",
+  )
+
+  Surface(
+    shape = RoundedCornerShape(22.dp),
+    color = cardBg,
+    border = BorderStroke(1.dp, borderCol),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(170.dp)
+          .clip(RoundedCornerShape(18.dp))
+          .background(if (isDark) Color.Transparent else Color(0xFF0D1016)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val cx = size.width * 0.5f
+          val cy = size.height * 0.5f
+          drawCircle(
+            brush = Brush.radialGradient(
+              colors = listOf(goldMain.copy(alpha = 0.28f), Color.Transparent),
+              center = Offset(cx, cy),
+              radius = size.minDimension * 0.72f,
+            ),
+            radius = size.minDimension * 0.72f,
+            center = Offset(cx, cy),
+          )
+          rotate(degrees = -18f, pivot = Offset(cx, cy)) {
+            drawOval(
+              color = goldLight.copy(alpha = 0.58f),
+              topLeft = Offset(cx - 104f, cy - 34f),
+              size = Size(208f, 68f),
+              style = Stroke(width = 2.6f),
+            )
+            drawOval(
+              color = goldMain.copy(alpha = 0.34f),
+              topLeft = Offset(cx - 88f, cy - 27f),
+              size = Size(176f, 54f),
+              style = Stroke(width = 1.4f),
+            )
+          }
+          for (i in 0 until 8) {
+            val theta = orbitPhase + (i * (2.0 * PI / 8.0)).toFloat()
+            val sx = cx + cos(theta) * 106f
+            val sy = cy + sin(theta) * 38f
+            val tw = 0.4f + 0.6f * abs(sin(orbitPhase * 1.7f + i))
+            val r = (4.5f + 5.5f * tw)
+            val sp = Path().apply {
+              moveTo(sx, sy - r)
+              lineTo(sx + r * 0.28f, sy - r * 0.28f)
+              lineTo(sx + r, sy)
+              lineTo(sx + r * 0.28f, sy + r * 0.28f)
+              lineTo(sx, sy + r)
+              lineTo(sx - r * 0.28f, sy + r * 0.28f)
+              lineTo(sx - r, sy)
+              lineTo(sx - r * 0.28f, sy - r * 0.28f)
+              close()
+            }
+            drawPath(sp, color = goldLight.copy(alpha = 0.9f * tw), style = Fill)
+          }
+        }
+        Desktop3DAnimatedStar(size = 94.dp, starAmount = 5000L)
+      }
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = title,
+        color = MaterialTheme.colorScheme.onSurface,
+        fontSize = 16.5.sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = subtitle,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.widthIn(max = 320.dp),
+      )
     }
   }
 }

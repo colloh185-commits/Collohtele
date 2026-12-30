@@ -269,19 +269,24 @@ private fun DesktopConversationListPane(
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Text(if (showArchived) "Archived Chats" else "Messages", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+          Text(
+            text = if (showArchived) "Archived Chats" else "Telefam",
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            modifier = Modifier.weight(1f),
+          )
           Surface(
             onClick = onToggleArchived,
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
           ) {
             Text(
-              text = if (showArchived) "All chats" else "Archived",
+              text = if (showArchived) "Chats" else "Archived",
               fontSize = 12.sp,
               fontWeight = FontWeight.SemiBold,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
           }
         }
@@ -290,55 +295,102 @@ private fun DesktopConversationListPane(
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       if (searchQuery.isNotBlank()) {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-          if (searchBundle.conversations.isNotEmpty()) {
-            item {
-              Text("Conversations", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 8.dp))
-            }
-            items(searchBundle.conversations, key = { "sc_${it.conversationId}" }) { c ->
-              DesktopConversationRow(
-                conv = c,
-                isActive = c.conversationId == activeConvId,
-                isSelected = selectedIds.contains(c.conversationId),
-                selectionMode = selectedIds.isNotEmpty(),
-                typingMode = typingMap[c.conversationId].orEmpty(),
-                ownerUserId = ownerUserId,
-                apiClient = apiClient,
-                onClick = { onSelectConversation(c.conversationId) },
-                onLongClick = { onToggleSelection(c.conversationId) },
+        val searchTabs = listOf("Chats", "Groups", "Channels", "Messages", "Users")
+        var activeSearchTab by remember { mutableStateOf("Chats") }
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          searchTabs.forEach { tab ->
+            val selected = tab == activeSearchTab
+            Surface(
+              onClick = { activeSearchTab = tab },
+              shape = RoundedCornerShape(999.dp),
+              color = if (selected) DesktopCrimson else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            ) {
+              Text(
+                text = tab,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
               )
             }
           }
-          if (searchBundle.matchingMessages.isNotEmpty()) {
-            item {
-              Text("Messages", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 8.dp))
-            }
-            items(searchBundle.matchingMessages, key = { "sm_${it.messageId}" }) { m ->
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clickable { onSelectConversation(m.conversationId) }
-                  .padding(horizontal = 14.dp, vertical = 8.dp),
-              ) {
-                Text(m.plainText, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                Text("Open conversation", fontSize = 11.sp, color = DesktopCrimson)
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+          when (activeSearchTab) {
+            "Chats" -> {
+              items(searchBundle.conversations, key = { "sc_${it.conversationId}" }) { c ->
+                DesktopConversationRow(
+                  conv = c,
+                  isActive = c.conversationId == activeConvId,
+                  isSelected = selectedIds.contains(c.conversationId),
+                  selectionMode = selectedIds.isNotEmpty(),
+                  typingMode = typingMap[c.conversationId].orEmpty(),
+                  ownerUserId = ownerUserId,
+                  apiClient = apiClient,
+                  onClick = { onSelectConversation(c.conversationId) },
+                  onLongClick = { onToggleSelection(c.conversationId) },
+                )
               }
             }
-          }
-          if (searchBundle.people.isNotEmpty()) {
-            item {
-              Text("People", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp, 8.dp))
+            "Groups" -> {
+              val groupItems = searchBundle.groups.ifEmpty { searchBundle.conversations.filter { it.isGroup } }
+              items(groupItems, key = { "sg_${it.conversationId}" }) { c ->
+                DesktopConversationRow(
+                  conv = c,
+                  isActive = c.conversationId == activeConvId,
+                  isSelected = selectedIds.contains(c.conversationId),
+                  selectionMode = selectedIds.isNotEmpty(),
+                  typingMode = typingMap[c.conversationId].orEmpty(),
+                  ownerUserId = ownerUserId,
+                  apiClient = apiClient,
+                  onClick = { onSelectConversation(c.conversationId) },
+                  onLongClick = { onToggleSelection(c.conversationId) },
+                )
+              }
             }
-            items(searchBundle.people, key = { "sp_${it.userId}" }) { person ->
-              Row(
-                modifier = Modifier.fillMaxWidth().clickable { onSelectPerson(person) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                DesktopChatAvatar(person.avatarUrl, person.fullName.ifBlank { person.username }, apiClient, 38.dp)
-                Column {
-                  Text(person.fullName.ifBlank { person.username }, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                  Text("@${person.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            "Channels" -> {
+              val channelItems = searchBundle.channels.ifEmpty { searchBundle.conversations.filter { it.isChannel } }
+              items(channelItems, key = { "sch_${it.conversationId}" }) { c ->
+                DesktopConversationRow(
+                  conv = c,
+                  isActive = c.conversationId == activeConvId,
+                  isSelected = selectedIds.contains(c.conversationId),
+                  selectionMode = selectedIds.isNotEmpty(),
+                  typingMode = typingMap[c.conversationId].orEmpty(),
+                  ownerUserId = ownerUserId,
+                  apiClient = apiClient,
+                  onClick = { onSelectConversation(c.conversationId) },
+                  onLongClick = { onToggleSelection(c.conversationId) },
+                )
+              }
+            }
+            "Messages" -> {
+              items(searchBundle.matchingMessages, key = { "sm_${it.messageId}" }) { m ->
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectConversation(m.conversationId) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                  Text(m.plainText, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                }
+              }
+            }
+            else -> {
+              items(searchBundle.people, key = { "sp_${it.userId}" }) { person ->
+                Row(
+                  modifier = Modifier.fillMaxWidth().clickable { onSelectPerson(person) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  DesktopChatAvatar(person.avatarUrl, person.fullName.ifBlank { person.username }, apiClient, 38.dp)
+                  Column {
+                    Text(person.fullName.ifBlank { person.username }, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                    Text("@${person.username}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                  }
                 }
               }
             }
@@ -347,15 +399,19 @@ private fun DesktopConversationListPane(
       } else if (conversations.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
           Text(
-            text = if (showArchived) "No archived chats" else "No conversations yet. Search for people above or open a profile to message.",
+            text = if (showArchived) "No archived chats" else "No chats yet",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
           )
         }
       } else {
+        val sortedConversations = remember(conversations) {
+          conversations.sortedByDescending { maxOf(it.lastMessageAtMs, it.updatedAtMs) }
+        }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-          items(conversations, key = { it.conversationId }) { conv ->
+          items(sortedConversations, key = { it.conversationId }) { conv ->
             DesktopConversationRow(
               conv = conv,
               isActive = conv.conversationId == activeConvId,
@@ -369,6 +425,10 @@ private fun DesktopConversationListPane(
                 else onSelectConversation(conv.conversationId)
               },
               onLongClick = { onToggleSelection(conv.conversationId) },
+            )
+            HorizontalDivider(
+              modifier = Modifier.padding(start = 68.dp),
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
             )
           }
         }
@@ -413,8 +473,11 @@ private fun DesktopConversationRow(
     else -> Color.Transparent
   }
   val timeLabel = remember(conv.lastMessageAtMs) {
-    if (conv.lastMessageAtMs <= 0L) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(conv.lastMessageAtMs))
+    if (conv.lastMessageAtMs <= 0L) "" else SimpleDateFormat("dd.MM.yy", Locale.getDefault()).format(Date(conv.lastMessageAtMs))
   }
+  val displayName = if (conv.peerDeleted) "Deleted Account" else conv.peerFullName.ifBlank { conv.peerUsername.ifBlank { "Telefam" } }
+  val visibleTyping = if (conv.capabilities.showTypingIndicator) typingMode.trim().lowercase() else ""
+  val isTypingNow = visibleTyping == "typing" || visibleTyping == "recording" || visibleTyping == "recording_voice"
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -428,22 +491,34 @@ private fun DesktopConversationRow(
       Checkbox(checked = isSelected, onCheckedChange = { onLongClick() })
     }
     Box {
-      DesktopChatAvatar(conv.peerAvatarUrl, conv.peerFullName.ifBlank { conv.peerUsername }, apiClient, 44.dp)
-      if (conv.isOnline && conv.capabilities.showOnlineIndicator) {
+      if (conv.peerDeleted) {
         Box(
           modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .size(12.dp)
+            .size(44.dp)
             .clip(CircleShape)
-            .background(Color(0xFF22C55E))
-            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
-        )
+            .background(Color(0xFFFF9636)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text("?", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+      } else {
+        DesktopChatAvatar(conv.peerAvatarUrl, displayName, apiClient, 44.dp)
+        if (conv.isOnline && conv.capabilities.showOnlineIndicator) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .size(12.dp)
+              .clip(CircleShape)
+              .background(Color(0xFF22C55E))
+              .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+          )
+        }
       }
     }
     Column(modifier = Modifier.weight(1f)) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(
-          text = conv.peerFullName.ifBlank { conv.peerUsername.ifBlank { "Telefam" } },
+          text = displayName,
           fontWeight = FontWeight.SemiBold,
           fontSize = 14.sp,
           maxLines = 1,
@@ -451,23 +526,7 @@ private fun DesktopConversationRow(
           modifier = Modifier.weight(1f),
         )
         if (conv.isMuted) DesktopChatVectorIcon(DesktopChatSvg.MUTE, MaterialTheme.colorScheme.onSurfaceVariant, 13.dp)
-        Text(timeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      }
-      Spacer(modifier = Modifier.height(2.dp))
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        val visibleTyping = if (conv.capabilities.showTypingIndicator) typingMode.trim().lowercase() else ""
-        val isTypingNow = visibleTyping == "typing" || visibleTyping == "recording" || visibleTyping == "recording_voice"
-        val subtitle = when (visibleTyping) {
-          "recording", "recording_voice" -> "recording voice..."
-          "typing" -> "typing..."
-          else -> conv.lastMessagePreviewPlain.ifBlank { "Tap to chat" }
-        }
-        val subColor = when {
-          isTypingNow -> DesktopCrimson
-          conv.unreadCount > 0 -> MaterialTheme.colorScheme.onSurface
-          else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        if (conv.lastSenderId == ownerUserId && conv.lastMessageId.isNotBlank() && !isTypingNow) {
+        if (conv.lastSenderId == ownerUserId && conv.lastMessageId.isNotBlank() && !isTypingNow && !conv.peerDeleted) {
           DesktopDeliveryStatusIcon(
             status = conv.lastDeliveryStatus,
             peerAvatarUrl = conv.peerAvatarUrl,
@@ -475,6 +534,20 @@ private fun DesktopConversationRow(
             showReadReceipts = conv.capabilities.showReadReceipts,
             baseTint = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+        }
+        Text(timeLabel, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Spacer(modifier = Modifier.height(2.dp))
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        val subtitle = when (visibleTyping) {
+          "recording", "recording_voice" -> "recording voice..."
+          "typing" -> "typing..."
+          else -> conv.lastMessagePreviewPlain
+        }
+        val subColor = when {
+          isTypingNow -> DesktopCrimson
+          conv.unreadCount > 0 -> MaterialTheme.colorScheme.onSurface
+          else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Text(
           text = subtitle,

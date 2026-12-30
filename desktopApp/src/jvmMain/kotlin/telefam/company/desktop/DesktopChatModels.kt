@@ -5,13 +5,14 @@ import java.nio.charset.StandardCharsets
 
 data class DesktopChatPeerCapabilities(
   val canCall: Boolean = true,
-  val canScreenshot: Boolean = false,
-  val canShareChats: Boolean = false,
-  val canCopyMessages: Boolean = false,
+  val canScreenshot: Boolean = true,
+  val canShareChats: Boolean = true,
+  val canCopyMessages: Boolean = true,
   val canDownloadMedia: Boolean = true,
   val showReadReceipts: Boolean = true,
-  val showTypingIndicator: Boolean = false,
-  val showOnlineIndicator: Boolean = false,
+  val showTypingIndicator: Boolean = true,
+  val showOnlineIndicator: Boolean = true,
+  val showLastSeen: Boolean = true,
   val isBlocked: Boolean = false,
   val isMuted: Boolean = false,
 )
@@ -35,6 +36,11 @@ data class DesktopChatConversation(
   val isOnline: Boolean = false,
   val lastSeenMs: Long = 0L,
   val lastSeenLabel: String = "last seen recently",
+  val peerDeleted: Boolean = false,
+  val peerVerificationTier: String = "",
+  val requestStatus: String = "accepted",
+  val isGroup: Boolean = false,
+  val isChannel: Boolean = false,
   val capabilities: DesktopChatPeerCapabilities = DesktopChatPeerCapabilities(),
   val draftText: String = "",
   val createdAtMs: Long = 0L,
@@ -113,6 +119,8 @@ data class DesktopChatSearchPerson(
 
 data class DesktopChatSearchBundle(
   val conversations: List<DesktopChatConversation> = emptyList(),
+  val groups: List<DesktopChatConversation> = emptyList(),
+  val channels: List<DesktopChatConversation> = emptyList(),
   val matchingMessages: List<DesktopChatMessage> = emptyList(),
   val people: List<DesktopChatSearchPerson> = emptyList(),
 )
@@ -203,13 +211,14 @@ internal object DesktopChatCodec {
   fun parsePeerCapabilities(m: Map<String, Any?>): DesktopChatPeerCapabilities =
     DesktopChatPeerCapabilities(
       canCall = if (m.containsKey("can_call")) DesktopJson.bool(m, "can_call") else true,
-      canScreenshot = DesktopJson.bool(m, "can_screenshot"),
-      canShareChats = DesktopJson.bool(m, "can_share_chats"),
-      canCopyMessages = DesktopJson.bool(m, "can_copy_messages"),
+      canScreenshot = if (m.containsKey("can_screenshot")) DesktopJson.bool(m, "can_screenshot") else true,
+      canShareChats = if (m.containsKey("can_share_chats")) DesktopJson.bool(m, "can_share_chats") else true,
+      canCopyMessages = if (m.containsKey("can_copy_messages")) DesktopJson.bool(m, "can_copy_messages") else true,
       canDownloadMedia = if (m.containsKey("can_download_media")) DesktopJson.bool(m, "can_download_media") else true,
       showReadReceipts = if (m.containsKey("show_read_receipts")) DesktopJson.bool(m, "show_read_receipts") else true,
-      showTypingIndicator = DesktopJson.bool(m, "show_typing_indicator"),
-      showOnlineIndicator = DesktopJson.bool(m, "show_online_indicator"),
+      showTypingIndicator = if (m.containsKey("show_typing_indicator")) DesktopJson.bool(m, "show_typing_indicator") else true,
+      showOnlineIndicator = if (m.containsKey("show_online_indicator")) DesktopJson.bool(m, "show_online_indicator") else true,
+      showLastSeen = if (m.containsKey("show_last_seen")) DesktopJson.bool(m, "show_last_seen") else true,
       isBlocked = DesktopJson.bool(m, "is_blocked"),
       isMuted = DesktopJson.bool(m, "is_muted"),
     )

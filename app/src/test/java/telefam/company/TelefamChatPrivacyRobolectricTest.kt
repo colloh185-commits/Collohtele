@@ -307,7 +307,7 @@ class TelefamChatPrivacyRobolectricTest {
     listNode.performScrollToNode(hasTestTag("chat_privacy_theme"))
     composeRule.onNodeWithTag("chat_privacy_theme").performClick()
     composeRule.waitForIdle()
-    assertEquals(13, TelefamChatPrivacyCatalog.themes.size)
+    assertEquals(17, TelefamChatPrivacyCatalog.themes.size)
     composeRule.onNodeWithText("Select theme").assertIsDisplayed()
     composeRule.onNodeWithText("Alex Mwangi").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("Executive officer").assertDoesNotExist()

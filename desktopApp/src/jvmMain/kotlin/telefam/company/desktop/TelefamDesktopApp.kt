@@ -4965,6 +4965,7 @@ private fun DesktopUserProfileScreen(
   var showOwnerSubscriptionScreen by remember(targetUserId) { mutableStateOf(false) }
   var showVisitorSubscribeScreen by remember(targetUserId) { mutableStateOf(false) }
   var showCreateCampaignScreen by remember(targetUserId) { mutableStateOf(false) }
+  var showGetVerifiedScreen by remember(targetUserId) { mutableStateOf(false) }
   var showReportCategories by remember { mutableStateOf(false) }
   var pendingReportReason by remember { mutableStateOf<String?>(null) }
   var reportDetails by remember { mutableStateOf("") }
@@ -6429,6 +6430,10 @@ private fun DesktopUserProfileScreen(
             showProfileMenuScreen = false
             showDashboardScreen = true
           },
+          onOpenStars = {
+            showProfileMenuScreen = false
+            starsController.openStarsHub()
+          },
           onOpenSubscription = {
             showProfileMenuScreen = false
             showOwnerSubscriptionScreen = true
@@ -6437,6 +6442,20 @@ private fun DesktopUserProfileScreen(
             showProfileMenuScreen = false
             showCreateCampaignScreen = true
           },
+          onOpenGetVerified = {
+            showProfileMenuScreen = false
+            showGetVerifiedScreen = true
+          },
+          onToast = onToast,
+        )
+      }
+
+      if (showGetVerifiedScreen) {
+        DesktopGetVerifiedOverlay(
+          userFullName = profile?.fullName.orEmpty(),
+          userUsername = profile?.username.orEmpty(),
+          isDark = isDark,
+          onBack = { showGetVerifiedScreen = false },
           onToast = onToast,
         )
       }

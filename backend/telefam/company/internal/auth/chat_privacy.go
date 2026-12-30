@@ -11,6 +11,7 @@ import (
 
 type ChatPrivacySettingsDTO struct {
 	MessageRequests     string `json:"message_requests"`
+	WhoCanText          string `json:"who_can_text,omitempty"`
 	WhoCanCall          string `json:"who_can_call"`
 	WhoCanScreenshot    string `json:"who_can_screenshot"`
 	WhoCanShareChats    string `json:"who_can_share_chats"`
@@ -21,6 +22,7 @@ type ChatPrivacySettingsDTO struct {
 	ReadReceipts        string `json:"read_receipts"`
 	TypingIndicators    string `json:"typing_indicators"`
 	OnlineIndicators    string `json:"online_indicators"`
+	LastSeen            string `json:"last_seen"`
 	UpdatedAtMs         int64  `json:"updated_at_ms"`
 }
 
@@ -52,16 +54,18 @@ type UpdateChatThemePayload struct {
 func defaultChatPrivacySettings() ChatPrivacySettingsDTO {
 	return ChatPrivacySettingsDTO{
 		MessageRequests:     "anyone",
+		WhoCanText:          "anyone",
 		WhoCanCall:          "anyone",
-		WhoCanScreenshot:    "nobody",
-		WhoCanShareChats:    "nobody",
-		WhoCanCopyMessages:  "nobody",
+		WhoCanScreenshot:    "anyone",
+		WhoCanShareChats:    "anyone",
+		WhoCanCopyMessages:  "anyone",
 		WhoCanDownloadMedia: "anyone",
 		ChatThemeID:         "none",
 		BubbleColorID:       "cyan",
 		ReadReceipts:        "anyone",
-		TypingIndicators:    "nobody",
-		OnlineIndicators:    "nobody",
+		TypingIndicators:    "anyone",
+		OnlineIndicators:    "anyone",
+		LastSeen:            "anyone",
 		UpdatedAtMs:         time.Now().UnixMilli(),
 	}
 }
@@ -69,6 +73,10 @@ func defaultChatPrivacySettings() ChatPrivacySettingsDTO {
 func chatThemeCatalog() []ChatThemeCatalogItemDTO {
 	return []ChatThemeCatalogItemDTO{
 		{ThemeID: "none", Title: "Default", PatternKind: "clean", LightBgHex: "#F9FAFB", DarkBgHex: "#0E1014", AccentStartHex: "#D91E2A", AccentEndHex: "#E11319", SelectionHex: "#D91E2A"},
+		{ThemeID: "doodle_crimson", Title: "Red Doodle", PatternKind: "telefam", LightBgHex: "#FFFFFF", DarkBgHex: "#050507", AccentStartHex: "#D91E2A", AccentEndHex: "#EF233C", SelectionHex: "#EF4444"},
+		{ThemeID: "doodle_amber", Title: "Orange Doodle", PatternKind: "telefam", LightBgHex: "#FFFFFF", DarkBgHex: "#070503", AccentStartHex: "#EA580C", AccentEndHex: "#F97316", SelectionHex: "#FB923C"},
+		{ThemeID: "doodle_rose", Title: "Pink Doodle", PatternKind: "telefam", LightBgHex: "#FFFFFF", DarkBgHex: "#070306", AccentStartHex: "#DB2777", AccentEndHex: "#EC4899", SelectionHex: "#F472B6"},
+		{ThemeID: "doodle_violet", Title: "Violet Blue", PatternKind: "telefam", LightBgHex: "#FFFFFF", DarkBgHex: "#05040A", AccentStartHex: "#7C3AED", AccentEndHex: "#2563EB", SelectionHex: "#8B5CF6"},
 		{ThemeID: "classic_home", Title: "Cozy Home", PatternKind: "home", LightBgHex: "#EAF3FC", DarkBgHex: "#0C1219", AccentStartHex: "#0EA5E9", AccentEndHex: "#0284C7", SelectionHex: "#38BDF8"},
 		{ThemeID: "spring_meadow", Title: "Spring Meadow", PatternKind: "meadow", LightBgHex: "#EAF5EE", DarkBgHex: "#0C140E", AccentStartHex: "#16A34A", AccentEndHex: "#22C55E", SelectionHex: "#7ED957"},
 		{ThemeID: "arctic_snow", Title: "Arctic Frost", PatternKind: "winter", LightBgHex: "#EBF3F9", DarkBgHex: "#0B131A", AccentStartHex: "#2B7A9E", AccentEndHex: "#5BA4CF", SelectionHex: "#60A5FA"},
@@ -143,8 +151,26 @@ func normalizeBubbleColorID(raw, fallback string) string {
 	return fallback
 }
 
+func (h *Handler) isCreatorOrProLocked(userID string) bool {
+	if h.verifiedTiers == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(h.verifiedTiers[userID])) {
+	case "creator", "pro":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) getUserChatPrivacyLocked(userID string) ChatPrivacySettingsDTO {
 	if p, ok := h.chatPrivacySettings[userID]; ok {
+		if p.LastSeen == "" {
+			p.LastSeen = "anyone"
+		}
+		if p.WhoCanText == "" {
+			p.WhoCanText = p.MessageRequests
+		}
 		return p
 	}
 	return defaultChatPrivacySettings()
@@ -157,14 +183,16 @@ func (h *Handler) handleGetChatPrivacy(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	cp := h.getUserChatPrivacyLocked(claims.UserID)
+	premiumUnlocked := h.isCreatorOrProLocked(claims.UserID)
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":         true,
-		"chat_privacy":    cp,
-		"themes":          chatThemeCatalog(),
-		"bubble_colors":   chatBubbleColorCatalog(),
-		"server_epoch_ms": time.Now().UnixMilli(),
+		"success":          true,
+		"chat_privacy":     cp,
+		"premium_unlocked": premiumUnlocked,
+		"themes":           chatThemeCatalog(),
+		"bubble_colors":    chatBubbleColorCatalog(),
+		"server_epoch_ms":  time.Now().UnixMilli(),
 	})
 }
 
@@ -182,18 +210,41 @@ func (h *Handler) handleUpdateChatPrivacy(w http.ResponseWriter, r *http.Request
 	nowMs := time.Now().UnixMilli()
 	h.mu.Lock()
 	existing := h.getUserChatPrivacyLocked(claims.UserID)
+	premiumUnlocked := h.isCreatorOrProLocked(claims.UserID)
+
+	rawMsgReq := payload.MessageRequests
+	if strings.TrimSpace(rawMsgReq) == "" {
+		rawMsgReq = payload.WhoCanText
+	}
+	nextMsgReq := normalizeChatAudience4(rawMsgReq, existing.MessageRequests)
+	nextScreenshot := normalizeChatAudience3(payload.WhoCanScreenshot, existing.WhoCanScreenshot)
+	nextCopy := normalizeChatAudience3(payload.WhoCanCopyMessages, existing.WhoCanCopyMessages)
+
+	// Server-authoritative premium gate: only Creator (Red) or Pro (Gold) verified accounts may restrict screenshot or copy.
+	if !premiumUnlocked && ((nextScreenshot != "anyone" && nextScreenshot != existing.WhoCanScreenshot) || (nextCopy != "anyone" && nextCopy != existing.WhoCanCopyMessages)) {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"success": false,
+			"code":    "premium_required",
+			"message": "Creator or Pro verification required.",
+		})
+		return
+	}
+
 	cleaned := ChatPrivacySettingsDTO{
-		MessageRequests:     normalizeChatAudience4(payload.MessageRequests, existing.MessageRequests),
+		MessageRequests:     nextMsgReq,
+		WhoCanText:          nextMsgReq,
 		WhoCanCall:          normalizeChatAudience4(payload.WhoCanCall, existing.WhoCanCall),
-		WhoCanScreenshot:    normalizeChatAudience3(payload.WhoCanScreenshot, existing.WhoCanScreenshot),
+		WhoCanScreenshot:    nextScreenshot,
 		WhoCanShareChats:    normalizeChatAudience3(payload.WhoCanShareChats, existing.WhoCanShareChats),
-		WhoCanCopyMessages:  normalizeChatAudience3(payload.WhoCanCopyMessages, existing.WhoCanCopyMessages),
+		WhoCanCopyMessages:  nextCopy,
 		WhoCanDownloadMedia: normalizeChatAudience3(payload.WhoCanDownloadMedia, existing.WhoCanDownloadMedia),
 		ChatThemeID:         normalizeChatThemeID(payload.ChatThemeID, existing.ChatThemeID),
 		BubbleColorID:       normalizeBubbleColorID(payload.BubbleColorID, existing.BubbleColorID),
 		ReadReceipts:        normalizeChatAudience3(payload.ReadReceipts, existing.ReadReceipts),
 		TypingIndicators:    normalizeChatAudience3(payload.TypingIndicators, existing.TypingIndicators),
 		OnlineIndicators:    normalizeChatAudience3(payload.OnlineIndicators, existing.OnlineIndicators),
+		LastSeen:            normalizeChatAudience3(payload.LastSeen, existing.LastSeen),
 		UpdatedAtMs:         nowMs,
 	}
 	h.chatPrivacySettings[claims.UserID] = cleaned
@@ -214,11 +265,12 @@ func (h *Handler) handleUpdateChatPrivacy(w http.ResponseWriter, r *http.Request
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":         true,
-		"chat_privacy":    cleaned,
-		"themes":          chatThemeCatalog(),
-		"bubble_colors":   chatBubbleColorCatalog(),
-		"server_epoch_ms": nowMs,
+		"success":          true,
+		"chat_privacy":     cleaned,
+		"premium_unlocked": premiumUnlocked,
+		"themes":           chatThemeCatalog(),
+		"bubble_colors":    chatBubbleColorCatalog(),
+		"server_epoch_ms":  nowMs,
 	})
 }
 

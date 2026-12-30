@@ -306,13 +306,14 @@ enum TelefamIosChatVault {
 
 struct TelefamIosChatCapabilities: Codable, Equatable {
     var canCall: Bool = true
-    var canScreenshot: Bool = false
-    var canShareChats: Bool = false
-    var canCopyMessages: Bool = false
+    var canScreenshot: Bool = true
+    var canShareChats: Bool = true
+    var canCopyMessages: Bool = true
     var canDownloadMedia: Bool = true
     var showReadReceipts: Bool = true
-    var showTypingIndicator: Bool = false
-    var showOnlineIndicator: Bool = false
+    var showTypingIndicator: Bool = true
+    var showOnlineIndicator: Bool = true
+    var showLastSeen: Bool = true
     var isBlocked: Bool = false
     var isMuted: Bool = false
 
@@ -325,6 +326,7 @@ struct TelefamIosChatCapabilities: Codable, Equatable {
         case showReadReceipts = "show_read_receipts"
         case showTypingIndicator = "show_typing_indicator"
         case showOnlineIndicator = "show_online_indicator"
+        case showLastSeen = "show_last_seen"
         case isBlocked = "is_blocked"
         case isMuted = "is_muted"
     }
@@ -334,13 +336,14 @@ struct TelefamIosChatCapabilities: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         canCall = (try? c.decodeIfPresent(Bool.self, forKey: .canCall)) ?? true
-        canScreenshot = (try? c.decodeIfPresent(Bool.self, forKey: .canScreenshot)) ?? false
-        canShareChats = (try? c.decodeIfPresent(Bool.self, forKey: .canShareChats)) ?? false
-        canCopyMessages = (try? c.decodeIfPresent(Bool.self, forKey: .canCopyMessages)) ?? false
+        canScreenshot = (try? c.decodeIfPresent(Bool.self, forKey: .canScreenshot)) ?? true
+        canShareChats = (try? c.decodeIfPresent(Bool.self, forKey: .canShareChats)) ?? true
+        canCopyMessages = (try? c.decodeIfPresent(Bool.self, forKey: .canCopyMessages)) ?? true
         canDownloadMedia = (try? c.decodeIfPresent(Bool.self, forKey: .canDownloadMedia)) ?? true
         showReadReceipts = (try? c.decodeIfPresent(Bool.self, forKey: .showReadReceipts)) ?? true
-        showTypingIndicator = (try? c.decodeIfPresent(Bool.self, forKey: .showTypingIndicator)) ?? false
-        showOnlineIndicator = (try? c.decodeIfPresent(Bool.self, forKey: .showOnlineIndicator)) ?? false
+        showTypingIndicator = (try? c.decodeIfPresent(Bool.self, forKey: .showTypingIndicator)) ?? true
+        showOnlineIndicator = (try? c.decodeIfPresent(Bool.self, forKey: .showOnlineIndicator)) ?? true
+        showLastSeen = (try? c.decodeIfPresent(Bool.self, forKey: .showLastSeen)) ?? true
         isBlocked = (try? c.decodeIfPresent(Bool.self, forKey: .isBlocked)) ?? false
         isMuted = (try? c.decodeIfPresent(Bool.self, forKey: .isMuted)) ?? false
     }
@@ -365,6 +368,11 @@ struct TelefamIosChatConversation: Codable, Identifiable, Equatable {
     var isDeletedLocally: Bool = false
     var isOnline: Bool = false
     var lastSeenLabel: String = "last seen recently"
+    var peerDeleted: Bool = false
+    var peerVerificationTier: String = ""
+    var requestStatus: String = "accepted"
+    var isGroup: Bool = false
+    var isChannel: Bool = false
     var permissions: TelefamIosChatCapabilities = TelefamIosChatCapabilities()
     var updatedAtMs: Int64 = 0
 }

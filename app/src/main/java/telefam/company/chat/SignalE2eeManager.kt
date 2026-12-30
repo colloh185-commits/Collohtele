@@ -68,6 +68,30 @@ data class PeerBundleInput(
   val preKeyPubB64: String = "",
 )
 
+data class E2eeVerificationFingerprint(
+  val localUserId: String,
+  val peerUserId: String,
+  val groups: List<String>,
+  val fullDigits: String,
+  val qrPayload: String,
+  val digestHex: String,
+  val protocolLabel: String,
+) {
+  fun matchesScannedQr(raw: String): Boolean {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return false
+    val expectedBytes = qrPayload.toByteArray(Charsets.UTF_8)
+    val actualBytes = clean.toByteArray(Charsets.UTF_8)
+    return java.security.MessageDigest.isEqual(expectedBytes, actualBytes)
+  }
+}
+
+sealed interface E2eeVerificationResult {
+  data object NotStarted : E2eeVerificationResult
+  data class Ready(val fingerprint: E2eeVerificationFingerprint) : E2eeVerificationResult
+  data class Error(val message: String) : E2eeVerificationResult
+}
+
 /**
  * Full libsignal-android E2EE Engine (X3DH / PQXDH + Double Ratchet + zlib compression + EC seal self-history).
  * State serializes cleanly to JSON for durable local Room persistence and never uploads private keys.
@@ -151,6 +175,79 @@ class SignalE2eeManager(
   fun hasSession(peerUserId: String, deviceId: Int = 1): Boolean = synchronized(lock) {
     store.containsSession(SignalProtocolAddress(peerUserId, deviceId)) ||
       peerFallbackPubKeysB64.containsKey(peerUserId)
+  }
+
+  fun computeSafetyVerification(
+    localUserId: String,
+    peerUserId: String,
+    deviceId: Int = 1,
+  ): E2eeVerificationFingerprint? = synchronized(lock) {
+    val cleanLocal = localUserId.trim()
+    val cleanPeer = peerUserId.trim()
+    if (cleanLocal.isEmpty() || cleanPeer.isEmpty()) return@synchronized null
+
+    val addrKey = addressKey(SignalProtocolAddress(cleanPeer, deviceId))
+    val isSignalPqxdh = trustedIdentities.containsKey(addrKey)
+    val peerPubB64 = trustedIdentities[addrKey] ?: peerFallbackPubKeysB64[cleanPeer] ?: return@synchronized null
+    val peerPubBytes = runCatching { unb64(peerPubB64) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@synchronized null
+    val localPubBytes = store.identityKeyPair.publicKey.serialize()
+
+    fun partyDigits(userId: String, keyBytes: ByteArray): Pair<List<String>, ByteArray> {
+      val md = java.security.MessageDigest.getInstance("SHA-256")
+      var hash = md.digest(
+        ByteArray(2 + userId.toByteArray(Charsets.UTF_8).size + keyBytes.size).apply {
+          this[0] = 0x00
+          this[1] = 0x01
+          val u = userId.toByteArray(Charsets.UTF_8)
+          System.arraycopy(u, 0, this, 2, u.size)
+          System.arraycopy(keyBytes, 0, this, 2 + u.size, keyBytes.size)
+        },
+      )
+      repeat(511) {
+        md.reset()
+        md.update(hash)
+        md.update(keyBytes)
+        hash = md.digest()
+      }
+      val sixGroups = (0 until 6).map { g ->
+        val i = g * 5
+        val v = ((hash[i % hash.size].toLong() and 0xFFL) shl 32) or
+          ((hash[(i + 1) % hash.size].toLong() and 0xFFL) shl 24) or
+          ((hash[(i + 2) % hash.size].toLong() and 0xFFL) shl 16) or
+          ((hash[(i + 3) % hash.size].toLong() and 0xFFL) shl 8) or
+          (hash[(i + 4) % hash.size].toLong() and 0xFFL)
+        String.format(java.util.Locale.US, "%05d", (v % 100_000L))
+      }
+      return sixGroups to hash
+    }
+
+    val (localGroups, localHash) = partyDigits(cleanLocal, localPubBytes)
+    val (peerGroups, peerHash) = partyDigits(cleanPeer, peerPubBytes)
+    val localFirst = cleanLocal <= cleanPeer
+    val firstUser = if (localFirst) cleanLocal else cleanPeer
+    val secondUser = if (localFirst) cleanPeer else cleanLocal
+    val orderedGroups = if (localFirst) localGroups + peerGroups else peerGroups + localGroups
+    val combinedDigest = java.security.MessageDigest.getInstance("SHA-256").apply {
+      if (localFirst) {
+        update(localHash)
+        update(peerHash)
+      } else {
+        update(peerHash)
+        update(localHash)
+      }
+    }.digest()
+    val digestHex = combinedDigest.joinToString("") { "%02x".format(it) }
+    val qrPayload = "telefam-e2ee-v1:$firstUser:$secondUser:${digestHex.take(48)}"
+
+    return@synchronized E2eeVerificationFingerprint(
+      localUserId = cleanLocal,
+      peerUserId = cleanPeer,
+      groups = orderedGroups,
+      fullDigits = orderedGroups.joinToString(" "),
+      qrPayload = qrPayload,
+      digestHex = digestHex,
+      protocolLabel = if (isSignalPqxdh) "Signal PQXDH" else "ECDH X25519",
+    )
   }
 
   fun initSessionWithPeer(input: PeerBundleInput) = synchronized(lock) {

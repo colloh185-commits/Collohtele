@@ -68,6 +68,8 @@ data class ChatSearchBundleResult(
   val conversations: List<ChatConversationEntity>,
   val matchingMessages: List<ChatMessageEntity>,
   val people: List<ChatSearchPersonDto>,
+  val groups: List<ChatConversationEntity> = emptyList(),
+  val channels: List<ChatConversationEntity> = emptyList(),
 )
 
 class TelefamChatRepository(
@@ -116,6 +118,12 @@ class TelefamChatRepository(
   }
 
   fun observeActiveConversations(): Flow<List<ChatConversationEntity>> = dao.observeActiveConversations()
+
+  fun observeArchivedConversations(): Flow<List<ChatConversationEntity>> = dao.observeArchivedConversations()
+
+  fun observeMessageRequests(): Flow<List<ChatConversationEntity>> = dao.observeMessageRequests()
+
+  fun observePendingRequestCount(): Flow<Int> = dao.observePendingRequestCount()
 
   fun observeConversation(conversationId: String): Flow<ChatConversationEntity?> = dao.observeConversation(conversationId)
 
@@ -270,6 +278,38 @@ class TelefamChatRepository(
     return engine.hasSession(peerUserId)
   }
 
+  suspend fun loadE2eeVerification(
+    conversationId: String,
+    peerUserId: String,
+  ): telefam.company.chat.E2eeVerificationResult = withContext(Dispatchers.IO) {
+    val cleanPeer = peerUserId.trim()
+    if (cleanPeer.isEmpty()) {
+      return@withContext telefam.company.chat.E2eeVerificationResult.NotStarted
+    }
+    val session = identityStore.sessionFlow.first()
+    val ownerUid = session.userId.orEmpty()
+    if (ownerUid.isBlank()) {
+      return@withContext telefam.company.chat.E2eeVerificationResult.Error("Sign in to verify encryption keys")
+    }
+    val engine = ensureSignalEngineReady(true)
+      ?: return@withContext telefam.company.chat.E2eeVerificationResult.NotStarted
+    val existingMessages = runCatching { dao.getMessagesForConversation(conversationId) }.getOrDefault(emptyList())
+    if (!engine.hasSession(cleanPeer)) {
+      val fetched = runCatching { ensurePeerSignalSession(engine, ownerUid, cleanPeer) }.getOrDefault(false)
+      if (!fetched || existingMessages.isEmpty()) {
+        if (existingMessages.isEmpty() && !fetched) {
+          return@withContext telefam.company.chat.E2eeVerificationResult.NotStarted
+        }
+        if (!fetched) {
+          return@withContext telefam.company.chat.E2eeVerificationResult.NotStarted
+        }
+      }
+    }
+    val fp = engine.computeSafetyVerification(ownerUid, cleanPeer)
+      ?: return@withContext telefam.company.chat.E2eeVerificationResult.NotStarted
+    telefam.company.chat.E2eeVerificationResult.Ready(fp)
+  }
+
   suspend fun refreshConversations(): List<ChatConversationEntity> = withContext(Dispatchers.IO) {
     val local = dao.getAllActiveConversations()
     val api = apiService ?: return@withContext local
@@ -280,7 +320,7 @@ class TelefamChatRepository(
 
     val engine = ensureSignalEngineReady(true)
     val fp = deviceFingerprintProvider()
-    val resp = runCatching { api.listChatConversations("Bearer $token", fp, false) }.getOrNull()
+    val resp = runCatching { api.listChatConversations("Bearer $token", fp, true) }.getOrNull()
     val body = resp?.body()
     if (resp?.isSuccessful == true && body?.success == true) {
       val mapped = body.conversations.map { dto ->
@@ -289,10 +329,75 @@ class TelefamChatRepository(
         mapConversationDto(dto, existing, decodedPreview)
       }
       dao.upsertConversations(mapped)
+      val reqResp = runCatching { api.listMessageRequests("Bearer $token", fp) }.getOrNull()
+      val reqBody = reqResp?.body()
+      if (reqResp?.isSuccessful == true && reqBody?.success == true) {
+        val reqMapped = reqBody.requests.map { dto ->
+          val existing = dao.getConversation(dto.conversationId)
+          val decodedPreview = decryptConversationPreview(engine, ownerUid, dto, existing)
+          mapConversationDto(dto.copy(requestStatus = "pending_in"), existing, decodedPreview)
+        }
+        dao.upsertConversations(reqMapped)
+      }
       if (engine != null) persistSignalState(ownerUid, engine)
       return@withContext dao.getAllActiveConversations()
     }
     local
+  }
+
+  suspend fun refreshMessageRequests(): List<ChatConversationEntity> = withContext(Dispatchers.IO) {
+    val api = apiService ?: return@withContext emptyList()
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    val ownerUid = session.userId.orEmpty()
+    if (token.isBlank() || ownerUid.isBlank()) return@withContext emptyList()
+    val engine = ensureSignalEngineReady(false)
+    val fp = deviceFingerprintProvider()
+    val resp = runCatching { api.listMessageRequests("Bearer $token", fp) }.getOrNull()
+    val body = resp?.body()
+    if (resp?.isSuccessful == true && body?.success == true) {
+      val mapped = body.requests.map { dto ->
+        val existing = dao.getConversation(dto.conversationId)
+        val decodedPreview = decryptConversationPreview(engine, ownerUid, dto, existing)
+        mapConversationDto(dto.copy(requestStatus = "pending_in"), existing, decodedPreview)
+      }
+      dao.upsertConversations(mapped)
+      return@withContext mapped
+    }
+    emptyList()
+  }
+
+  suspend fun respondToMessageRequest(conversationId: String, action: String): Boolean = withContext(Dispatchers.IO) {
+    val api = apiService ?: return@withContext false
+    val session = identityStore.sessionFlow.first()
+    val token = session.accessToken.orEmpty()
+    if (token.isBlank()) return@withContext false
+    val fp = deviceFingerprintProvider()
+    val clean = action.lowercase()
+    val resp = runCatching {
+      when (clean) {
+        "accept" -> api.acceptMessageRequest("Bearer $token", fp, conversationId)
+        "decline" -> api.declineMessageRequest("Bearer $token", fp, conversationId)
+        "block" -> api.blockMessageRequest("Bearer $token", fp, conversationId)
+        else -> null
+      }
+    }.getOrNull()
+    if (resp?.isSuccessful == true && resp.body()?.success == true) {
+      val nextStatus = when (clean) {
+        "accept" -> "accepted"
+        "decline" -> "declined"
+        else -> "blocked"
+      }
+      dao.setConversationRequestStatus(conversationId, nextStatus)
+      refreshConversations()
+      return@withContext true
+    }
+    false
+  }
+
+  suspend fun unarchiveConversation(conversationId: String): Boolean = withContext(Dispatchers.IO) {
+    val res = batchConversationAction(listOf(conversationId), "unarchive")
+    res.isNotEmpty()
   }
 
   suspend fun openDirectChat(
@@ -331,13 +436,14 @@ class TelefamChatRepository(
       lastSeenMs = 0L,
       lastSeenLabel = "last seen recently",
       canCall = true,
-      canScreenshot = false,
-      canShareChats = false,
-      canCopyMessages = false,
+      canScreenshot = true,
+      canShareChats = true,
+      canCopyMessages = true,
       canDownloadMedia = true,
       showReadReceipts = true,
-      showTypingIndicator = false,
-      showOnlineIndicator = false,
+      showTypingIndicator = true,
+      showOnlineIndicator = true,
+      showLastSeen = true,
       isBlocked = false,
       draftText = "",
       updatedAtMs = nowMs,
@@ -981,7 +1087,7 @@ class TelefamChatRepository(
       conversationId = conversationId,
       messageId = messageId,
       flagType = "view_once_opened",
-      details = "View-once voice note opened (${if (msg.viewOnceTtlSec > 0) "${msg.viewOnceTtlSec}s timer" else "play once"})",
+      details = "Playing voice note (${if (msg.viewOnceTtlSec > 0) "${msg.viewOnceTtlSec}s timer" else "play once"})",
     )
 
     val api = apiService
@@ -1091,9 +1197,10 @@ class TelefamChatRepository(
     resp?.body() ?: GiflySearchResponseDto(success = false, type = type, query = query, page = page)
   }
 
-  suspend fun searchChatsAndPeople(query: String): ChatSearchBundleResult = withContext(Dispatchers.IO) {
+  suspend fun searchChatsAndPeople(query: String, tab: String = ""): ChatSearchBundleResult = withContext(Dispatchers.IO) {
     val clean = query.trim()
     val allConvs = dao.getAllActiveConversations()
+      .filter { it.requestStatus != "pending_in" && it.requestStatus != "declined" && it.requestStatus != "blocked" }
     val filteredLocal = if (clean.isBlank()) {
       allConvs
     } else {
@@ -1108,7 +1215,7 @@ class TelefamChatRepository(
     val token = identityStore.sessionFlow.first().accessToken.orEmpty()
     val people = if (api != null && token.isNotBlank()) {
       val fp = deviceFingerprintProvider()
-      val resp = runCatching { api.searchChatsAndPeople("Bearer $token", fp, clean) }.getOrNull()
+      val resp = runCatching { api.searchChatsAndPeople("Bearer $token", fp, clean, tab) }.getOrNull()
       val body = resp?.body()
       if (resp?.isSuccessful == true && body?.success == true) {
         body.people
@@ -1122,6 +1229,8 @@ class TelefamChatRepository(
       conversations = filteredLocal,
       matchingMessages = matchingMsgs,
       people = people,
+      groups = filteredLocal.filter { it.isGroup },
+      channels = filteredLocal.filter { it.isChannel },
     )
   }
 
@@ -1284,7 +1393,7 @@ class TelefamChatRepository(
                 actorUserId = ev.userId,
                 targetUserId = ownerUid,
                 flagType = "view_once_opened",
-                details = "Recipient opened view-once voice message",
+                details = "Playing voice message",
                 isSynced = true,
                 createdAtMs = nowMs,
               ),
@@ -1450,6 +1559,12 @@ class TelefamChatRepository(
       showReadReceipts = dto.permissions.showReadReceipts,
       showTypingIndicator = dto.permissions.showTypingIndicator,
       showOnlineIndicator = dto.permissions.showOnlineIndicator,
+      showLastSeen = dto.permissions.showLastSeen,
+      peerDeleted = dto.peerDeleted,
+      peerVerificationTier = dto.peerVerificationTier,
+      requestStatus = dto.requestStatus.ifBlank { "none" },
+      isGroup = dto.isGroup,
+      isChannel = dto.isChannel,
       isBlocked = dto.permissions.isBlocked,
       draftText = existing?.draftText.orEmpty(),
       updatedAtMs = dto.updatedAtMs.coerceAtLeast(dto.lastMessageAtMs),

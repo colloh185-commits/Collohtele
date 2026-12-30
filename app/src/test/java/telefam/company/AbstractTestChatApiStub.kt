@@ -40,6 +40,16 @@ import telefam.company.data.network.CreateSeriesRequestDto
 import telefam.company.data.network.CreatorSeriesDto
 import telefam.company.data.network.SaveCampaignRequestDto
 import telefam.company.data.network.SeriesListResponseDto
+import telefam.company.data.network.BatchVerificationBadgesResponseDto
+import telefam.company.data.network.StartVerificationRequestDto
+import telefam.company.data.network.SubmitVerificationDocsRequestDto
+import telefam.company.data.network.SubmitVerificationDocsResponseDto
+import telefam.company.data.network.UserVerificationStateDto
+import telefam.company.data.network.VerificationApplicationDto
+import telefam.company.data.network.VerificationCheckoutRequestDto
+import telefam.company.data.network.VerificationIntentStatusResponseDto
+import telefam.company.data.network.VerificationOverviewResponseDto
+import telefam.company.data.network.VerificationPaymentIntentDto
 import telefam.company.data.network.LivenessChallengeResponseDto
 import telefam.company.data.network.LivenessStartRequestDto
 import telefam.company.data.network.LivenessStepResultDto
@@ -153,6 +163,18 @@ import telefam.company.data.network.VerifyLinkDto
 import telefam.company.data.network.VerifyOtpDto
 import telefam.company.data.network.VerifyStarPaymentRequestDto
 import telefam.company.data.network.VerifyStarPaymentResponseDto
+import telefam.company.data.network.ActiveLinkedDevicesResponseDto
+import telefam.company.data.network.CreateDeviceLinkChallengeRequestDto
+import telefam.company.data.network.CreateDeviceLinkChallengeResponseDto
+import telefam.company.data.network.DeviceLinkDeviceInfoDto
+import telefam.company.data.network.DeviceLinkPreviewRequestDto
+import telefam.company.data.network.DeviceLinkPreviewResponseDto
+import telefam.company.data.network.DeviceLinkRespondRequestDto
+import telefam.company.data.network.DeviceLinkRespondResponseDto
+import telefam.company.data.network.DeviceLinkStatusResponseDto
+import telefam.company.data.network.DeviceLinkSyncAckRequestDto
+import telefam.company.data.network.DeviceLinkSyncAckResponseDto
+import telefam.company.data.network.RevokeDeviceResponseDto
 import telefam.company.data.network.ViewOnceOpenResponseDto
 import telefam.company.data.network.VoiceMediaUploadResponseDto
 
@@ -713,6 +735,33 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     archived: Boolean,
   ): Response<ChatConversationsResponseDto> = Response.success(ChatConversationsResponseDto(success = true))
 
+  override suspend fun listMessageRequests(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<telefam.company.data.network.MessageRequestsResponseDto> =
+    Response.success(telefam.company.data.network.MessageRequestsResponseDto(success = true))
+
+  override suspend fun acceptMessageRequest(
+    bearer: String,
+    deviceFingerprint: String,
+    conversationId: String,
+  ): Response<telefam.company.data.network.MessageRequestActionResponseDto> =
+    Response.success(telefam.company.data.network.MessageRequestActionResponseDto(success = true))
+
+  override suspend fun declineMessageRequest(
+    bearer: String,
+    deviceFingerprint: String,
+    conversationId: String,
+  ): Response<telefam.company.data.network.MessageRequestActionResponseDto> =
+    Response.success(telefam.company.data.network.MessageRequestActionResponseDto(success = true))
+
+  override suspend fun blockMessageRequest(
+    bearer: String,
+    deviceFingerprint: String,
+    conversationId: String,
+  ): Response<telefam.company.data.network.MessageRequestActionResponseDto> =
+    Response.success(telefam.company.data.network.MessageRequestActionResponseDto(success = true))
+
   override suspend fun openDirectConversation(
     bearer: String,
     deviceFingerprint: String,
@@ -813,6 +862,7 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     bearer: String,
     deviceFingerprint: String,
     query: String,
+    tab: String,
   ): Response<ChatGlobalSearchResponseDto> = Response.success(ChatGlobalSearchResponseDto(success = true))
 
   override suspend fun getStarsSummary(
@@ -1200,4 +1250,155 @@ abstract class AbstractTestChatApiStub : TelefamApiService {
     deviceFingerprint: String,
     campaignId: String,
   ): Response<CampaignSubmissionsResponseDto> = Response.success(CampaignSubmissionsResponseDto())
+
+  override suspend fun getVerificationOverview(
+    bearer: String,
+    deviceFingerprint: String,
+    countryIso: String?,
+  ): Response<VerificationOverviewResponseDto> = Response.success(VerificationOverviewResponseDto())
+
+  override suspend fun getVerificationBadgesBatch(
+    bearer: String,
+    deviceFingerprint: String,
+    userIdsCsv: String,
+  ): Response<BatchVerificationBadgesResponseDto> = Response.success(BatchVerificationBadgesResponseDto())
+
+  override suspend fun startVerificationApplication(
+    bearer: String,
+    deviceFingerprint: String,
+    request: StartVerificationRequestDto,
+  ): Response<VerificationApplicationDto> = Response.success(VerificationApplicationDto(tierCode = request.tierCode, billingCycle = request.billingCycle))
+
+  override suspend fun createVerificationCheckout(
+    bearer: String,
+    deviceFingerprint: String,
+    idempotencyKey: String,
+    applicationId: String,
+    request: VerificationCheckoutRequestDto,
+  ): Response<VerificationPaymentIntentDto> = Response.success(VerificationPaymentIntentDto(applicationId = applicationId, provider = request.provider))
+
+  override suspend fun renewVerificationCheckout(
+    bearer: String,
+    deviceFingerprint: String,
+    idempotencyKey: String,
+    request: VerificationCheckoutRequestDto,
+  ): Response<VerificationPaymentIntentDto> = Response.success(VerificationPaymentIntentDto(intentKind = "renew", provider = request.provider))
+
+  override suspend fun getVerificationIntentStatus(
+    bearer: String,
+    deviceFingerprint: String,
+    intentId: String,
+    countryIso: String?,
+  ): Response<VerificationIntentStatusResponseDto> = Response.success(VerificationIntentStatusResponseDto())
+
+  override suspend fun submitVerificationDocuments(
+    bearer: String,
+    deviceFingerprint: String,
+    applicationId: String,
+    request: SubmitVerificationDocsRequestDto,
+  ): Response<SubmitVerificationDocsResponseDto> = Response.success(SubmitVerificationDocsResponseDto())
+
+  override suspend fun cancelVerification(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<UserVerificationStateDto> = Response.success(UserVerificationStateDto())
+
+  override suspend fun createDeviceLinkChallenge(
+    bearer: String?,
+    deviceFingerprint: String,
+    request: CreateDeviceLinkChallengeRequestDto,
+  ): Response<CreateDeviceLinkChallengeResponseDto> = Response.success(
+    CreateDeviceLinkChallengeResponseDto(
+      success = true,
+      challengeId = "dl_stub",
+      mode = request.mode,
+      qrPayload = "telefam://link?t=stub_qr_token_1234567890",
+      linkCode = "7K9Q2F4B",
+      pollToken = "dlpt_stub",
+      ttlSeconds = 600L,
+      expiresAtMs = System.currentTimeMillis() + 600_000L,
+      serverTimeMs = System.currentTimeMillis(),
+    ),
+  )
+
+  override suspend fun getDeviceLinkStatus(
+    bearer: String?,
+    deviceFingerprint: String,
+    challengeId: String,
+    pollToken: String,
+  ): Response<DeviceLinkStatusResponseDto> = Response.success(
+    DeviceLinkStatusResponseDto(
+      success = true,
+      challengeId = challengeId,
+      status = "pending",
+      remainingSeconds = 600L,
+    ),
+  )
+
+  override suspend fun previewDeviceLink(
+    bearer: String?,
+    deviceFingerprint: String,
+    request: DeviceLinkPreviewRequestDto,
+  ): Response<DeviceLinkPreviewResponseDto> = Response.success(
+    DeviceLinkPreviewResponseDto(
+      success = true,
+      challengeId = "dl_preview_stub",
+      mode = "new_device_qr",
+      status = "pending_confirmation",
+      targetDevice = DeviceLinkDeviceInfoDto(
+        deviceName = "MacBook Pro",
+        platform = "macos",
+        location = "Nairobi, Kenya",
+        ipMasked = "102.215.XXX.XX",
+      ),
+      remainingSeconds = 590L,
+    ),
+  )
+
+  override suspend fun respondDeviceLink(
+    bearer: String,
+    deviceFingerprint: String,
+    request: DeviceLinkRespondRequestDto,
+  ): Response<DeviceLinkRespondResponseDto> = Response.success(
+    DeviceLinkRespondResponseDto(
+      success = true,
+      challengeId = request.challengeId,
+      status = if (request.action == "approve") "approved" else "denied",
+    ),
+  )
+
+  override suspend fun ackDeviceLinkSync(
+    bearer: String,
+    deviceFingerprint: String,
+    request: DeviceLinkSyncAckRequestDto,
+  ): Response<DeviceLinkSyncAckResponseDto> = Response.success(
+    DeviceLinkSyncAckResponseDto(
+      success = true,
+      challengeId = request.challengeId,
+      status = "synced",
+      syncedAtMs = System.currentTimeMillis(),
+    ),
+  )
+
+  override suspend fun getActiveDevices(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<ActiveLinkedDevicesResponseDto> = Response.success(
+    ActiveLinkedDevicesResponseDto(success = true, devices = emptyList(), serverTimeMs = System.currentTimeMillis()),
+  )
+
+  override suspend fun revokeLinkedDevice(
+    bearer: String,
+    deviceFingerprint: String,
+    deviceId: String,
+  ): Response<RevokeDeviceResponseDto> = Response.success(
+    RevokeDeviceResponseDto(success = true, revokedDeviceId = deviceId, revokedCount = 1, revokedFamilies = 1),
+  )
+
+  override suspend fun logoutOtherDevices(
+    bearer: String,
+    deviceFingerprint: String,
+  ): Response<RevokeDeviceResponseDto> = Response.success(
+    RevokeDeviceResponseDto(success = true, revokedCount = 0, revokedFamilies = 0),
+  )
 }

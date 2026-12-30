@@ -111,6 +111,7 @@ func (h *Handler) ensureChatService() *chat.Service {
 					ReadReceipts:        cp.ReadReceipts,
 					TypingIndicators:    cp.TypingIndicators,
 					OnlineIndicators:    onlineRule,
+					LastSeen:            cp.LastSeen,
 				}
 			},
 			IsBlocked: func(a, b string) bool {
@@ -125,6 +126,18 @@ func (h *Handler) ensureChatService() *chat.Service {
 					return false, false
 				}
 				return isFollowing, followsYou
+			},
+			IsUserDeleted: func(userID string) bool {
+				h.mu.Lock()
+				_, del := h.deletedUsers[userID]
+				h.mu.Unlock()
+				return del
+			},
+			GetVerificationTier: func(userID string) string {
+				h.mu.Lock()
+				tier := h.verifiedTiers[userID]
+				h.mu.Unlock()
+				return tier
 			},
 		})
 	}
@@ -176,11 +189,72 @@ func (h *Handler) handleListChatConversations(w http.ResponseWriter, r *http.Req
 		return
 	}
 	includeArchived := strings.EqualFold(r.URL.Query().Get("archived"), "true")
-	items := h.ensureChatService().ListConversations(claims.UserID, includeArchived)
+	svc := h.ensureChatService()
+	allItems := svc.ListConversations(claims.UserID, includeArchived)
+	archivedOnly := strings.EqualFold(r.URL.Query().Get("only_archived"), "true")
+	items := allItems
+	if archivedOnly {
+		items = make([]chat.ConversationDTO, 0)
+		for _, c := range allItems {
+			if c.IsArchived {
+				items = append(items, c)
+			}
+		}
+	}
+	pendingCount := svc.PendingRequestCount(claims.UserID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":         true,
-		"conversations":   items,
-		"server_epoch_ms": time.Now().UnixMilli(),
+		"success":               true,
+		"conversations":         items,
+		"pending_request_count": pendingCount,
+		"server_epoch_ms":       time.Now().UnixMilli(),
+	})
+}
+
+func (h *Handler) handleListMessageRequests(w http.ResponseWriter, r *http.Request) {
+	claims, _, _, ok := h.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	items := h.ensureChatService().ListMessageRequests(claims.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":               true,
+		"requests":              items,
+		"pending_request_count": len(items),
+		"server_epoch_ms":       time.Now().UnixMilli(),
+	})
+}
+
+func (h *Handler) handleAcceptMessageRequest(w http.ResponseWriter, r *http.Request) {
+	h.handleMessageRequestAction(w, r, "accept")
+}
+
+func (h *Handler) handleDeclineMessageRequest(w http.ResponseWriter, r *http.Request) {
+	h.handleMessageRequestAction(w, r, "decline")
+}
+
+func (h *Handler) handleBlockMessageRequest(w http.ResponseWriter, r *http.Request) {
+	h.handleMessageRequestAction(w, r, "block")
+}
+
+func (h *Handler) handleMessageRequestAction(w http.ResponseWriter, r *http.Request, action string) {
+	claims, deviceFP, ipFP, ok := h.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	convID := security.SanitizeText(r.PathValue("id"), 64, false)
+	conv, pendingCount, err := h.ensureChatService().RespondToMessageRequest(claims.UserID, convID, action)
+	if err != nil {
+		writeChatErr(w, err)
+		return
+	}
+	h.audit.Record(claims.UserID, "chat_request_"+action, deviceFP, ipFP, map[string]string{
+		"conversation_id": convID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":               true,
+		"conversation":          conv,
+		"pending_request_count": pendingCount,
+		"server_epoch_ms":       time.Now().UnixMilli(),
 	})
 }
 
@@ -551,11 +625,26 @@ func (h *Handler) handleChatGlobalSearch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	query := r.URL.Query().Get("q")
+	tab := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
 	convs, people := h.ensureChatService().SearchDirectoryAndConversations(claims.UserID, query)
+	groups := make([]chat.ConversationDTO, 0)
+	channels := make([]chat.ConversationDTO, 0)
+	for _, c := range convs {
+		if c.IsGroup {
+			groups = append(groups, c)
+		}
+		if c.IsChannel {
+			channels = append(channels, c)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":       true,
-		"conversations": convs,
-		"people":        people,
+		"success":               true,
+		"tab":                   tab,
+		"conversations":         convs,
+		"groups":                groups,
+		"channels":              channels,
+		"people":                people,
+		"pending_request_count": h.ensureChatService().PendingRequestCount(claims.UserID),
 	})
 }
 

@@ -17,102 +17,81 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import telefam.company.chat.TelefamChatUiState
+import telefam.company.core.ChatAudienceOption
+import telefam.company.core.ChatPrivacyRoute
 import telefam.company.core.ChatPrivacySettingsState
 import telefam.company.data.local.ChatConversationEntity
 import telefam.company.ui.screens.ChatsBrandTopHeader
+import telefam.company.ui.screens.TelefamChatPrivacyHostScreen
+import telefam.company.ui.screens.TelefamChatSearchScreen
 import telefam.company.ui.screens.TelefamConversationsListPane
+import telefam.company.ui.screens.TelefamMessageRequestsScreen
 import telefam.company.ui.theme.TelefamBlushWave
 import telefam.company.ui.theme.TelefamDarkBlush
 import telefam.company.ui.theme.TelefamTheme
 import telefam.company.ui.theme.ThemeMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [36])
 class TelefamChatsRedesignRobolectricTest {
 
   @get:Rule
   val composeRule = createComposeRule()
 
   @Test
-  fun `chats header renders brand mark and triggers search and settings callbacks`() {
+  fun `chats header displays brand title, unread request badge on 3 dots, and menu actions`() {
     var searchClicked = false
-    var settingsClicked = false
+    var archivedClicked = false
+    var requestsClicked = false
+    var privacyClicked = false
 
     composeRule.setContent {
       TelefamTheme(themeMode = ThemeMode.DARK) {
         ChatsBrandTopHeader(
+          pendingRequestCount = 3,
           onSearchClick = { searchClicked = true },
-          onSettingsClick = { settingsClicked = true },
+          onOpenArchivedChats = { archivedClicked = true },
+          onOpenMessageRequests = { requestsClicked = true },
+          onOpenChatPrivacy = { privacyClicked = true },
         )
       }
     }
 
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("chats_screen_title").assertIsDisplayed().assertTextEquals("Telefam")
     composeRule.onNodeWithTag("home_search_bar").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("chats_settings_button").assertIsDisplayed().performClick()
     assertTrue(searchClicked)
-    assertTrue(settingsClicked)
+
+    composeRule.onNodeWithTag("chats_more_menu_badge", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("chats_more_menu_button").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("chats_menu_archived").assertIsDisplayed().performClick()
+    assertTrue(archivedClicked)
+
+    composeRule.onNodeWithTag("chats_more_menu_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("chats_menu_requests").assertIsDisplayed().performClick()
+    assertTrue(requestsClicked)
+
+    composeRule.onNodeWithTag("chats_more_menu_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("chats_menu_privacy").assertIsDisplayed().performClick()
+    assertTrue(privacyClicked)
   }
 
   @Test
-  fun `chats screen renders filter pills, real presence, blue read checks, photo preview, unread badge, and coming soon tabs`() {
-    var newChatClicks = 0
-    val now = 1_700_000_000_000L
-
-    val onlineUnread = conv(
-      id = "c_online",
-      name = "David Kiprotich",
-      lastType = "text",
-      lastSender = "peer_1",
-      preview = "Alright, see you later",
-      status = "delivered",
-      unread = 2,
-      isOnline = true,
-      showOnline = true,
-      atMs = now,
-    )
-    val hiddenPresenceSeen = conv(
-      id = "c_seen",
-      name = "Collins Rono",
-      lastType = "text",
-      lastSender = "me_1",
-      preview = "Okay bro",
-      status = "seen",
-      showReadReceipts = true,
-      isOnline = true,
-      showOnline = false,
-      atMs = now - 60_000L,
-    )
-    val photoRow = conv(
-      id = "c_photo",
-      name = "Nature Kenya",
-      lastType = "photo",
-      lastSender = "peer_3",
-      preview = "",
-      status = "delivered",
-      unread = 0,
-      atMs = now - 120_000L,
-    )
-    val readReceiptPrivate = conv(
-      id = "c_private_seen",
-      name = "Brian Kiptoo",
-      lastType = "text",
-      lastSender = "me_1",
-      preview = "Good evening",
-      status = "seen",
-      showReadReceipts = false,
-      atMs = now - 180_000L,
-    )
+  fun `empty chats state opens friends screen`() {
+    var startClicked = false
 
     composeRule.setContent {
       TelefamTheme(themeMode = ThemeMode.DARK) {
         TelefamConversationsListPane(
-          chatState = TelefamChatUiState(conversations = listOf(onlineUnread, hiddenPresenceSeen, photoRow, readReceiptPrivate)),
+          chatState = TelefamChatUiState(conversations = emptyList()),
           chatPrivacy = ChatPrivacySettingsState(),
           currentUserId = "me_1",
           blushBg = TelefamDarkBlush,
           bottomPadding = 0.dp,
-          onStartChatClick = { newChatClicks++ },
+          onStartChatClick = { startClicked = true },
           onOpenConversation = {},
           onEnterMultiSelect = {},
           onToggleSelection = {},
@@ -126,69 +105,55 @@ class TelefamChatsRedesignRobolectricTest {
     }
 
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("chats_screen_title").assertIsDisplayed().assertTextEquals("Chats")
-    composeRule.onNodeWithTag("chats_filter_all").assertIsDisplayed()
-    composeRule.onNodeWithTag("chats_filter_groups").assertIsDisplayed()
-    composeRule.onNodeWithTag("chats_filter_channels").assertIsDisplayed()
-
-    // Real online dot shown only when showOnlineIndicator && isOnline
-    composeRule.onNodeWithTag("conv_online_c_online", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithTag("conv_online_c_seen", useUnmergedTree = true).assertDoesNotExist()
-
-    // Unread crimson badge
-    composeRule.onNodeWithTag("conv_unread_c_online", useUnmergedTree = true).assertIsDisplayed()
-
-    // Outgoing blue double-check respects showReadReceipts
-    composeRule.onNodeWithTag("status_seen_blue_checks", useUnmergedTree = true).assertIsDisplayed()
-
-    // Media preview label
-    composeRule.onNodeWithText("Photo").assertIsDisplayed()
-
-    // Scroll to 4th row (below default Robolectric viewport) for read-receipt-off check
-    composeRule.onNodeWithTag("chats_conversation_list").performScrollToNode(hasTestTag("conv_row_c_private_seen"))
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("status_delivered_checks", useUnmergedTree = true).assertIsDisplayed()
-
-    // Compact New Chat FAB
-    composeRule.onNodeWithTag("new_chat_fab").assertIsDisplayed().performClick()
-    assertEquals(1, newChatClicks)
-
-    // Groups and Channels show concise Coming soon empty states and hide FAB
-    composeRule.onNodeWithTag("chats_filter_groups").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("chats_groups_coming_soon").assertIsDisplayed()
-    composeRule.onNodeWithTag("new_chat_fab").assertDoesNotExist()
-
-    composeRule.onNodeWithTag("chats_filter_channels").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("chats_channels_coming_soon").assertIsDisplayed()
-    composeRule.onNodeWithTag("new_chat_fab").assertDoesNotExist()
+    composeRule.onNodeWithTag("chats_empty_state").assertIsDisplayed()
+    composeRule.onNodeWithTag("start_chat_button").assertIsDisplayed().performClick()
+    assertTrue(startClicked)
   }
 
   @Test
-  fun `chats screen renders cleanly in light theme`() {
+  fun `chats list renders deleted account state, online presence, read checks, and sorts newest first`() {
+    val older = conv(
+      id = "c_older",
+      name = "Collins Rono",
+      lastType = "text",
+      lastSender = "me_1",
+      preview = "Okay bro",
+      status = "seen",
+      showReadReceipts = true,
+      isOnline = true,
+      showOnline = false,
+      atMs = 1_700_000_000_000L,
+    )
+    val deleted = conv(
+      id = "c_deleted",
+      name = "Former User",
+      lastType = "text",
+      lastSender = "peer_deleted",
+      preview = "Goodbye",
+      status = "delivered",
+      peerDeleted = true,
+      atMs = 1_765_000_000_000L,
+    )
+    val newest = conv(
+      id = "c_newest",
+      name = "David Kiprotich",
+      lastType = "text",
+      lastSender = "peer_1",
+      preview = "See you soon",
+      status = "delivered",
+      unread = 2,
+      isOnline = true,
+      showOnline = true,
+      atMs = 1_770_000_000_000L,
+    )
+
     composeRule.setContent {
-      TelefamTheme(themeMode = ThemeMode.LIGHT) {
+      TelefamTheme(themeMode = ThemeMode.DARK) {
         TelefamConversationsListPane(
-          chatState = TelefamChatUiState(
-            conversations = listOf(
-              conv(
-                id = "c_light",
-                name = "Grace Chebet",
-                lastType = "text",
-                lastSender = "peer_2",
-                preview = "Thanks for the support",
-                status = "delivered",
-                unread = 1,
-                isOnline = true,
-                showOnline = true,
-                atMs = 1_700_000_000_000L,
-              ),
-            ),
-          ),
+          chatState = TelefamChatUiState(conversations = listOf(older, deleted, newest)),
           chatPrivacy = ChatPrivacySettingsState(),
           currentUserId = "me_1",
-          blushBg = TelefamBlushWave,
+          blushBg = TelefamDarkBlush,
           bottomPadding = 0.dp,
           onStartChatClick = {},
           onOpenConversation = {},
@@ -204,10 +169,128 @@ class TelefamChatsRedesignRobolectricTest {
     }
 
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("chats_screen_title").assertIsDisplayed()
-    composeRule.onNodeWithTag("conv_row_c_light").assertIsDisplayed()
-    composeRule.onNodeWithTag("conv_online_c_light", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithTag("new_chat_fab").assertIsDisplayed()
+    composeRule.onNodeWithTag("conv_row_c_newest").assertIsDisplayed()
+    composeRule.onNodeWithTag("conv_online_c_newest", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("conv_unread_c_newest", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("deleted_account_avatar", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Deleted Account").assertIsDisplayed()
+    composeRule.onNodeWithTag("status_seen_blue_checks", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("conv_online_c_older", useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun `message requests screen invokes accept decline and block`() {
+    var accepted = ""
+    var declined = ""
+    var blocked = ""
+    val req = conv(
+      id = "req_1",
+      name = "New Sender",
+      lastType = "text",
+      lastSender = "peer_req_1",
+      preview = "Hello",
+      status = "delivered",
+      atMs = 1_770_000_000_000L,
+    )
+
+    composeRule.setContent {
+      TelefamTheme(themeMode = ThemeMode.LIGHT) {
+        TelefamMessageRequestsScreen(
+          requests = listOf(req),
+          busyIds = emptySet(),
+          onBack = {},
+          onOpenConversation = {},
+          onAccept = { accepted = it },
+          onDecline = { declined = it },
+          onBlock = { blocked = it },
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("message_requests_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("request_accept_req_1").performClick()
+    composeRule.onNodeWithTag("request_decline_req_1").performClick()
+    composeRule.onNodeWithTag("request_block_req_1").performClick()
+    assertEquals("req_1", accepted)
+    assertEquals("req_1", declined)
+    assertEquals("req_1", blocked)
+  }
+
+  @Test
+  fun `chat search displays 5 tabs and clear all action`() {
+    var lastTab = ""
+    var cleared = false
+
+    composeRule.setContent {
+      TelefamTheme(themeMode = ThemeMode.DARK) {
+        TelefamChatSearchScreen(
+          chatState = TelefamChatUiState(
+            conversations = listOf(
+              conv(id = "c1", name = "Silas Rotich", lastType = "text", lastSender = "p1", preview = "Hey", status = "delivered", atMs = 1_770_000_000_000L),
+            ),
+            recentSearches = listOf(
+              conv(id = "c1", name = "Silas Rotich", lastType = "text", lastSender = "p1", preview = "Hey", status = "delivered", atMs = 1_770_000_000_000L),
+            ),
+          ),
+          onQueryChanged = {},
+          onTabSelected = { lastTab = it },
+          onClearRecent = { cleared = true },
+          onOpenConversation = {},
+          onOpenPersonChat = {},
+          onClose = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("home_global_search_overlay").assertIsDisplayed()
+    listOf("chats", "groups", "channels", "messages", "users").forEach { tab ->
+      composeRule.onNodeWithTag("search_tab_$tab").assertIsDisplayed()
+    }
+    composeRule.onNodeWithTag("search_tab_channels").performClick()
+    assertEquals("channels", lastTab)
+    composeRule.onNodeWithTag("search_clear_recent").assertIsDisplayed().performClick()
+    assertTrue(cleared)
+  }
+
+  @Test
+  fun `privacy defaults to anyone and premium rows redirect non-verified users to get verified`() {
+    val defaults = ChatPrivacySettingsState()
+    assertEquals(ChatAudienceOption.ANYONE, defaults.messageRequests)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.whoCanCall)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.onlineIndicators)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.typingIndicators)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.lastSeen)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.whoCanDownloadMedia)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.whoCanCopyMessages)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.whoCanShareChats)
+    assertEquals(ChatAudienceOption.ANYONE, defaults.whoCanScreenshot)
+
+    var verifiedRedirects = 0
+    composeRule.setContent {
+      TelefamTheme(themeMode = ThemeMode.DARK) {
+        TelefamChatPrivacyHostScreen(
+          route = ChatPrivacyRoute.PRIVACY,
+          state = defaults,
+          isCreatorOrPro = false,
+          onOpenGetVerified = { verifiedRedirects++ },
+          onNavigateBack = {},
+          onUpdatePrivacy = {},
+          onOpenChatsTheme = {},
+          onOpenBubbleColors = {},
+          onSelectTheme = {},
+          onSelectBubbleColor = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("chat_privacy_list").performScrollToNode(hasTestTag("chat_privacy_copy_messages"))
+    composeRule.onNodeWithTag("chat_privacy_copy_messages").performClick()
+    composeRule.onNodeWithTag("chat_privacy_list").performScrollToNode(hasTestTag("chat_privacy_screenshot"))
+    composeRule.onNodeWithTag("chat_privacy_screenshot").performClick()
+    assertEquals(2, verifiedRedirects)
   }
 
   private fun conv(
@@ -221,6 +304,7 @@ class TelefamChatsRedesignRobolectricTest {
     isOnline: Boolean = false,
     showOnline: Boolean = true,
     showReadReceipts: Boolean = true,
+    peerDeleted: Boolean = false,
     atMs: Long = 0L,
   ) = ChatConversationEntity(
     conversationId = id,
@@ -249,7 +333,9 @@ class TelefamChatsRedesignRobolectricTest {
     showReadReceipts = showReadReceipts,
     showTypingIndicator = true,
     showOnlineIndicator = showOnline,
+    showLastSeen = true,
     isBlocked = false,
+    peerDeleted = peerDeleted,
     draftText = "",
     updatedAtMs = atMs,
   )

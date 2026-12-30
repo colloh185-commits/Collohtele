@@ -94,6 +94,7 @@ private val ProfileMenuEntries = listOf(
     title = "Stars",
     subtitle = "Get support from your fans",
     icon = ProfileMenuIconKind.STARS,
+    isComingSoon = false,
   ),
   ProfileMenuEntry(
     id = "subscription",
@@ -119,6 +120,7 @@ private val ProfileMenuEntries = listOf(
     title = "Linked device",
     subtitle = "Manage your linked devices",
     icon = ProfileMenuIconKind.LINKED_DEVICE,
+    isComingSoon = false,
   ),
   ProfileMenuEntry(
     id = "create_campaign",
@@ -141,9 +143,11 @@ private val ProfileMenuEntries = listOf(
 fun TelefamProfileMenuScreen(
   onBack: () -> Unit,
   onDashboardClick: () -> Unit,
+  onStarsClick: () -> Unit = {},
   onSubscriptionClick: () -> Unit = {},
   onCreateCampaignClick: () -> Unit = {},
   onGetVerifiedClick: () -> Unit = {},
+  onLinkedDevicesClick: () -> Unit = {},
   onComingSoonItemClick: (itemTitle: String, analyticsTag: String) -> Unit,
 ) {
   BackHandler(enabled = true) {
@@ -216,9 +220,11 @@ fun TelefamProfileMenuScreen(
           val handleClick = {
             when (entry.id) {
               "dashboard" -> onDashboardClick()
+              "stars" -> onStarsClick()
               "subscription" -> onSubscriptionClick()
               "create_campaign" -> onCreateCampaignClick()
               "get_verified" -> onGetVerifiedClick()
+              "linked_device" -> onLinkedDevicesClick()
               else -> {
                 Toast.makeText(context, "${entry.title} — Coming soon", Toast.LENGTH_SHORT).show()
                 onComingSoonItemClick(entry.title, "profile_menu_${entry.id}")

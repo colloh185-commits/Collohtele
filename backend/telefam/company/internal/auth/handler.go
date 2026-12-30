@@ -234,8 +234,13 @@ type Handler struct {
 	trustedDevices      map[string]map[string]*TrustedDeviceRecord
 	loginRequests       map[string]*LoginApprovalRequest
 	deviceBlocks        map[string]time.Time
-	countryAttributions map[string]*UserCountryAttribution
-	countrySignalLog    map[string][]DeviceContextTelemetryPayload
+	countryAttributions  map[string]*UserCountryAttribution
+	countrySignalLog     map[string][]DeviceContextTelemetryPayload
+	deviceLinkChallenges map[string]*DeviceLinkChallenge
+	deviceFamilyIDs      map[string]map[string][]string
+	deviceLinkRate       map[string][]time.Time
+	verifiedTiers        map[string]string
+	deletedUsers         map[string]int64
 }
 
 func NewHandler(
@@ -281,8 +286,13 @@ func NewHandler(
 		trustedDevices:      make(map[string]map[string]*TrustedDeviceRecord),
 		loginRequests:       make(map[string]*LoginApprovalRequest),
 		deviceBlocks:        make(map[string]time.Time),
-		countryAttributions: make(map[string]*UserCountryAttribution),
-		countrySignalLog:    make(map[string][]DeviceContextTelemetryPayload),
+		countryAttributions:  make(map[string]*UserCountryAttribution),
+		countrySignalLog:     make(map[string][]DeviceContextTelemetryPayload),
+		deviceLinkChallenges: make(map[string]*DeviceLinkChallenge),
+		deviceFamilyIDs:      make(map[string]map[string][]string),
+		deviceLinkRate:       make(map[string][]time.Time),
+		verifiedTiers:        make(map[string]string),
+		deletedUsers:         make(map[string]int64),
 	}
 	h.feeds.SetPhotoDimensionResolver(func(mediaID string) (int, int) {
 		h.mu.Lock()
@@ -324,6 +334,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /verify", h.handleWebVerifyRedirect)
 	mux.HandleFunc("POST /v1/auth/token/refresh", h.handleRefreshToken)
 	mux.HandleFunc("POST /v1/auth/logout", h.handleLogout)
+	mux.HandleFunc("POST /v1/devices/link/challenge", h.handleCreateDeviceLinkChallenge)
+	mux.HandleFunc("GET /v1/devices/link/challenge/{id}/status", h.handleGetDeviceLinkStatus)
+	mux.HandleFunc("POST /v1/devices/link/preview", h.handlePreviewDeviceLink)
+	mux.HandleFunc("POST /v1/devices/link/respond", h.handleRespondDeviceLink)
+	mux.HandleFunc("POST /v1/devices/link/sync-ack", h.handleDeviceLinkSyncAck)
+	mux.HandleFunc("GET /v1/devices/active", h.handleListActiveDevices)
+	mux.HandleFunc("DELETE /v1/devices/{deviceId}", h.handleRevokeLinkedDevice)
+	mux.HandleFunc("POST /v1/devices/logout-others", h.handleLogoutOtherDevices)
 	mux.HandleFunc("POST /v1/auth/oauth/google", h.handleGoogleOAuth)
 	mux.HandleFunc("POST /v1/auth/oauth/apple", h.handleAppleOAuth)
 	mux.HandleFunc("POST /v1/telemetry/device-context", h.handleDeviceContextTelemetry)
@@ -388,6 +406,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/chat/e2ee/keys", h.handleUploadE2eeKeys)
 	mux.HandleFunc("GET /v1/chat/e2ee/keys/{userId}", h.handleFetchPeerE2eeKeys)
 	mux.HandleFunc("GET /v1/chat/conversations", h.handleListChatConversations)
+	mux.HandleFunc("GET /v1/chat/requests", h.handleListMessageRequests)
+	mux.HandleFunc("POST /v1/chat/requests/{id}/accept", h.handleAcceptMessageRequest)
+	mux.HandleFunc("POST /v1/chat/requests/{id}/decline", h.handleDeclineMessageRequest)
+	mux.HandleFunc("POST /v1/chat/requests/{id}/block", h.handleBlockMessageRequest)
 	mux.HandleFunc("POST /v1/chat/conversations/", h.handleConversationPost)
 	mux.HandleFunc("POST /v1/chat/conversations/batch-action", h.handleBatchConversationAction)
 	mux.HandleFunc("GET /v1/chat/conversations/{id}/messages", h.handleListChatMessages)
@@ -2351,7 +2373,7 @@ func (h *Handler) issueAuthResponse(w http.ResponseWriter, userID, email, device
 }
 
 func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Request, userID, email, preferredName, deviceFP, ipFP string) {
-	pair, _, err := h.tokens.IssueInitialPair(userID, email, deviceFP)
+	pair, familyID, err := h.tokens.IssueInitialPair(userID, email, deviceFP)
 	if err != nil {
 		sanitizer.WriteSanitizedError(w, http.StatusInternalServerError, "issue_tokens", err, sanitizer.GenericErrorMessage)
 		return
@@ -2362,6 +2384,7 @@ func (h *Handler) issueAuthResponseWithRequest(w http.ResponseWriter, r *http.Re
 	}
 	h.mu.Lock()
 	h.recordTrustedDeviceAndEmailLocked(userID, email, deviceFP, r)
+	h.recordDeviceSessionLocked(userID, deviceFP, familyID)
 	storedProf, profileDone := h.profiles[userID]
 	if profileDone {
 		if storedProf.FullName != "" {

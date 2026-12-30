@@ -43,9 +43,11 @@ googleid = "1.1.1"
 media3 = "1.6.1"
 libsignal = "0.86.5"
 desugarJdkLibs = "2.1.5"
-mlkitFaceDetection = "16.1.7"
+mlkitFaceDetection = "17.1.0"
 mlkitTranslate = "17.0.3"
-mlkitLanguageId = "17.0.6"
+mlkitLanguageId = "17.0.0"
+mlkitBarcodeScanning = "18.3.1"
+zxingCore = "3.5.3"
 
 
 [libraries]
@@ -108,9 +110,11 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 libsignal-android = { group = "org.signal", name = "libsignal-android", version.ref = "libsignal" }
 libsignal-client = { group = "org.signal", name = "libsignal-client", version.ref = "libsignal" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
-mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
+mlkit-face-detection = { group = "com.google.android.gms", name = "play-services-mlkit-face-detection", version.ref = "mlkitFaceDetection" }
 mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
-mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
+mlkit-language-id = { group = "com.google.android.gms", name = "play-services-mlkit-language-id", version.ref = "mlkitLanguageId" }
+mlkit-barcode-scanning = { group = "com.google.android.gms", name = "play-services-mlkit-barcode-scanning", version.ref = "mlkitBarcodeScanning" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 
 [plugins]

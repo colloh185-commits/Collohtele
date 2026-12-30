@@ -43,16 +43,22 @@ type ChatPeerCapabilitiesDTO struct {
 	ShowReadReceipts    bool `json:"show_read_receipts"`
 	ShowTypingIndicator bool `json:"show_typing_indicator"`
 	ShowOnlineIndicator bool `json:"show_online_indicator"`
+	ShowLastSeen        bool `json:"show_last_seen"`
 	IsBlocked           bool `json:"is_blocked"`
 	IsMuted             bool `json:"is_muted"`
 }
 
 type ConversationDTO struct {
-	ConversationID      string                  `json:"conversation_id"`
-	PeerUserID          string                  `json:"peer_user_id"`
-	PeerFullName        string                  `json:"peer_full_name"`
-	PeerUsername        string                  `json:"peer_username"`
-	PeerAvatarURL       string                  `json:"peer_avatar_url,omitempty"`
+	ConversationID       string                  `json:"conversation_id"`
+	PeerUserID           string                  `json:"peer_user_id"`
+	PeerFullName         string                  `json:"peer_full_name"`
+	PeerUsername         string                  `json:"peer_username"`
+	PeerAvatarURL        string                  `json:"peer_avatar_url,omitempty"`
+	PeerDeleted          bool                    `json:"peer_deleted,omitempty"`
+	PeerVerificationTier string                  `json:"peer_verification_tier,omitempty"`
+	RequestStatus        string                  `json:"request_status,omitempty"` // none | pending_in | accepted | declined | blocked
+	IsGroup              bool                    `json:"is_group,omitempty"`
+	IsChannel            bool                    `json:"is_channel,omitempty"`
 	LastMessageID        string                  `json:"last_message_id,omitempty"`
 	LastMessageType      string                  `json:"last_message_type,omitempty"`
 	LastSenderID         string                  `json:"last_sender_id,omitempty"`
@@ -176,12 +182,14 @@ type GiflySearchResponse struct {
 }
 
 type ChatSearchPersonDTO struct {
-	UserID         string `json:"user_id"`
-	FullName       string `json:"full_name"`
-	Username       string `json:"username"`
-	AvatarURL      string `json:"avatar_url,omitempty"`
-	Location       string `json:"location,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
+	UserID           string `json:"user_id"`
+	FullName         string `json:"full_name"`
+	Username         string `json:"username"`
+	AvatarURL        string `json:"avatar_url,omitempty"`
+	Location         string `json:"location,omitempty"`
+	ConversationID   string `json:"conversation_id,omitempty"`
+	VerificationTier string `json:"verification_tier,omitempty"`
+	IsDeleted        bool   `json:"is_deleted,omitempty"`
 }
 
 type TypingSignalPayload struct {

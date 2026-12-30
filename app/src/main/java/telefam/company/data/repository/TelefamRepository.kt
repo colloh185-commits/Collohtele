@@ -4829,22 +4829,24 @@ class TelefamRepository(
   )
 
   private fun mapChatPrivacyDtoToState(dto: ChatPrivacySettingsDto) = ChatPrivacySettingsState(
-    messageRequests = ChatAudienceOption.fromApi(dto.messageRequests, allowContacts = true, fallback = ChatAudienceOption.ANYONE),
+    messageRequests = ChatAudienceOption.fromApi(dto.messageRequests.ifBlank { dto.whoCanText }, allowContacts = true, fallback = ChatAudienceOption.ANYONE),
     whoCanCall = ChatAudienceOption.fromApi(dto.whoCanCall, allowContacts = true, fallback = ChatAudienceOption.ANYONE),
-    whoCanScreenshot = ChatAudienceOption.fromApi(dto.whoCanScreenshot, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    whoCanShareChats = ChatAudienceOption.fromApi(dto.whoCanShareChats, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    whoCanCopyMessages = ChatAudienceOption.fromApi(dto.whoCanCopyMessages, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
+    whoCanScreenshot = ChatAudienceOption.fromApi(dto.whoCanScreenshot, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    whoCanShareChats = ChatAudienceOption.fromApi(dto.whoCanShareChats, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    whoCanCopyMessages = ChatAudienceOption.fromApi(dto.whoCanCopyMessages, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     whoCanDownloadMedia = ChatAudienceOption.fromApi(dto.whoCanDownloadMedia, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     chatThemeId = TelefamChatPrivacyCatalog.themeById(dto.chatThemeId).themeId,
     bubbleColorId = TelefamChatPrivacyCatalog.bubbleColorById(dto.bubbleColorId).colorId,
     readReceipts = ChatAudienceOption.fromApi(dto.readReceipts, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
-    typingIndicators = ChatAudienceOption.fromApi(dto.typingIndicators, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    onlineIndicators = ChatAudienceOption.fromApi(dto.onlineIndicators, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
+    typingIndicators = ChatAudienceOption.fromApi(dto.typingIndicators, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    onlineIndicators = ChatAudienceOption.fromApi(dto.onlineIndicators, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    lastSeen = ChatAudienceOption.fromApi(dto.lastSeen, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     updatedAtMs = dto.updatedAtMs,
   )
 
   private fun mapChatPrivacyStateToDto(s: ChatPrivacySettingsState) = ChatPrivacySettingsDto(
     messageRequests = s.messageRequests.apiValue,
+    whoCanText = s.messageRequests.apiValue,
     whoCanCall = s.whoCanCall.apiValue,
     whoCanScreenshot = s.whoCanScreenshot.apiValue,
     whoCanShareChats = s.whoCanShareChats.apiValue,
@@ -4855,6 +4857,7 @@ class TelefamRepository(
     readReceipts = s.readReceipts.apiValue,
     typingIndicators = s.typingIndicators.apiValue,
     onlineIndicators = s.onlineIndicators.apiValue,
+    lastSeen = s.lastSeen.apiValue,
     updatedAtMs = s.updatedAtMs,
   )
 
@@ -4871,21 +4874,23 @@ class TelefamRepository(
     readReceipts = s.readReceipts.apiValue,
     typingIndicators = s.typingIndicators.apiValue,
     onlineIndicators = s.onlineIndicators.apiValue,
+    lastSeen = s.lastSeen.apiValue,
     updatedAtMs = s.updatedAtMs,
   )
 
   private fun mapChatPrivacyEntityToState(e: CachedChatPrivacyEntity) = ChatPrivacySettingsState(
     messageRequests = ChatAudienceOption.fromApi(e.messageRequests, allowContacts = true, fallback = ChatAudienceOption.ANYONE),
     whoCanCall = ChatAudienceOption.fromApi(e.whoCanCall, allowContacts = true, fallback = ChatAudienceOption.ANYONE),
-    whoCanScreenshot = ChatAudienceOption.fromApi(e.whoCanScreenshot, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    whoCanShareChats = ChatAudienceOption.fromApi(e.whoCanShareChats, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    whoCanCopyMessages = ChatAudienceOption.fromApi(e.whoCanCopyMessages, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
+    whoCanScreenshot = ChatAudienceOption.fromApi(e.whoCanScreenshot, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    whoCanShareChats = ChatAudienceOption.fromApi(e.whoCanShareChats, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    whoCanCopyMessages = ChatAudienceOption.fromApi(e.whoCanCopyMessages, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     whoCanDownloadMedia = ChatAudienceOption.fromApi(e.whoCanDownloadMedia, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     chatThemeId = TelefamChatPrivacyCatalog.themeById(e.chatThemeId).themeId,
     bubbleColorId = TelefamChatPrivacyCatalog.bubbleColorById(e.bubbleColorId).colorId,
     readReceipts = ChatAudienceOption.fromApi(e.readReceipts, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
-    typingIndicators = ChatAudienceOption.fromApi(e.typingIndicators, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
-    onlineIndicators = ChatAudienceOption.fromApi(e.onlineIndicators, allowContacts = false, fallback = ChatAudienceOption.NOBODY),
+    typingIndicators = ChatAudienceOption.fromApi(e.typingIndicators, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    onlineIndicators = ChatAudienceOption.fromApi(e.onlineIndicators, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
+    lastSeen = ChatAudienceOption.fromApi(e.lastSeen, allowContacts = false, fallback = ChatAudienceOption.ANYONE),
     updatedAtMs = e.updatedAtMs,
   )
 
@@ -6379,5 +6384,169 @@ class TelefamRepository(
     }
     val body = resp.body() ?: return telefam.company.core.VerificationResult.Error("Empty cancel response.")
     return telefam.company.core.VerificationResult.Success(mapUserVerificationStateDto(body))
+  }
+
+  // ── Device Linking & Remote Session Revocation ──────────────────────────────────────────
+
+  private fun deviceLinkError(code: Int, fallback: String): telefam.company.core.DeviceLinkResult.Error {
+    val msg = when (code) {
+      401 -> "Session expired. Please sign in again."
+      403 -> "Not authorized for this action."
+      404 -> "Code not found or expired."
+      409 -> "This code is no longer available."
+      410 -> "Code expired. Refresh and try again."
+      429 -> "Too many attempts. Wait a minute."
+      else -> TelefamCoreEngine.sanitizeServerError(code).ifBlank { fallback }
+    }
+    return telefam.company.core.DeviceLinkResult.Error(
+      message = msg,
+      unauthorized = code == 401,
+      statusCode = code,
+    )
+  }
+
+  suspend fun createDeviceLinkChallenge(
+    mode: String = "hub_qr",
+  ): telefam.company.core.DeviceLinkResult<telefam.company.core.DeviceLinkChallengeModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (api == null || (mode == "hub_qr" && token.isBlank())) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to generate a link code.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.createDeviceLinkChallenge(
+        bearer = token.takeIf { it.isNotBlank() }?.let { "Bearer $it" },
+        deviceFingerprint = buildDeviceFingerprint(),
+        request = telefam.company.data.network.CreateDeviceLinkChallengeRequestDto(mode = mode),
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to generate link code.")
+    val body = resp.body() ?: return telefam.company.core.DeviceLinkResult.Error("Empty link response.")
+    return telefam.company.core.DeviceLinkResult.Success(body.toDomain())
+  }
+
+  suspend fun pollDeviceLinkStatus(
+    challengeId: String,
+    pollToken: String,
+  ): telefam.company.core.DeviceLinkResult<telefam.company.core.DeviceLinkStatusModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    val resp = runCatching {
+      api.getDeviceLinkStatus(
+        bearer = token.takeIf { it.isNotBlank() }?.let { "Bearer $it" },
+        deviceFingerprint = buildDeviceFingerprint(),
+        challengeId = challengeId,
+        pollToken = pollToken,
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to check link status.")
+    val body = resp.body() ?: return telefam.company.core.DeviceLinkResult.Error("Empty status response.")
+    return telefam.company.core.DeviceLinkResult.Success(body.toDomain())
+  }
+
+  suspend fun previewDeviceLink(
+    qrPayload: String = "",
+    linkCode: String = "",
+  ): telefam.company.core.DeviceLinkResult<telefam.company.core.DeviceLinkPreviewModel> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    val resp = runCatching {
+      api.previewDeviceLink(
+        bearer = token.takeIf { it.isNotBlank() }?.let { "Bearer $it" },
+        deviceFingerprint = buildDeviceFingerprint(),
+        request = telefam.company.data.network.DeviceLinkPreviewRequestDto(
+          qrPayload = qrPayload.trim(),
+          linkCode = telefam.company.core.TelefamDeviceLinkRules.normalizeCode(linkCode),
+        ),
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to verify link code.")
+    val body = resp.body() ?: return telefam.company.core.DeviceLinkResult.Error("Empty preview response.")
+    return telefam.company.core.DeviceLinkResult.Success(body.toDomain())
+  }
+
+  suspend fun respondDeviceLink(
+    challengeId: String,
+    approve: Boolean,
+  ): telefam.company.core.DeviceLinkResult<telefam.company.core.DeviceLinkDeviceInfo?> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to confirm linking.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.respondDeviceLink(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        request = telefam.company.data.network.DeviceLinkRespondRequestDto(
+          challengeId = challengeId,
+          action = if (approve) "approve" else "deny",
+        ),
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to update link request.")
+    val body = resp.body() ?: return telefam.company.core.DeviceLinkResult.Error("Empty confirm response.")
+    return telefam.company.core.DeviceLinkResult.Success(body.linkedDevice?.toDomain())
+  }
+
+  suspend fun ackDeviceLinkSync(challengeId: String): telefam.company.core.DeviceLinkResult<Unit> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to finish sync.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.ackDeviceLinkSync(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        request = telefam.company.data.network.DeviceLinkSyncAckRequestDto(challengeId = challengeId),
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to complete sync.")
+    return telefam.company.core.DeviceLinkResult.Success(Unit)
+  }
+
+  suspend fun fetchActiveLinkedDevices(): telefam.company.core.DeviceLinkResult<List<telefam.company.core.ActiveLinkedDevice>> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to view devices.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.getActiveDevices(bearer = "Bearer $token", deviceFingerprint = buildDeviceFingerprint())
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to load devices.")
+    val body = resp.body() ?: return telefam.company.core.DeviceLinkResult.Error("Empty devices response.")
+    return telefam.company.core.DeviceLinkResult.Success(body.devices.map { it.toDomain() })
+  }
+
+  suspend fun revokeLinkedDevice(deviceId: String): telefam.company.core.DeviceLinkResult<String> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to log out devices.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.revokeLinkedDevice(
+        bearer = "Bearer $token",
+        deviceFingerprint = buildDeviceFingerprint(),
+        deviceId = deviceId,
+      )
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to log out device.")
+    return telefam.company.core.DeviceLinkResult.Success(resp.body()?.revokedDeviceId.orEmpty().ifBlank { deviceId })
+  }
+
+  suspend fun logoutOtherLinkedDevices(): telefam.company.core.DeviceLinkResult<Int> {
+    val token = identityStore.sessionFlow.first().accessToken.orEmpty()
+    val api = apiService
+    if (token.isBlank() || api == null) {
+      return telefam.company.core.DeviceLinkResult.Error("Sign in to log out devices.", offline = api == null)
+    }
+    val resp = runCatching {
+      api.logoutOtherDevices(bearer = "Bearer $token", deviceFingerprint = buildDeviceFingerprint())
+    }.getOrNull() ?: return telefam.company.core.DeviceLinkResult.Error("Network unavailable.", offline = true)
+    if (!resp.isSuccessful) return deviceLinkError(resp.code(), "Unable to log out other devices.")
+    return telefam.company.core.DeviceLinkResult.Success(resp.body()?.revokedCount ?: 0)
   }
 }

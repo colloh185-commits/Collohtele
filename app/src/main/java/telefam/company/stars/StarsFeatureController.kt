@@ -346,11 +346,13 @@ class StarsFeatureController(
     updateStars { it.copy(launchCheckoutUrl = null) }
   }
 
-  fun verifyPendingPayment(referenceOverride: String? = null) {
+  fun verifyPendingPayment(referenceOverride: String? = null, idempotencyKeyOverride: String? = null) {
     val snap = uiStateFlow.value.starsState
     if (snap.isVerifyingPayment) return
     val pending = snap.pendingCheckoutIntent
-    val idemp = pending?.idempotencyKey?.ifBlank { snap.currentCheckoutIdempKey } ?: snap.currentCheckoutIdempKey
+    val idemp = idempotencyKeyOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: pending?.idempotencyKey?.ifBlank { snap.currentCheckoutIdempKey }
+      ?: snap.currentCheckoutIdempKey
     val ref = referenceOverride?.trim()?.takeIf { it.isNotBlank() } ?: pending?.providerReference.orEmpty()
     if (idemp.isBlank() && ref.isBlank()) return
 

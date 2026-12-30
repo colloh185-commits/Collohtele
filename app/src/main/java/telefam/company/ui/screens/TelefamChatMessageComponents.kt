@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,12 +79,17 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,7 +109,9 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import telefam.company.chat.ChatReplyDraft
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -125,9 +134,40 @@ fun ChatMessageRowItem(
   onDeleteForSelf: () -> Unit,
   onTogglePlayVoice: () -> Unit,
   onOpenViewOnce: () -> Unit,
+  onReply: (ChatReplyDraft) -> Unit = {},
 ) {
   var showMenu by remember { mutableStateOf(false) }
   var isExpanded by remember(msg.messageId) { mutableStateOf(false) }
+  val haptics = LocalHapticFeedback.current
+  val density = LocalDensity.current
+  val replyThresholdPx = remember(density) { with(density) { 54.dp.toPx() } }
+  val maxSwipePx = remember(density) { with(density) { 78.dp.toPx() } }
+  var rawSwipePx by remember { mutableStateOf(0f) }
+  var crossedThreshold by remember { mutableStateOf(false) }
+  val animatedSwipePx by animateFloatAsState(
+    targetValue = rawSwipePx,
+    animationSpec = androidx.compose.animation.core.spring(stiffness = 500f, dampingRatio = 0.78f),
+    label = "swipe_reply_offset",
+  )
+
+  val replyPreviewText = remember(msg.messageType, msg.plainText) {
+    when (msg.messageType) {
+      "voice", "voice_once" -> "Voice message"
+      "sticker" -> "Sticker"
+      "gif" -> "GIF"
+      "clip" -> "Clip"
+      "star_gift" -> "Stars gift"
+      else -> {
+        val lines = msg.plainText.lines()
+        if (lines.size >= 3 && lines[1].startsWith("> ")) {
+          lines.drop(2).joinToString(" ").trim()
+        } else {
+          msg.plainText.trim()
+        }
+      }
+    }.take(120)
+  }
+  val replySenderLabel = if (isOwn) "You" else peerName.ifBlank { "Telefam" }
 
   val dissolveAlpha by animateFloatAsState(
     targetValue = if (isUnsending) 0.08f else 1f,
@@ -136,18 +176,74 @@ fun ChatMessageRowItem(
   )
 
   val timeLabel = remember(msg.createdAtMs) {
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.createdAtMs))
+    SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(msg.createdAtMs))
   }
+
+  val replyProgress = (kotlin.math.abs(animatedSwipePx) / replyThresholdPx).coerceIn(0f, 1f)
 
   Box(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(horizontal = 12.dp, vertical = 3.dp)
+      .padding(horizontal = 10.dp, vertical = 2.dp)
       .alpha(dissolveAlpha)
+      .pointerInput(msg.messageId, isOwn) {
+        detectHorizontalDragGestures(
+          onHorizontalDrag = { _, dragAmount ->
+            val next = if (isOwn) {
+              (rawSwipePx + dragAmount).coerceIn(-maxSwipePx, 0f)
+            } else {
+              (rawSwipePx + dragAmount).coerceIn(0f, maxSwipePx)
+            }
+            val nowCrossed = kotlin.math.abs(next) >= replyThresholdPx
+            if (nowCrossed && !crossedThreshold) {
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            crossedThreshold = nowCrossed
+            rawSwipePx = next
+          },
+          onDragEnd = {
+            if (crossedThreshold) {
+              onReply(
+                ChatReplyDraft(
+                  messageId = msg.messageId,
+                  senderName = replySenderLabel,
+                  preview = replyPreviewText,
+                ),
+              )
+            }
+            rawSwipePx = 0f
+            crossedThreshold = false
+          },
+          onDragCancel = {
+            rawSwipePx = 0f
+            crossedThreshold = false
+          },
+        )
+      }
       .testTag("chat_msg_${msg.messageId}"),
     contentAlignment = if (isOwn) Alignment.CenterEnd else Alignment.CenterStart,
   ) {
-    Box {
+    if (replyProgress > 0.08f) {
+      Box(
+        modifier = Modifier
+          .align(if (isOwn) Alignment.CenterEnd else Alignment.CenterStart)
+          .padding(horizontal = 8.dp)
+          .size((28f + 6f * replyProgress).dp)
+          .alpha(replyProgress)
+          .clip(CircleShape)
+          .background(if (isDark) Color(0xCC242934) else Color(0xE6FFFFFF)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.Reply,
+          contentDescription = "Reply",
+          tint = outgoingEnd,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+
+    Box(modifier = Modifier.offset { IntOffset(animatedSwipePx.roundToInt(), 0) }) {
       when (msg.messageType) {
         "sticker" -> {
           val animUrl = extractGiflyMediaUrl(msg)
@@ -285,17 +381,17 @@ fun ChatMessageRowItem(
 
         "voice" -> {
           val isPlayingThis = playback.activeMessageId == msg.messageId && playback.isPlaying
-          val incomingBg = if (isDark) Color(0xFF21242B).copy(alpha = 0.94f) else TelefamPureWhite.copy(alpha = 0.96f)
+          val incomingBg = if (isDark) Color(0xE01E262E) else TelefamPureWhite.copy(alpha = 0.96f)
           val textColor = if (isOwn) TelefamPureWhite else if (isDark) Color(0xFFF3F4F6) else Color(0xFF16181F)
-          val subColor = if (isOwn) TelefamPureWhite.copy(alpha = 0.8f) else if (isDark) Color(0xFFA0A7B4) else Color(0xFF6B7280)
+          val subColor = if (isOwn) TelefamPureWhite.copy(alpha = 0.85f) else if (isDark) Color(0xFF9EA6B3) else Color(0xFF6B7280)
           val bubbleShape = if (isOwn) {
-            RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+            RoundedCornerShape(17.dp, 17.dp, 4.dp, 17.dp)
           } else {
-            RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
+            RoundedCornerShape(17.dp, 17.dp, 17.dp, 4.dp)
           }
           Box(
             modifier = Modifier
-              .widthIn(min = 210.dp, max = 285.dp)
+              .widthIn(min = 212.dp, max = 278.dp)
               .clip(bubbleShape)
               .then(
                 if (isOwn) Modifier.background(Brush.horizontalGradient(listOf(outgoingStart, outgoingEnd)))
@@ -305,44 +401,50 @@ fun ChatMessageRowItem(
                 onClick = onTogglePlayVoice,
                 onLongClick = { showMenu = true },
               )
-              .padding(horizontal = 12.dp, vertical = 10.dp),
+              .padding(horizontal = 10.dp, vertical = 7.dp),
           ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Box(
                 modifier = Modifier
-                  .size(38.dp)
+                  .size(34.dp)
                   .clip(CircleShape)
                   .background(if (isOwn) TelefamPureWhite.copy(alpha = 0.22f) else outgoingEnd.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
               ) {
                 Icon(
                   imageVector = if (isPlayingThis) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                  contentDescription = "Play voice note",
+                  contentDescription = if (isPlayingThis) "Pause voice note" else "Play voice note",
                   tint = if (isOwn) TelefamPureWhite else outgoingEnd,
-                  modifier = Modifier.size(22.dp),
+                  modifier = Modifier.size(20.dp),
                 )
               }
-              Spacer(modifier = Modifier.width(10.dp))
+              Spacer(modifier = Modifier.width(8.dp))
               Column(modifier = Modifier.weight(1f)) {
                 val progress = if (isPlayingThis && playback.durationMs > 0L) {
                   (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
                 } else {
                   0f
                 }
-                VoiceWaveformBars(progress = progress, activeColor = textColor, inactiveColor = textColor.copy(alpha = 0.35f))
-                Spacer(modifier = Modifier.height(4.dp))
+                VoiceWaveformBars(
+                  progress = progress,
+                  isAnimating = isPlayingThis,
+                  activeColor = textColor,
+                  inactiveColor = textColor.copy(alpha = 0.35f),
+                )
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Text(
-                    text = formatDurationLabel(if (isPlayingThis) playback.positionMs else msg.voiceDurationMs),
-                    fontSize = 11.sp,
+                    text = if (isPlayingThis) "Playing · ${formatDurationLabel(playback.positionMs)}" else formatDurationLabel(msg.voiceDurationMs),
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isPlayingThis) FontWeight.SemiBold else FontWeight.Normal,
                     color = subColor,
                   )
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(text = timeLabel, fontSize = 10.5.sp, color = subColor)
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(text = timeLabel, fontSize = 10.sp, color = subColor)
                     if (isOwn) {
                       OutgoingStatusIndicator(msg.deliveryStatus, peerName, peerAvatarUrl)
                     }
@@ -374,20 +476,23 @@ fun ChatMessageRowItem(
         }
 
         else -> {
-          val incomingBg = if (isDark) Color(0xFF21242B).copy(alpha = 0.94f) else TelefamPureWhite.copy(alpha = 0.96f)
+          val incomingBg = if (isDark) Color(0xE01E262E) else TelefamPureWhite.copy(alpha = 0.96f)
           val textColor = if (isOwn) TelefamPureWhite else if (isDark) Color(0xFFF3F4F6) else Color(0xFF16181F)
-          val subColor = if (isOwn) TelefamPureWhite.copy(alpha = 0.80f) else if (isDark) Color(0xFFA0A7B4) else Color(0xFF6B7280)
+          val subColor = if (isOwn) TelefamPureWhite.copy(alpha = 0.85f) else if (isDark) Color(0xFF9EA6B3) else Color(0xFF6B7280)
+          val quoteAccent = if (isOwn) TelefamPureWhite else if (isDark) Color(0xFF53BDEB) else outgoingEnd
+          val quoteStripBg = if (isOwn) TelefamPureWhite.copy(alpha = 0.16f) else if (isDark) Color(0xFF2B3540) else outgoingEnd.copy(alpha = 0.10f)
           val bubbleShape = if (isOwn) {
-            RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+            RoundedCornerShape(17.dp, 17.dp, 4.dp, 17.dp)
           } else {
-            RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
+            RoundedCornerShape(17.dp, 17.dp, 17.dp, 4.dp)
           }
           val lines = msg.plainText.lines()
           val isLongText = msg.plainText.length > 220 || lines.size > 5
+          val isCompactSingleLine = lines.size == 1 && msg.plainText.length <= 36 && msg.forwardedFromUserId.isBlank()
 
           Box(
             modifier = Modifier
-              .widthIn(min = 96.dp, max = 310.dp)
+              .widthIn(min = 76.dp, max = 312.dp)
               .clip(bubbleShape)
               .then(
                 if (isOwn) Modifier.background(Brush.horizontalGradient(listOf(outgoingStart, outgoingEnd)))
@@ -397,61 +502,88 @@ fun ChatMessageRowItem(
                 onClick = { if (isLongText) isExpanded = !isExpanded },
                 onLongClick = { showMenu = true },
               )
-              .padding(horizontal = 13.dp, vertical = 9.dp)
+              .padding(horizontal = 11.dp, vertical = 5.5.dp)
               .testTag("chat_msg_bubble_${msg.messageId}"),
           ) {
-            Column {
-              if (msg.forwardedFromUserId.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Reply,
-                    contentDescription = null,
-                    tint = subColor,
-                    modifier = Modifier.size(13.dp),
-                  )
-                  Text(
-                    text = "Forwarded",
-                    fontSize = 11.sp,
-                    fontStyle = FontStyle.Italic,
-                    color = subColor,
-                  )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-              }
-
-              AdaptiveDecoratedMessageText(
-                rawText = msg.plainText,
-                expanded = isExpanded || !isLongText,
-                baseColor = textColor,
-                accentColor = if (isOwn) TelefamPureWhite else outgoingEnd,
-                subtitleBg = if (isOwn) TelefamPureWhite.copy(alpha = 0.14f) else outgoingEnd.copy(alpha = 0.10f),
-              )
-
-              if (isLongText) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                  text = if (isExpanded) stringResource(R.string.feed_read_less) else stringResource(R.string.feed_read_more),
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.SemiBold,
-                  color = if (isOwn) TelefamPureWhite else outgoingEnd,
-                  modifier = Modifier
-                    .clickable { isExpanded = !isExpanded }
-                    .testTag("chat_read_more_toggle_${msg.messageId}"),
-                )
-              }
-
-              Spacer(modifier = Modifier.height(3.dp))
+            if (isCompactSingleLine) {
               Row(
-                modifier = Modifier.align(Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                if (msg.editedAtMs > 0L) {
-                  Text(text = "edited", fontSize = 10.sp, fontStyle = FontStyle.Italic, color = subColor)
+                Text(
+                  text = msg.plainText,
+                  fontSize = 14.5.sp,
+                  lineHeight = 18.5.sp,
+                  color = textColor,
+                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
+                  modifier = Modifier.padding(bottom = 1.dp),
+                ) {
+                  if (msg.editedAtMs > 0L) {
+                    Text(text = "edited", fontSize = 9.5.sp, fontStyle = FontStyle.Italic, color = subColor)
+                  }
+                  Text(text = timeLabel, fontSize = 10.sp, color = subColor)
+                  if (isOwn) {
+                    OutgoingStatusIndicator(msg.deliveryStatus, peerName, peerAvatarUrl)
+                  }
                 }
-                Text(text = timeLabel, fontSize = 10.5.sp, color = subColor)
-                if (isOwn) {
-                  OutgoingStatusIndicator(msg.deliveryStatus, peerName, peerAvatarUrl)
+              }
+            } else {
+              Column {
+                if (msg.forwardedFromUserId.isNotBlank()) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Filled.Reply,
+                      contentDescription = null,
+                      tint = subColor,
+                      modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                      text = "Forwarded",
+                      fontSize = 10.5.sp,
+                      fontStyle = FontStyle.Italic,
+                      color = subColor,
+                    )
+                  }
+                  Spacer(modifier = Modifier.height(2.dp))
+                }
+
+                AdaptiveDecoratedMessageText(
+                  rawText = msg.plainText,
+                  expanded = isExpanded || !isLongText,
+                  baseColor = textColor,
+                  accentColor = quoteAccent,
+                  subtitleBg = quoteStripBg,
+                )
+
+                if (isLongText) {
+                  Spacer(modifier = Modifier.height(3.dp))
+                  Text(
+                    text = if (isExpanded) stringResource(R.string.feed_read_less) else stringResource(R.string.feed_read_more),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isOwn) TelefamPureWhite else outgoingEnd,
+                    modifier = Modifier
+                      .clickable { isExpanded = !isExpanded }
+                      .testTag("chat_read_more_toggle_${msg.messageId}"),
+                  )
+                }
+
+                Spacer(modifier = Modifier.height(1.dp))
+                Row(
+                  modifier = Modifier.align(Alignment.End),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                  if (msg.editedAtMs > 0L) {
+                    Text(text = "edited", fontSize = 9.5.sp, fontStyle = FontStyle.Italic, color = subColor)
+                  }
+                  Text(text = timeLabel, fontSize = 10.sp, color = subColor)
+                  if (isOwn) {
+                    OutgoingStatusIndicator(msg.deliveryStatus, peerName, peerAvatarUrl)
+                  }
                 }
               }
             }
@@ -464,6 +596,21 @@ fun ChatMessageRowItem(
         expanded = showMenu,
         onDismissRequest = { showMenu = false },
       ) {
+        DropdownMenuItem(
+          text = { Text("Reply") },
+          leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp)) },
+          onClick = {
+            showMenu = false
+            onReply(
+              ChatReplyDraft(
+                messageId = msg.messageId,
+                senderName = replySenderLabel,
+                preview = replyPreviewText,
+              ),
+            )
+          },
+          modifier = Modifier.testTag("msg_action_reply"),
+        )
         if (canCopy && msg.messageType == "text") {
           DropdownMenuItem(
             text = { Text(stringResource(R.string.chat_action_copy)) },
@@ -553,43 +700,56 @@ private fun AdaptiveDecoratedMessageText(
     val subtitleLine = if (hasSubtitleQuote) lines[1].removePrefix("> ").trim() else ""
     val bodyText = lines.drop(if (hasSubtitleQuote) 2 else 1).joinToString("\n").trim()
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(
-        text = titleLine,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold,
-        color = baseColor,
-      )
-      if (subtitleLine.isNotBlank()) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      if (hasSubtitleQuote) {
+        // Screenshot-style translucent quote block with colored vertical accent bar
         Row(
           modifier = Modifier
+            .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(subtitleBg)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(
             modifier = Modifier
               .width(3.dp)
-              .height(16.dp)
+              .height(30.dp)
               .clip(RoundedCornerShape(2.dp))
               .background(accentColor),
           )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = subtitleLine,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontStyle = FontStyle.Italic,
-            color = baseColor.copy(alpha = 0.9f),
-          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = titleLine,
+              fontSize = 11.5.sp,
+              fontWeight = FontWeight.Bold,
+              color = accentColor,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = subtitleLine,
+              fontSize = 12.sp,
+              color = baseColor.copy(alpha = 0.88f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
+      } else {
+        Text(
+          text = titleLine,
+          fontSize = 15.5.sp,
+          fontWeight = FontWeight.Bold,
+          color = baseColor,
+        )
       }
       if (bodyText.isNotBlank()) {
         Text(
           text = bodyText,
           fontSize = 14.5.sp,
-          lineHeight = 20.sp,
+          lineHeight = 19.sp,
           color = baseColor,
         )
       }
@@ -770,21 +930,45 @@ private fun SparkleDissolveOverlay(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun VoiceWaveformBars(progress: Float, activeColor: Color, inactiveColor: Color) {
-  val heights = remember { floatArrayOf(0.35f, 0.7f, 0.45f, 0.9f, 0.6f, 0.85f, 0.4f, 0.75f, 0.5f, 0.95f, 0.65f, 0.42f, 0.8f, 0.55f, 0.72f, 0.38f) }
+private fun VoiceWaveformBars(
+  progress: Float,
+  isAnimating: Boolean = false,
+  activeColor: Color,
+  inactiveColor: Color,
+) {
+  val heights = remember {
+    floatArrayOf(0.32f, 0.72f, 0.48f, 0.92f, 0.58f, 0.86f, 0.38f, 0.78f, 0.52f, 0.96f, 0.62f, 0.44f, 0.82f, 0.54f, 0.74f, 0.36f, 0.68f, 0.46f)
+  }
+  val phase by if (isAnimating) {
+    val inf = rememberInfiniteTransition(label = "voice_wave_anim")
+    inf.animateFloat(
+      initialValue = 0f,
+      targetValue = (2f * PI).toFloat(),
+      animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+      label = "wave_phase",
+    )
+  } else {
+    remember { mutableStateOf(0f) }
+  }
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .height(22.dp),
-    horizontalArrangement = Arrangement.spacedBy(3.dp),
+    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    heights.forEachIndexed { idx, ratio ->
-      val filled = (idx.toFloat() / heights.size.toFloat()) <= progress
+    heights.forEachIndexed { idx, baseRatio ->
+      val ratio = if (isAnimating) {
+        val wave = (0.65f + 0.35f * sin(phase + idx * 0.75f)).coerceIn(0.28f, 1f)
+        (baseRatio * wave).coerceIn(0.22f, 1f)
+      } else {
+        baseRatio
+      }
+      val filled = isAnimating || (idx.toFloat() / heights.size.toFloat()) <= progress
       Box(
         modifier = Modifier
           .weight(1f)
-          .height((20f * ratio).dp.coerceAtLeast(4.dp))
+          .height((20f * ratio).dp.coerceAtLeast(3.5.dp))
           .clip(RoundedCornerShape(2.dp))
           .background(if (filled) activeColor else inactiveColor),
       )
@@ -807,32 +991,39 @@ fun VoiceRecorderAndPreviewBar(
   onSelectTtlSec: (Int) -> Unit,
   onSendVoiceNote: () -> Unit,
 ) {
-  val barBg = if (isDark) Color(0xFF1A1E26) else TelefamPureWhite
+  val barBg = if (isDark) Color(0xBF1A1E26) else Color(0xE8FFFFFF)
   val textColor = if (isDark) TelefamPureWhite else Color(0xFF14151A)
   Surface(
     modifier = Modifier
       .fillMaxWidth()
       .padding(horizontal = 10.dp, vertical = 6.dp)
       .testTag("voice_recorder_bar"),
-    shape = RoundedCornerShape(22.dp),
+    shape = RoundedCornerShape(24.dp),
     color = barBg,
-    shadowElevation = 6.dp,
+    shadowElevation = 4.dp,
   ) {
     if (recording.isRecording) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 10.dp),
+          .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = TelefamCrimson, modifier = Modifier.size(22.dp))
-        Spacer(modifier = Modifier.width(8.dp))
         Text(
-          text = "Recording  ${formatDurationLabel(recording.elapsedMs)}",
-          fontWeight = FontWeight.SemiBold,
-          color = textColor,
-          modifier = Modifier.weight(1f),
+          text = formatDurationLabel(recording.elapsedMs),
+          fontSize = 13.sp,
+          fontWeight = FontWeight.Bold,
+          color = TelefamCrimson,
         )
+        Box(modifier = Modifier.weight(1f)) {
+          VoiceWaveformBars(
+            progress = 1f,
+            isAnimating = true,
+            activeColor = accentColor,
+            inactiveColor = accentColor.copy(alpha = 0.35f),
+          )
+        }
         IconButton(onClick = onDiscard, modifier = Modifier.size(40.dp)) {
           Icon(Icons.Filled.DeleteOutline, contentDescription = "Discard", tint = TelefamCrimson)
         }

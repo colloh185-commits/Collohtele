@@ -83,16 +83,51 @@ func (h *Handler) ensureStarsService() *stars.Service {
 	return svc
 }
 
+func (h *Handler) resolveStarsCountry(userID string, r *http.Request, clientHint string) string {
+	h.mu.Lock()
+	var attrCountry, profCountry string
+	if attr := h.countryAttributions[userID]; attr != nil {
+		attrCountry = sanitizeCountryISO(attr.EffectiveCountryISO)
+	}
+	if prof, ok := h.profiles[userID]; ok {
+		profCountry = sanitizeCountryISO(prof.CountryISO)
+	}
+	h.mu.Unlock()
+
+	if attrCountry != "" {
+		return attrCountry
+	}
+	if profCountry != "" {
+		return profCountry
+	}
+	if r != nil {
+		for _, hdr := range []string{"CF-IPCountry", "X-AppEngine-Country", "X-Country-Code"} {
+			v := strings.ToUpper(strings.TrimSpace(r.Header.Get(hdr)))
+			if v != "" && v != "XX" && v != "T1" {
+				if iso := sanitizeCountryISO(v); iso != "" {
+					return iso
+				}
+			}
+		}
+	}
+	if iso := sanitizeCountryISO(clientHint); iso != "" {
+		return iso
+	}
+	return "US"
+}
+
 func (h *Handler) handleGetStarsSummary(w http.ResponseWriter, r *http.Request) {
 	claims, _, _, ok := h.requireAuth(w, r)
 	if !ok {
 		return
 	}
-	country := security.SanitizeText(r.URL.Query().Get("country"), 4, false)
-	if country == "" {
-		country = security.SanitizeText(r.URL.Query().Get("country_iso"), 4, false)
+	hint := security.SanitizeText(r.URL.Query().Get("country"), 4, false)
+	if hint == "" {
+		hint = security.SanitizeText(r.URL.Query().Get("country_iso"), 4, false)
 	}
-	resp := h.ensureStarsService().GetSummary(claims.UserID, country)
+	country := h.resolveStarsCountry(claims.UserID, r, hint)
+	direction := security.SanitizeText(r.URL.Query().Get("direction"), 16, false)
+	resp := h.ensureStarsService().GetSummaryWithFilter(claims.UserID, country, direction)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -106,6 +141,7 @@ func (h *Handler) handleCreateStarCheckout(w http.ResponseWriter, r *http.Reques
 		sanitizer.WriteSanitizedError(w, http.StatusBadRequest, "decode_star_checkout", err, sanitizer.GenericErrorMessage)
 		return
 	}
+	req.CountryISO = h.resolveStarsCountry(claims.UserID, r, req.CountryISO)
 	if headerKey := strings.TrimSpace(r.Header.Get("Idempotency-Key")); headerKey != "" && strings.TrimSpace(req.IdempotencyKey) == "" {
 		req.IdempotencyKey = headerKey
 	}
@@ -156,14 +192,22 @@ func (h *Handler) handleSendStars(w http.ResponseWriter, r *http.Request) {
 		writeStarsErr(w, err)
 		return
 	}
+	commentID := strings.TrimSpace(req.ParentCommentID)
+	if resp.Transaction != nil && strings.TrimSpace(resp.Transaction.CommentID) != "" {
+		commentID = strings.TrimSpace(resp.Transaction.CommentID)
+	}
+	targetID := commentID
+	if targetID == "" {
+		targetID = strings.TrimSpace(req.PostID)
+	}
 	h.emitUserNotification(
 		req.RecipientUserID,
 		claims.UserID,
 		"star",
 		"Stars received",
 		"sent you Stars",
-		req.CommentID,
-		req.CommentID,
+		targetID,
+		commentID,
 		req.ConversationID,
 	)
 	writeJSON(w, http.StatusOK, resp)

@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,17 +71,23 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.telefam.company.app.R
 import kotlinx.coroutines.delay
+import telefam.company.data.network.StarPaymentIntentDto
 import telefam.company.data.network.StarSenderSummaryDto
 import telefam.company.data.network.StarTransactionDto
 import telefam.company.stars.StarCelebrationState
@@ -510,6 +517,7 @@ fun TelefamStarsModalHost(
   onSelectProvider: (String) -> Unit,
   onProceedToPay: () -> Unit,
   onVerifyPayment: () -> Unit,
+  onVerifyPendingReference: (providerRef: String, idempKey: String) -> Unit = { _, _ -> onVerifyPayment() },
   onOpenCheckoutUrlAgain: (String) -> Unit,
   onOpenRecipientProfile: (String) -> Unit,
   onClearError: () -> Unit,
@@ -555,6 +563,8 @@ fun TelefamStarsModalHost(
         onBack = onBack,
         onRefresh = onRefreshSummary,
         onOpenBuyStars = { onOpenBuyStars(100L) },
+        onVerifyPendingReference = onVerifyPendingReference,
+        onOpenSenderProfile = onOpenRecipientProfile,
         onClearError = onClearError,
       )
     }
@@ -1361,21 +1371,41 @@ private fun PaymentMethodCard(
 }
 
 /**
- * Profile Menu -> Stars Hub Screen (Balance, Received, Top Senders, Verified History, Buy Stars — no payouts)
+ * Profile Menu -> Stars Hub Screen (Balance, Received, Sent, Senders, History with All/Received/Sent filters, Buy Stars)
  */
 @Composable
-private fun TelefamStarsHubScreen(
+fun TelefamStarsHubScreen(
   state: TelefamStarsUiState,
   onBack: () -> Unit,
   onRefresh: () -> Unit,
   onOpenBuyStars: () -> Unit,
+  onVerifyPendingReference: (providerRef: String, idempKey: String) -> Unit = { _, _ -> },
+  onOpenSenderProfile: (String) -> Unit = {},
   onClearError: () -> Unit,
 ) {
   val isDark = LocalTelefamDarkTheme.current
-  val screenBg = if (isDark) TelefamDarkBg else Color(0xFFF3F5F9)
-  val cardBg = if (isDark) TelefamDarkSurface else Color.White
-  val border = if (isDark) TelefamDarkBorder else Color(0xFFE7EBF1)
+  val screenBg = if (isDark) Color(0xFF0A0B0E) else Color(0xFFF3F5F9)
+  val cardBg = if (isDark) Color(0xFF13161C) else Color.White
+  val border = if (isDark) Color(0xFF1F242D) else Color(0xFFE2E8F0)
+  val metricBg = if (isDark) Color(0xFF1A1E26) else Color(0xFFF1F5F9)
+  val receivedGreen = if (isDark) Color(0xFF22C55E) else Color(0xFF15803D)
+  val sentRed = if (isDark) Color(0xFFEF4444) else StarsButtonRed
+
   var selectedTab by remember { mutableStateOf(0) } // 0 = Senders, 1 = History
+  var historyFilter by remember { mutableStateOf("all") } // all | received | sent
+
+  val filteredTransactions = remember(state.transactions, historyFilter) {
+    when (historyFilter) {
+      "received" -> state.transactions.filter { it.direction == "received" }
+      "sent" -> state.transactions.filter { it.direction == "sent" }
+      else -> state.transactions
+    }
+  }
+
+  val pendingIntent = remember(state.pendingIntents, state.pendingCheckoutIntent) {
+    state.pendingIntents.firstOrNull { !it.credited && it.status == "pending" }
+      ?: state.pendingCheckoutIntent?.takeIf { !it.credited && it.status == "pending" }
+  }
 
   Column(
     modifier = Modifier
@@ -1415,12 +1445,15 @@ private fun TelefamStarsHubScreen(
         enabled = !state.isLoadingSummary,
         shape = CircleShape,
         border = BorderStroke(1.dp, border),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-        modifier = Modifier.height(36.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .height(38.dp)
+          .testTag("stars_hub_refresh_button"),
       ) {
         Text(
           text = if (state.isLoadingSummary) "Syncing" else "Refresh",
-          fontSize = 12.5.sp,
+          fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold,
           color = MaterialTheme.colorScheme.onBackground,
         )
@@ -1438,7 +1471,7 @@ private fun TelefamStarsHubScreen(
           .widthIn(max = 720.dp)
           .fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         if (!state.errorBanner.isNullOrBlank()) {
           item(key = "err") {
@@ -1446,10 +1479,29 @@ private fun TelefamStarsHubScreen(
           }
         }
 
-        // Hero Balance & Received Card
+        if (!state.statusMessage.isNullOrBlank()) {
+          item(key = "status") {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = receivedGreen.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, receivedGreen.copy(alpha = 0.35f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = state.statusMessage,
+                color = receivedGreen,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              )
+            }
+          }
+        }
+
+        // Hero Balance & Received/Sent Card
         item(key = "hero") {
           Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = cardBg,
             border = BorderStroke(1.dp, border),
             shadowElevation = if (isDark) 0.dp else 1.5.dp,
@@ -1494,6 +1546,7 @@ private fun TelefamStarsHubScreen(
                   colors = ButtonDefaults.buttonColors(containerColor = StarsButtonRed, contentColor = Color.White),
                   contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                   modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .height(44.dp)
                     .testTag("stars_hub_buy_button"),
                 ) {
@@ -1509,15 +1562,15 @@ private fun TelefamStarsHubScreen(
                 StarMetricPill(
                   label = "Stars Received",
                   value = TelefamStarsCatalog.formatComma(state.wallet.totalReceived),
-                  accent = Color(0xFF15803D),
-                  isDark = isDark,
+                  accent = receivedGreen,
+                  tileBg = metricBg,
                   modifier = Modifier.weight(1f),
                 )
                 StarMetricPill(
                   label = "Stars Sent",
                   value = TelefamStarsCatalog.formatComma(state.wallet.totalSent),
-                  accent = StarsButtonRed,
-                  isDark = isDark,
+                  accent = sentRed,
+                  tileBg = metricBg,
                   modifier = Modifier.weight(1f),
                 )
               }
@@ -1525,7 +1578,22 @@ private fun TelefamStarsHubScreen(
           }
         }
 
-        // Clean Senders / History tab selector
+        // Pending Payment Recovery Banner
+        if (pendingIntent != null) {
+          item(key = "pending_recovery") {
+            PendingStarPaymentBanner(
+              intent = pendingIntent,
+              isVerifying = state.isVerifyingPayment,
+              cardBg = cardBg,
+              border = border,
+              onVerifyClick = {
+                onVerifyPendingReference(pendingIntent.providerReference, pendingIntent.idempotencyKey)
+              },
+            )
+          }
+        }
+
+        // Senders / History Segmented Pill Toggle
         item(key = "tabs") {
           Surface(
             shape = CircleShape,
@@ -1539,10 +1607,12 @@ private fun TelefamStarsHubScreen(
                 Box(
                   modifier = Modifier
                     .weight(1f)
-                    .height(40.dp)
+                    .minimumInteractiveComponentSize()
+                    .height(42.dp)
                     .clip(CircleShape)
                     .background(if (active) StarsButtonRed else Color.Transparent)
-                    .clickable { selectedTab = idx },
+                    .clickable { selectedTab = idx }
+                    .testTag(if (idx == 0) "stars_hub_tab_senders" else "stars_hub_tab_history"),
                   contentAlignment = Alignment.Center,
                 ) {
                   Text(
@@ -1565,31 +1635,155 @@ private fun TelefamStarsHubScreen(
                 subtitle = "Supporters who send Stars to you will appear here in real time.",
                 cardBg = cardBg,
                 border = border,
+                isDark = isDark,
               )
             }
           } else {
             items(state.senders, key = { it.senderUserId }) { sender ->
-              StarSenderRowCard(sender = sender, cardBg = cardBg, border = border)
+              StarSenderRowCard(
+                sender = sender,
+                cardBg = cardBg,
+                border = border,
+                receivedGreen = receivedGreen,
+                onClick = {
+                  if (sender.senderUserId.isNotBlank()) onOpenSenderProfile(sender.senderUserId)
+                },
+              )
             }
           }
         } else {
-          if (state.transactions.isEmpty()) {
-            item(key = "empty_tx") {
+          // History Filter Pills: All | Received | Sent
+          item(key = "history_filters") {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf("all" to "All", "received" to "Received", "sent" to "Sent").forEach { (key, label) ->
+                val active = historyFilter == key
+                Surface(
+                  onClick = { historyFilter = key },
+                  shape = CircleShape,
+                  color = if (active) StarsButtonRed else cardBg,
+                  border = BorderStroke(1.dp, if (active) StarsButtonRed else border),
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(36.dp)
+                    .testTag("stars_history_filter_$key"),
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                  ) {
+                    Text(
+                      text = label,
+                      fontSize = 12.5.sp,
+                      fontWeight = FontWeight.SemiBold,
+                      color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          if (filteredTransactions.isEmpty()) {
+            val emptyTitle = when (historyFilter) {
+              "received" -> "No received Stars yet"
+              "sent" -> "No sent Stars yet"
+              else -> "No transactions yet"
+            }
+            val emptySub = when (historyFilter) {
+              "received" -> "Stars sent to your chats or comments will appear here."
+              "sent" -> "Stars you send to creators and friends will appear here."
+              else -> "Verified purchases and gifts appear here automatically."
+            }
+            item(key = "empty_tx_$historyFilter") {
               StarsEmptyCard(
-                title = "No transactions yet",
-                subtitle = "Verified purchases and gifts appear here automatically.",
+                title = emptyTitle,
+                subtitle = emptySub,
                 cardBg = cardBg,
                 border = border,
+                isDark = isDark,
               )
             }
           } else {
-            items(state.transactions, key = { it.txId }) { tx ->
-              StarTransactionRowCard(tx = tx, cardBg = cardBg, border = border)
+            items(filteredTransactions, key = { it.txId }) { tx ->
+              StarTransactionRowCard(
+                tx = tx,
+                cardBg = cardBg,
+                border = border,
+                isDark = isDark,
+                receivedGreen = receivedGreen,
+                sentRed = sentRed,
+              )
             }
           }
         }
 
-        item { Spacer(modifier = Modifier.height(16.dp)) }
+        item { Spacer(modifier = Modifier.height(18.dp)) }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PendingStarPaymentBanner(
+  intent: StarPaymentIntentDto,
+  isVerifying: Boolean,
+  cardBg: Color,
+  border: Color,
+  onVerifyClick: () -> Unit,
+) {
+  val providerName = intent.provider.replaceFirstChar { it.uppercase() }.ifBlank { "Payment" }
+  val amountText = intent.amountDisplay.ifBlank {
+    TelefamStarsCatalog.formatMinorAmount(intent.currency, intent.expectedAmountMinor)
+  }
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = cardBg,
+    border = BorderStroke(1.dp, StarsGoldMain.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("stars_pending_payment_banner"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+      StaticStarGoldIcon(size = 24.dp)
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Pending · ${TelefamStarsCatalog.formatComma(intent.starAmount)} Stars",
+          fontSize = 13.5.sp,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = listOf(providerName, amountText).filter { it.isNotBlank() }.joinToString(" · "),
+          fontSize = 12.sp,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Spacer(modifier = Modifier.width(8.dp))
+      Button(
+        onClick = onVerifyClick,
+        enabled = !isVerifying,
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(containerColor = StarsGoldMain, contentColor = Color(0xFF1C1400)),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .height(38.dp)
+          .testTag("stars_pending_verify_button"),
+      ) {
+        Text(
+          text = if (isVerifying) "Checking" else "Verify Payment",
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold,
+        )
       }
     }
   }
@@ -1600,12 +1794,12 @@ private fun StarMetricPill(
   label: String,
   value: String,
   accent: Color,
-  isDark: Boolean,
+  tileBg: Color,
   modifier: Modifier = Modifier,
 ) {
   Surface(
     shape = RoundedCornerShape(14.dp),
-    color = if (isDark) Color(0xFF1F242D) else Color(0xFFF8FAFC),
+    color = tileBg,
     modifier = modifier,
   ) {
     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -1614,8 +1808,8 @@ private fun StarMetricPill(
         fontSize = 11.5.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      Spacer(modifier = Modifier.height(3.dp))
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+      Spacer(modifier = Modifier.height(4.dp))
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         StaticStarGoldIcon(size = 16.dp)
         Text(
           text = value,
@@ -1633,15 +1827,25 @@ private fun StarSenderRowCard(
   sender: StarSenderSummaryDto,
   cardBg: Color,
   border: Color,
+  receivedGreen: Color,
+  onClick: () -> Unit,
 ) {
   val dateText = remember(sender.lastGiftedAtMs) {
     if (sender.lastGiftedAtMs <= 0L) "" else SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(sender.lastGiftedAtMs))
   }
+  val subParts = listOfNotNull(
+    sender.senderUsername.removePrefix("@").takeIf { it.isNotBlank() }?.let { "@$it" },
+    "${sender.giftsCount} ${if (sender.giftsCount == 1) "gift" else "gifts"}",
+    dateText.takeIf { it.isNotBlank() },
+  ).joinToString(" · ")
   Surface(
+    onClick = onClick,
     shape = RoundedCornerShape(16.dp),
     color = cardBg,
     border = BorderStroke(1.dp, border),
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("stars_sender_row_${sender.senderUserId}"),
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
@@ -1673,16 +1877,19 @@ private fun StarSenderRowCard(
           fontSize = 14.5.sp,
           fontWeight = FontWeight.Bold,
           color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "@${sender.senderUsername.removePrefix("@")} · ${sender.giftsCount} ${if (sender.giftsCount == 1) "gift" else "gifts"} · $dateText",
+          text = subParts,
           fontSize = 12.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
       }
-      Surface(shape = CircleShape, color = StarsButtonRed.copy(alpha = 0.12f)) {
+      Spacer(modifier = Modifier.width(8.dp))
+      Surface(shape = CircleShape, color = receivedGreen.copy(alpha = 0.14f)) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1693,7 +1900,7 @@ private fun StarSenderRowCard(
             text = "+${TelefamStarsCatalog.formatComma(sender.totalStars)}",
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
-            color = StarsButtonRed,
+            color = receivedGreen,
           )
         }
       }
@@ -1706,35 +1913,70 @@ private fun StarTransactionRowCard(
   tx: StarTransactionDto,
   cardBg: Color,
   border: Color,
+  isDark: Boolean,
+  receivedGreen: Color,
+  sentRed: Color,
 ) {
   val dateText = remember(tx.createdAtMs) {
-    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(tx.createdAtMs))
+    if (tx.createdAtMs <= 0L) "" else SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(tx.createdAtMs))
   }
   val title = when (tx.direction) {
-    "received" -> "Received from ${tx.senderName.ifBlank { tx.senderUserId }}"
-    "sent" -> "Sent to ${tx.recipientName.ifBlank { tx.recipientUserId }}"
-    else -> "Purchased via ${tx.provider.replaceFirstChar { it.uppercase() }}"
+    "received" -> tx.senderName.ifBlank { tx.senderUserId.ifBlank { "Supporter" } }
+    "sent" -> tx.recipientName.ifBlank { tx.recipientUserId.ifBlank { "Recipient" } }
+    else -> tx.provider.replaceFirstChar { it.uppercase() }.ifBlank { "Purchase" }
+  }
+  val sourceLabel = when {
+    tx.txType == "purchase" || tx.direction == "purchased" -> "Purchase"
+    tx.conversationId.isNotBlank() -> "Chat"
+    tx.postId.isNotBlank() || tx.commentId.isNotBlank() -> "Comment"
+    else -> "Gift"
+  }
+  val statusNormalized = tx.status.lowercase(Locale.US)
+  val statusLabel = when (statusNormalized) {
+    "completed", "verified", "success" -> "Verified"
+    "pending" -> "Pending"
+    "failed", "rejected" -> "Failed"
+    else -> tx.status.replaceFirstChar { it.uppercase() }.ifBlank { "Verified" }
+  }
+  val statusColor = when (statusNormalized) {
+    "completed", "verified", "success" -> receivedGreen
+    "pending" -> StarsGoldMain
+    else -> sentRed
+  }
+  val fiatDisplay = remember(tx.currency, tx.amountMinor, tx.direction) {
+    if (tx.direction == "purchased" && tx.amountMinor > 0L) {
+      TelefamStarsCatalog.formatMinorAmount(tx.currency, tx.amountMinor)
+    } else {
+      ""
+    }
   }
   val isPlus = tx.direction == "received" || tx.direction == "purchased"
+  val iconCircleBg = if (isPlus) {
+    if (isDark) StarsGoldMain.copy(alpha = 0.14f) else Color(0xFFFEF3C7)
+  } else {
+    if (isDark) sentRed.copy(alpha = 0.14f) else StarsSoftRose
+  }
 
   Surface(
     shape = RoundedCornerShape(16.dp),
     color = cardBg,
     border = BorderStroke(1.dp, border),
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("stars_tx_row_${tx.txId}"),
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
       modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
       Box(
-        modifier = Modifier.size(40.dp).clip(CircleShape).background(StarsSoftRose),
+        modifier = Modifier.size(40.dp).clip(CircleShape).background(iconCircleBg),
         contentAlignment = Alignment.Center,
       ) {
-        StaticStarGoldIcon(size = 24.dp)
+        StaticStarGoldIcon(size = 22.dp)
       }
       Spacer(modifier = Modifier.width(12.dp))
-      Column(modifier = Modifier.weight(1f)) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
           text = title,
           fontSize = 14.sp,
@@ -1743,18 +1985,61 @@ private fun StarTransactionRowCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        Text(
-          text = "$dateText · ${tx.status.replaceFirstChar { it.uppercase() }}",
-          fontSize = 12.sp,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Surface(
+            shape = CircleShape,
+            color = if (isDark) Color(0xFF1F242D) else Color(0xFFF1F5F9),
+          ) {
+            Text(
+              text = sourceLabel,
+              fontSize = 10.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+          }
+          Surface(
+            shape = CircleShape,
+            color = statusColor.copy(alpha = 0.14f),
+          ) {
+            Text(
+              text = statusLabel,
+              fontSize = 10.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = statusColor,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+          }
+          if (dateText.isNotBlank()) {
+            Text(
+              text = dateText,
+              fontSize = 11.5.sp,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
       }
-      Text(
-        text = "${if (isPlus) "+" else "-"}${TelefamStarsCatalog.formatComma(tx.starAmount)}",
-        fontSize = 14.5.sp,
-        fontWeight = FontWeight.ExtraBold,
-        color = if (isPlus) Color(0xFF15803D) else StarsButtonRed,
-      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Column(horizontalAlignment = Alignment.End) {
+        Text(
+          text = "${if (isPlus) "+" else "-"}${TelefamStarsCatalog.formatComma(tx.starAmount)}",
+          fontSize = 14.5.sp,
+          fontWeight = FontWeight.ExtraBold,
+          color = if (isPlus) receivedGreen else sentRed,
+        )
+        if (fiatDisplay.isNotBlank()) {
+          Text(
+            text = fiatDisplay,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
     }
   }
 }
@@ -1765,22 +2050,118 @@ private fun StarsEmptyCard(
   subtitle: String,
   cardBg: Color,
   border: Color,
+  isDark: Boolean,
 ) {
   Surface(
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(22.dp),
     color = cardBg,
     border = BorderStroke(1.dp, border),
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("stars_empty_card"),
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      modifier = Modifier.padding(24.dp),
+      modifier = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
     ) {
-      Telefam3DAnimatedStar(starAmount = 100L, baseSize = 56.dp, showTelefamWording = false, animateSpin = true)
-      Spacer(modifier = Modifier.height(8.dp))
-      Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-      Spacer(modifier = Modifier.height(4.dp))
-      Text(subtitle, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      StarsHeroOrbitArtwork(
+        isDark = isDark,
+        cardBg = cardBg,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(172.dp),
+      )
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = title,
+        fontSize = 16.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = subtitle,
+        fontSize = 13.sp,
+        lineHeight = 18.5.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.widthIn(max = 300.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun StarsHeroOrbitArtwork(
+  isDark: Boolean,
+  cardBg: Color,
+  modifier: Modifier = Modifier,
+) {
+  val isPreview = LocalInspectionMode.current
+  val inf = rememberInfiniteTransition(label = "stars_hero_orbit")
+  val breathScale by inf.animateFloat(
+    initialValue = 1.0f,
+    targetValue = 1.045f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "orbit_scale",
+  )
+  val sparklePhase by inf.animateFloat(
+    initialValue = 0f,
+    targetValue = (2.0 * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 4800, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart,
+    ),
+    label = "orbit_sparkle",
+  )
+  val vignetteColor = if (isDark) cardBg else Color(0xFF0D1016)
+  val frameShape = if (isDark) RoundedCornerShape(14.dp) else RoundedCornerShape(18.dp)
+
+  Box(
+    modifier = modifier
+      .clip(frameShape)
+      .background(if (isDark) Color.Transparent else Color(0xFF0D1016)),
+    contentAlignment = Alignment.Center,
+  ) {
+    AsyncImage(
+      model = R.drawable.img_stars_hero_orbit,
+      contentDescription = "Glowing 3D golden star",
+      contentScale = ContentScale.Crop,
+      placeholder = if (isPreview) painterResource(id = R.drawable.img_stars_hero_orbit) else null,
+      error = if (isPreview) painterResource(id = R.drawable.img_stars_hero_orbit) else null,
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+          scaleX = breathScale
+          scaleY = breathScale
+        },
+    )
+    // Seamless vignette edge fade so artwork melts into the obsidian card
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      drawRect(
+        brush = Brush.radialGradient(
+          colors = listOf(Color.Transparent, vignetteColor.copy(alpha = 0.25f), vignetteColor),
+          center = Offset(size.width * 0.5f, size.height * 0.5f),
+          radius = size.maxDimension * 0.56f,
+        ),
+      )
+      // Live orbiting sparkle twinkles
+      val cx = size.width * 0.5f
+      val cy = size.height * 0.49f
+      val rx = size.width * 0.31f
+      val ry = size.height * 0.26f
+      for (i in 0 until 6) {
+        val theta = sparklePhase + i * (2.0 * PI / 6.0).toFloat()
+        val sx = cx + cos(theta) * rx
+        val sy = cy + sin(theta) * ry - sin(theta * 0.5f) * 6f
+        val tw = 0.35f + 0.65f * abs(sin(sparklePhase * 1.8f + i * 1.1f))
+        val spColor = if (i % 2 == 0) StarsGoldLight.copy(alpha = 0.9f * tw) else StarsGoldMain.copy(alpha = 0.8f * tw)
+        drawSparkle4Point(Offset(sx, sy), (5.dp.toPx() + 4.dp.toPx() * tw), spColor)
+      }
     }
   }
 }

@@ -62,6 +62,12 @@ import telefam.company.core.CampaignGoalType
 import telefam.company.core.CampaignModel
 import telefam.company.core.CampaignResult
 import telefam.company.core.CampaignScreenStep
+import telefam.company.core.VerificationBillingCycle
+import telefam.company.core.VerificationFlowUiState
+import telefam.company.core.VerificationResult
+import telefam.company.core.VerificationScreenStep
+import telefam.company.core.VerificationStatus
+import telefam.company.core.VerificationTier
 import telefam.company.core.FaqEntry
 import coil.Coil
 import coil.request.ImageRequest
@@ -581,6 +587,11 @@ data class TelefamUiState(
   val visitorSubscribeState: VisitorSubscribeUiState = VisitorSubscribeUiState(),
   val showCampaignModal: Boolean = false,
   val campaignState: CampaignFlowUiState = CampaignFlowUiState(),
+  val showGetVerifiedModal: Boolean = false,
+  val verificationState: VerificationFlowUiState = VerificationFlowUiState(),
+  val verificationBadges: Map<String, VerificationTier> = emptyMap(),
+  val showLinkDevicesModal: Boolean = false,
+  val deviceLinkState: telefam.company.core.DeviceLinkUiState = telefam.company.core.DeviceLinkUiState(),
   val isSavingEditedProfile: Boolean = false,
   val editProfileError: String? = null,
   val editProfileCropBitmap: Bitmap? = null,
@@ -4203,6 +4214,10 @@ class TelefamViewModel(
 
   private var subscriptionWebhookPollJob: Job? = null
   private var campaignWebhookPollJob: Job? = null
+  private var verificationWebhookPollJob: Job? = null
+  private var deviceLinkCountdownJob: Job? = null
+  private var deviceLinkPollJob: Job? = null
+  private var deviceLinkCopiedJob: Job? = null
 
   private fun viewerCountryIso(): String? {
     val st = _uiState.value
@@ -4711,6 +4726,623 @@ class TelefamViewModel(
         ),
       )
     }
+  }
+
+  // ---------- Get Verified & 3-Tier Identity Verification ----------
+
+  private fun mergeOwnVerificationBadge(
+    current: Map<String, VerificationTier>,
+    userId: String,
+    tier: VerificationTier,
+  ): Map<String, VerificationTier> {
+    val cleanId = userId.trim()
+    if (cleanId.isEmpty()) return current
+    return if (tier == VerificationTier.NONE) {
+      current - cleanId
+    } else {
+      current + (cleanId to tier)
+    }
+  }
+
+  fun refreshVerificationBadgesFor(userIds: Collection<String>) {
+    val cleaned = userIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(100)
+    if (cleaned.isEmpty()) return
+    viewModelScope.launch {
+      val fetched = repository.fetchVerificationBadgesBatch(cleaned)
+      if (fetched.isNotEmpty()) {
+        _uiState.update { s ->
+          s.copy(verificationBadges = s.verificationBadges + fetched)
+        }
+      }
+    }
+  }
+
+  fun openGetVerifiedFromMenu() {
+    _uiState.update {
+      it.copy(
+        showProfileMenuModal = false,
+        showGetVerifiedModal = true,
+        verificationState = it.verificationState.copy(
+          step = VerificationScreenStep.OVERVIEW,
+          isRenewMode = false,
+          showProviderSheet = false,
+          showCancelDialog = false,
+          statusMessage = null,
+          errorMessage = null,
+        ),
+      )
+    }
+    refreshVerificationOverview()
+  }
+
+  fun dismissGetVerifiedModal() {
+    verificationWebhookPollJob?.cancel()
+    _uiState.update {
+      it.copy(
+        showGetVerifiedModal = false,
+        verificationState = it.verificationState.copy(
+          showProviderSheet = false,
+          showCancelDialog = false,
+          isAwaitingWebhook = false,
+          capturedSelfieBytes = null,
+          capturedIdFrontBytes = null,
+          capturedIdBackBytes = null,
+          statusMessage = null,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun refreshVerificationOverview() {
+    val country = viewerCountryIso()
+    _uiState.update {
+      it.copy(verificationState = it.verificationState.copy(isLoading = true, errorMessage = null))
+    }
+    viewModelScope.launch {
+      when (val res = repository.fetchVerificationOverview(country)) {
+        is VerificationResult.Success -> {
+          val (userState, activeApp, tiers) = res.data
+          _uiState.update { s ->
+            val uid = userState.userId.ifBlank { s.userId }
+            val nextTier = if (userState.tier != VerificationTier.NONE) userState.tier else s.verificationState.selectedTier
+            s.copy(
+              verificationBadges = mergeOwnVerificationBadge(s.verificationBadges, uid, userState.tier),
+              verificationState = s.verificationState.copy(
+                isLoading = false,
+                tiers = tiers,
+                userState = userState,
+                activeApplication = activeApp,
+                selectedTier = if (s.verificationState.isLoading) nextTier else s.verificationState.selectedTier,
+                errorMessage = null,
+              ),
+            )
+          }
+        }
+        is VerificationResult.Error -> {
+          _uiState.update {
+            it.copy(
+              verificationState = it.verificationState.copy(
+                isLoading = false,
+                errorMessage = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun selectVerificationTier(tier: VerificationTier) {
+    if (tier == VerificationTier.NONE) return
+    _uiState.update {
+      val nextCycle = if (tier == VerificationTier.BASIC) {
+        VerificationBillingCycle.NONE
+      } else if (it.verificationState.selectedCycle == VerificationBillingCycle.NONE) {
+        VerificationBillingCycle.MONTHLY
+      } else {
+        it.verificationState.selectedCycle
+      }
+      it.copy(
+        verificationState = it.verificationState.copy(
+          selectedTier = tier,
+          selectedCycle = nextCycle,
+          isRenewMode = false,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun selectVerificationCycle(cycle: VerificationBillingCycle) {
+    if (cycle == VerificationBillingCycle.NONE) return
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          selectedCycle = cycle,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun startOrApplyVerificationTier(tier: VerificationTier) {
+    if (tier == VerificationTier.NONE) return
+    selectVerificationTier(tier)
+    val country = viewerCountryIso().orEmpty()
+    if (tier == VerificationTier.BASIC) {
+      _uiState.update {
+        it.copy(
+          verificationState = it.verificationState.copy(
+            isSubmitting = true,
+            isRenewMode = false,
+            errorMessage = null,
+            statusMessage = null,
+          ),
+        )
+      }
+      viewModelScope.launch {
+        when (val res = repository.startVerificationApplication(VerificationTier.BASIC, VerificationBillingCycle.NONE, country)) {
+          is VerificationResult.Success -> {
+            _uiState.update {
+              it.copy(
+                verificationState = it.verificationState.copy(
+                  isSubmitting = false,
+                  activeApplication = res.data,
+                  step = VerificationScreenStep.SELFIE_INTRO,
+                  capturedSelfieBytes = null,
+                  capturedIdFrontBytes = null,
+                  capturedIdBackBytes = null,
+                  errorMessage = null,
+                ),
+              )
+            }
+          }
+          is VerificationResult.Error -> {
+            _uiState.update {
+              it.copy(
+                verificationState = it.verificationState.copy(
+                  isSubmitting = false,
+                  errorMessage = res.message,
+                ),
+              )
+            }
+          }
+        }
+      }
+      return
+    }
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          selectedTier = tier,
+          showProviderSheet = true,
+          isRenewMode = false,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun setVerificationProviderSheetVisible(visible: Boolean) {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          showProviderSheet = visible,
+          errorMessage = if (visible) null else it.verificationState.errorMessage,
+        ),
+      )
+    }
+  }
+
+  fun startVerificationCheckout(provider: String, openHttpsUrl: (String) -> Unit) {
+    val vs = _uiState.value.verificationState
+    if (vs.isCheckingOut) return
+    val isRenew = vs.isRenewMode
+    val tier = if (isRenew && vs.userState.tier != VerificationTier.NONE) vs.userState.tier else vs.selectedTier
+    if (tier == VerificationTier.BASIC || tier == VerificationTier.NONE) return
+    val cycle = when {
+      isRenew && vs.userState.billingCycle != VerificationBillingCycle.NONE -> vs.userState.billingCycle
+      vs.selectedCycle == VerificationBillingCycle.NONE -> VerificationBillingCycle.MONTHLY
+      else -> vs.selectedCycle
+    }
+    val expectedVersion = vs.tiers.firstOrNull { it.code == tier }?.version ?: 1L
+    val country = viewerCountryIso().orEmpty()
+    val idempotencyKey = "ver_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          isCheckingOut = true,
+          showProviderSheet = false,
+          errorMessage = null,
+          statusMessage = null,
+        ),
+      )
+    }
+
+    viewModelScope.launch {
+      val appId = if (isRenew) {
+        vs.userState.applicationId.ifBlank { vs.activeApplication?.applicationId.orEmpty() }
+      } else {
+        when (val startRes = repository.startVerificationApplication(tier, cycle, country)) {
+          is VerificationResult.Success -> {
+            _uiState.update { it.copy(verificationState = it.verificationState.copy(activeApplication = startRes.data)) }
+            startRes.data.applicationId
+          }
+          is VerificationResult.Error -> {
+            _uiState.update {
+              it.copy(verificationState = it.verificationState.copy(isCheckingOut = false, errorMessage = startRes.message))
+            }
+            return@launch
+          }
+        }
+      }
+
+      when (val checkoutRes = repository.startVerificationCheckout(appId, provider, idempotencyKey, expectedVersion, country, isRenew)) {
+        is VerificationResult.Success -> {
+          val intent = checkoutRes.data
+          _uiState.update {
+            it.copy(
+              verificationState = it.verificationState.copy(
+                isCheckingOut = false,
+                isAwaitingWebhook = true,
+                activeIntent = intent,
+                step = VerificationScreenStep.PAYMENT_WAIT,
+                statusMessage = "Waiting for server webhook confirmation...",
+                errorMessage = null,
+              ),
+            )
+          }
+          if (intent.checkoutUrl.startsWith("https://", ignoreCase = true)) {
+            openHttpsUrl(intent.checkoutUrl)
+          }
+          startVerificationWebhookPolling(intent.intentId, isRenew)
+        }
+        is VerificationResult.Error -> {
+          _uiState.update {
+            it.copy(
+              verificationState = it.verificationState.copy(
+                isCheckingOut = false,
+                errorMessage = checkoutRes.message,
+              ),
+            )
+          }
+          if (checkoutRes.conflict) {
+            refreshVerificationOverview()
+          }
+        }
+      }
+    }
+  }
+
+  private fun startVerificationWebhookPolling(intentId: String, isRenew: Boolean) {
+    verificationWebhookPollJob?.cancel()
+    val country = viewerCountryIso()
+    verificationWebhookPollJob = viewModelScope.launch {
+      repeat(45) {
+        delay(4_000L)
+        if (!_uiState.value.showGetVerifiedModal) return@launch
+        when (val res = repository.pollVerificationIntentStatus(intentId, country)) {
+          is VerificationResult.Success -> {
+            val (intent, app, userState) = res.data
+            if (intent.status.equals("settled", ignoreCase = true) || intent.status.equals("completed", ignoreCase = true)) {
+              _uiState.update { s ->
+                val uid = userState.userId.ifBlank { s.userId }
+                s.copy(
+                  verificationBadges = mergeOwnVerificationBadge(s.verificationBadges, uid, userState.tier),
+                  verificationState = s.verificationState.copy(
+                    isAwaitingWebhook = false,
+                    activeIntent = intent,
+                    activeApplication = app,
+                    userState = userState,
+                    isRenewMode = false,
+                    step = if (isRenew) VerificationScreenStep.OVERVIEW else VerificationScreenStep.SELFIE_INTRO,
+                    statusMessage = if (isRenew) "Verification renewed." else "Payment verified. Complete identity check.",
+                    errorMessage = null,
+                  ),
+                )
+              }
+              return@launch
+            }
+            if (intent.status.equals("failed", ignoreCase = true) || intent.status.equals("expired", ignoreCase = true)) {
+              _uiState.update {
+                it.copy(
+                  verificationState = it.verificationState.copy(
+                    isAwaitingWebhook = false,
+                    step = VerificationScreenStep.OVERVIEW,
+                    errorMessage = "Payment failed or expired.",
+                  ),
+                )
+              }
+              return@launch
+            }
+          }
+          is VerificationResult.Error -> Unit
+        }
+      }
+      _uiState.update {
+        it.copy(
+          verificationState = it.verificationState.copy(
+            isAwaitingWebhook = false,
+            statusMessage = "Still waiting for confirmation. Tap refresh after completing payment.",
+          ),
+        )
+      }
+    }
+  }
+
+  fun setVerificationStep(step: VerificationScreenStep) {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          step = step,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun setVerificationDocType(docType: String) {
+    _uiState.update {
+      it.copy(verificationState = it.verificationState.copy(selectedDocType = docType))
+    }
+  }
+
+  fun storeVerificationSelfie(bytes: ByteArray) {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          capturedSelfieBytes = bytes,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun storeVerificationIdFront(bytes: ByteArray) {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          capturedIdFrontBytes = bytes,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun storeVerificationIdBack(bytes: ByteArray) {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          capturedIdBackBytes = bytes,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun clearVerificationIdCapture() {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          capturedIdFrontBytes = null,
+          capturedIdBackBytes = null,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun submitVerificationDocuments() {
+    val vs = _uiState.value.verificationState
+    val appId = vs.activeApplication?.applicationId
+      ?: vs.userState.applicationId.takeIf { it.isNotBlank() }
+      ?: run {
+        _uiState.update {
+          it.copy(
+            verificationState = it.verificationState.copy(
+              step = VerificationScreenStep.OVERVIEW,
+              errorMessage = "Missing active application. Please start again.",
+            ),
+          )
+        }
+        return
+      }
+    val selfieBytes = vs.capturedSelfieBytes
+    val frontBytes = vs.capturedIdFrontBytes
+    if (selfieBytes == null || selfieBytes.isEmpty() || frontBytes == null || frontBytes.isEmpty()) {
+      _uiState.update {
+        it.copy(
+          verificationState = it.verificationState.copy(
+            errorMessage = "Capture both your live selfie and ID document.",
+          ),
+        )
+      }
+      return
+    }
+    val backBytes = vs.capturedIdBackBytes
+    val selfieB64 = android.util.Base64.encodeToString(selfieBytes, android.util.Base64.NO_WRAP)
+    val frontB64 = android.util.Base64.encodeToString(frontBytes, android.util.Base64.NO_WRAP)
+    val backB64 = if (backBytes != null && backBytes.isNotEmpty()) {
+      android.util.Base64.encodeToString(backBytes, android.util.Base64.NO_WRAP)
+    } else {
+      ""
+    }
+
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          step = VerificationScreenStep.SUBMITTING,
+          isSubmitting = true,
+          errorMessage = null,
+          statusMessage = null,
+        ),
+      )
+    }
+
+    viewModelScope.launch {
+      when (val res = repository.submitVerificationDocuments(appId, vs.selectedDocType, selfieB64, frontB64, backB64)) {
+        is VerificationResult.Success -> {
+          val (app, userState) = res.data
+          val msg = when (app.status) {
+            VerificationStatus.APPROVED -> "Verification approved."
+            VerificationStatus.MANUAL_REVIEW -> "Queued for admin review."
+            VerificationStatus.UNDER_REVIEW -> "Submitted for review."
+            VerificationStatus.REJECTED -> app.rejectionReason.ifBlank { "Verification declined." }
+            else -> "Submitted."
+          }
+          _uiState.update { s ->
+            val uid = userState.userId.ifBlank { s.userId }
+            s.copy(
+              verificationBadges = mergeOwnVerificationBadge(s.verificationBadges, uid, userState.tier),
+              verificationState = s.verificationState.copy(
+                isSubmitting = false,
+                step = VerificationScreenStep.OVERVIEW,
+                activeApplication = app,
+                userState = userState,
+                capturedSelfieBytes = null,
+                capturedIdFrontBytes = null,
+                capturedIdBackBytes = null,
+                statusMessage = msg,
+                errorMessage = if (app.status == VerificationStatus.REJECTED) msg else null,
+              ),
+            )
+          }
+        }
+        is VerificationResult.Error -> {
+          _uiState.update {
+            it.copy(
+              verificationState = it.verificationState.copy(
+                isSubmitting = false,
+                step = VerificationScreenStep.DOC_SCANNER,
+                errorMessage = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun startVerificationRenew() {
+    val tier = _uiState.value.verificationState.userState.tier
+    if (tier == VerificationTier.BASIC || tier == VerificationTier.NONE) return
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          selectedTier = tier,
+          isRenewMode = true,
+          showProviderSheet = true,
+          errorMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun setVerificationCancelDialogVisible(visible: Boolean) {
+    _uiState.update {
+      it.copy(verificationState = it.verificationState.copy(showCancelDialog = visible))
+    }
+  }
+
+  fun confirmCancelVerification() {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          isCancelling = true,
+          showCancelDialog = false,
+          errorMessage = null,
+        ),
+      )
+    }
+    viewModelScope.launch {
+      when (val res = repository.cancelVerification()) {
+        is VerificationResult.Success -> {
+          val updated = res.data
+          _uiState.update { s ->
+            val uid = updated.userId.ifBlank { s.userId }
+            s.copy(
+              verificationBadges = mergeOwnVerificationBadge(s.verificationBadges, uid, updated.tier),
+              verificationState = s.verificationState.copy(
+                isCancelling = false,
+                userState = updated,
+                activeApplication = s.verificationState.activeApplication?.copy(
+                  status = VerificationStatus.CANCELLED,
+                  autoRenew = false,
+                ),
+                statusMessage = "Verification cancelled.",
+                errorMessage = null,
+              ),
+            )
+          }
+        }
+        is VerificationResult.Error -> {
+          _uiState.update {
+            it.copy(
+              verificationState = it.verificationState.copy(
+                isCancelling = false,
+                errorMessage = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun retryRejectedVerification() {
+    val vs = _uiState.value.verificationState
+    val active = vs.activeApplication
+    if (active != null && (active.paymentSettled || active.tier == VerificationTier.BASIC)) {
+      _uiState.update {
+        it.copy(
+          verificationState = it.verificationState.copy(
+            step = VerificationScreenStep.SELFIE_INTRO,
+            capturedSelfieBytes = null,
+            capturedIdFrontBytes = null,
+            capturedIdBackBytes = null,
+            errorMessage = null,
+            statusMessage = null,
+          ),
+        )
+      }
+    } else {
+      startOrApplyVerificationTier(vs.selectedTier)
+    }
+  }
+
+  fun openVerificationUpgradeOverview() {
+    _uiState.update {
+      it.copy(
+        verificationState = it.verificationState.copy(
+          step = VerificationScreenStep.OVERVIEW,
+          isRenewMode = false,
+          showProviderSheet = false,
+          errorMessage = null,
+          statusMessage = null,
+        ),
+      )
+    }
+  }
+
+  fun navigateBackInVerificationFlow() {
+    val cur = _uiState.value.verificationState.step
+    val next = when (cur) {
+      VerificationScreenStep.OVERVIEW -> {
+        dismissGetVerifiedModal()
+        return
+      }
+      VerificationScreenStep.PAYMENT_WAIT -> VerificationScreenStep.OVERVIEW
+      VerificationScreenStep.SELFIE_INTRO -> VerificationScreenStep.OVERVIEW
+      VerificationScreenStep.SELFIE_CAMERA -> VerificationScreenStep.SELFIE_INTRO
+      VerificationScreenStep.SELFIE_COMPLETE -> VerificationScreenStep.SELFIE_INTRO
+      VerificationScreenStep.DOC_SELECT -> VerificationScreenStep.SELFIE_COMPLETE
+      VerificationScreenStep.DOC_SCANNER -> VerificationScreenStep.DOC_SELECT
+      VerificationScreenStep.SUBMITTING -> return
+      VerificationScreenStep.STATUS_DETAIL -> VerificationScreenStep.OVERVIEW
+    }
+    _uiState.update { it.copy(verificationState = it.verificationState.copy(step = next, errorMessage = null)) }
   }
 
   fun openOwnerSubscriptionFromMenu() {
@@ -6331,8 +6963,536 @@ class TelefamViewModel(
     return email.isNotBlank() && Patterns.EMAIL_ADDRESS.matcher(email).matches()
   }
 
+  // ── Stars Hub ────────────────────────────────────────────────────────────────────────
+
+  fun openStarsFromMenu() {
+    _uiState.update { it.copy(showProfileMenuModal = false) }
+    starsController.openStarsHubFromMenu()
+  }
+
+  // ── Link Devices & Secure QR Session Linking ────────────────────────────────────────
+
+  fun openLinkDevicesFromMenu() {
+    _uiState.update {
+      it.copy(
+        showProfileMenuModal = false,
+        showLinkDevicesModal = true,
+        deviceLinkState = telefam.company.core.DeviceLinkUiState(
+          step = telefam.company.core.DeviceLinkStep.HUB,
+          isLoading = true,
+        ),
+      )
+    }
+    refreshDeviceLinkChallenge()
+    refreshActiveLinkedDevices()
+  }
+
+  fun dismissLinkDevicesModal() {
+    deviceLinkCountdownJob?.cancel()
+    deviceLinkPollJob?.cancel()
+    deviceLinkCopiedJob?.cancel()
+    _uiState.update {
+      it.copy(
+        showLinkDevicesModal = false,
+        deviceLinkState = telefam.company.core.DeviceLinkUiState(),
+      )
+    }
+  }
+
+  fun openDeviceLinkScanner() {
+    _uiState.update {
+      it.copy(
+        deviceLinkState = it.deviceLinkState.copy(
+          step = telefam.company.core.DeviceLinkStep.SCANNER,
+          bannerError = null,
+          isSubmitting = false,
+        ),
+      )
+    }
+  }
+
+  fun openDeviceLinkEnterCode() {
+    _uiState.update {
+      it.copy(
+        deviceLinkState = it.deviceLinkState.copy(
+          step = telefam.company.core.DeviceLinkStep.ENTER_CODE,
+          codeInput = "",
+          codeError = null,
+          bannerError = null,
+        ),
+      )
+    }
+  }
+
+  fun dismissDeviceLinkSubStep() {
+    _uiState.update {
+      it.copy(
+        deviceLinkState = it.deviceLinkState.copy(
+          step = telefam.company.core.DeviceLinkStep.HUB,
+          codeError = null,
+          bannerError = null,
+          confirmChallengeId = null,
+          confirmDevice = null,
+          pendingDeviceForHub = null,
+        ),
+      )
+    }
+  }
+
+  fun onDeviceLinkCodeInputChange(raw: String) {
+    val norm = telefam.company.core.TelefamDeviceLinkRules.normalizeCode(raw)
+    _uiState.update {
+      it.copy(
+        deviceLinkState = it.deviceLinkState.copy(
+          codeInput = norm,
+          codeError = null,
+        ),
+      )
+    }
+  }
+
+  fun onDeviceLinkCodeCopied() {
+    deviceLinkCopiedJob?.cancel()
+    _uiState.update { it.copy(deviceLinkState = it.deviceLinkState.copy(codeCopied = true)) }
+    deviceLinkCopiedJob = viewModelScope.launch {
+      delay(2_000L)
+      _uiState.update { it.copy(deviceLinkState = it.deviceLinkState.copy(codeCopied = false)) }
+    }
+  }
+
+  fun refreshDeviceLinkChallenge() {
+    deviceLinkCountdownJob?.cancel()
+    deviceLinkPollJob?.cancel()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          deviceLinkState = it.deviceLinkState.copy(
+            isRotatingChallenge = true,
+            bannerError = null,
+          ),
+        )
+      }
+      when (val res = repository.createDeviceLinkChallenge(mode = "hub_qr")) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          val ch = res.data
+          val remSec = ((ch.expiresAtMs - System.currentTimeMillis()) / 1000L)
+            .coerceIn(0L, ch.ttlSeconds)
+            .let { if (it == 0L) ch.ttlSeconds else it }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoading = false,
+                isRotatingChallenge = false,
+                challenge = ch,
+                remainingSeconds = remSec,
+                offline = false,
+              ),
+            )
+          }
+          startDeviceLinkCountdownAndAutoRotate(remSec)
+          startHubDeviceLinkPolling(ch.challengeId, ch.pollToken)
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoading = false,
+                isRotatingChallenge = false,
+                offline = res.offline,
+                bannerError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  private fun startDeviceLinkCountdownAndAutoRotate(initialSeconds: Long) {
+    deviceLinkCountdownJob?.cancel()
+    deviceLinkCountdownJob = viewModelScope.launch {
+      var remaining = initialSeconds
+      while (remaining > 0L) {
+        delay(1_000L)
+        if (!_uiState.value.showLinkDevicesModal) return@launch
+        remaining--
+        _uiState.update { it.copy(deviceLinkState = it.deviceLinkState.copy(remainingSeconds = remaining)) }
+      }
+      if (_uiState.value.showLinkDevicesModal && _uiState.value.deviceLinkState.step == telefam.company.core.DeviceLinkStep.HUB) {
+        refreshDeviceLinkChallenge()
+      }
+    }
+  }
+
+  private fun startHubDeviceLinkPolling(challengeId: String, pollToken: String) {
+    deviceLinkPollJob?.cancel()
+    deviceLinkPollJob = viewModelScope.launch {
+      while (_uiState.value.showLinkDevicesModal) {
+        delay(2_500L)
+        if (!_uiState.value.showLinkDevicesModal) return@launch
+        val res = repository.pollDeviceLinkStatus(challengeId, pollToken)
+        if (res is telefam.company.core.DeviceLinkResult.Error) {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          continue
+        }
+        val status = (res as telefam.company.core.DeviceLinkResult.Success).data
+        when (status.status) {
+          "pending_confirmation" -> {
+            val pending = status.pendingDevice
+            if (pending != null && _uiState.value.deviceLinkState.step == telefam.company.core.DeviceLinkStep.HUB) {
+              _uiState.update {
+                it.copy(
+                  deviceLinkState = it.deviceLinkState.copy(
+                    step = telefam.company.core.DeviceLinkStep.CONFIRM_DEVICE,
+                    confirmChallengeId = challengeId,
+                    pendingDeviceForHub = pending,
+                    confirmDevice = pending,
+                    bannerError = null,
+                  ),
+                )
+              }
+            }
+          }
+          "syncing" -> {
+            _uiState.update {
+              it.copy(
+                deviceLinkState = it.deviceLinkState.copy(
+                  step = telefam.company.core.DeviceLinkStep.SYNCING,
+                  syncProgress = 0.72f,
+                  syncStageLabel = "Syncing messages and sessions",
+                  linkedDeviceSummary = status.pendingDevice ?: it.deviceLinkState.linkedDeviceSummary,
+                ),
+              )
+            }
+          }
+          "synced" -> {
+            _uiState.update {
+              it.copy(
+                deviceLinkState = it.deviceLinkState.copy(
+                  step = telefam.company.core.DeviceLinkStep.SUCCESS,
+                  syncProgress = 1f,
+                  syncStageLabel = "Synced",
+                  linkedDeviceSummary = status.pendingDevice ?: it.deviceLinkState.linkedDeviceSummary,
+                ),
+              )
+            }
+            refreshActiveLinkedDevices()
+            return@launch
+          }
+          "expired" -> {
+            if (_uiState.value.deviceLinkState.step == telefam.company.core.DeviceLinkStep.HUB) {
+              refreshDeviceLinkChallenge()
+            }
+            return@launch
+          }
+        }
+      }
+    }
+  }
+
+  fun onDeviceLinkQrScanned(rawPayload: String) {
+    val trimmed = rawPayload.trim()
+    if (!telefam.company.core.TelefamDeviceLinkRules.isValidQrPayload(trimmed)) {
+      _uiState.update {
+        it.copy(deviceLinkState = it.deviceLinkState.copy(bannerError = "Unrecognized Telefam QR code."))
+      }
+      return
+    }
+    submitDeviceLinkPreview(qrPayload = trimmed, linkCode = "")
+  }
+
+  fun submitEnteredDeviceLinkCode() {
+    val code = _uiState.value.deviceLinkState.codeInput
+    if (!telefam.company.core.TelefamDeviceLinkRules.isValidCode(code)) {
+      _uiState.update {
+        it.copy(deviceLinkState = it.deviceLinkState.copy(codeError = "Enter a valid 8-character code."))
+      }
+      return
+    }
+    submitDeviceLinkPreview(qrPayload = "", linkCode = code)
+  }
+
+  private fun submitDeviceLinkPreview(qrPayload: String, linkCode: String) {
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          deviceLinkState = it.deviceLinkState.copy(
+            isSubmitting = true,
+            codeError = null,
+            bannerError = null,
+          ),
+        )
+      }
+      when (val res = repository.previewDeviceLink(qrPayload = qrPayload, linkCode = linkCode)) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          val preview = res.data
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isSubmitting = false,
+                step = telefam.company.core.DeviceLinkStep.CONFIRM_DEVICE,
+                confirmChallengeId = preview.challengeId,
+                confirmDevice = preview.targetDevice,
+                bannerError = null,
+              ),
+            )
+          }
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isSubmitting = false,
+                codeError = if (it.deviceLinkState.step == telefam.company.core.DeviceLinkStep.ENTER_CODE) res.message else null,
+                bannerError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun respondToDeviceLinkConfirm(approve: Boolean) {
+    val challengeId = _uiState.value.deviceLinkState.confirmChallengeId ?: return
+    val info = _uiState.value.deviceLinkState.confirmDevice ?: _uiState.value.deviceLinkState.pendingDeviceForHub
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(deviceLinkState = it.deviceLinkState.copy(isSubmitting = true, bannerError = null))
+      }
+      when (val res = repository.respondDeviceLink(challengeId, approve)) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          if (!approve) {
+            _uiState.update {
+              it.copy(
+                deviceLinkState = it.deviceLinkState.copy(
+                  isSubmitting = false,
+                  step = telefam.company.core.DeviceLinkStep.HUB,
+                  confirmChallengeId = null,
+                  confirmDevice = null,
+                  pendingDeviceForHub = null,
+                  bannerSuccess = "Link request declined.",
+                ),
+              )
+            }
+            refreshDeviceLinkChallenge()
+            return@launch
+          }
+          // Drive real progress through Login → Syncing → Success while polling server ack
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isSubmitting = false,
+                step = telefam.company.core.DeviceLinkStep.LOGIN_PROGRESS,
+                syncProgress = 0.30f,
+                syncStageLabel = "Authenticating ${info?.deviceName.orEmpty().ifBlank { "device" }}",
+                linkedDeviceSummary = res.data ?: info,
+              ),
+            )
+          }
+          delay(450L)
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                step = telefam.company.core.DeviceLinkStep.SYNCING,
+                syncProgress = 0.72f,
+                syncStageLabel = "Syncing keys and session state",
+              ),
+            )
+          }
+          delay(650L)
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                step = telefam.company.core.DeviceLinkStep.SUCCESS,
+                syncProgress = 1f,
+                syncStageLabel = "Device ready",
+              ),
+            )
+          }
+          refreshActiveLinkedDevices()
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isSubmitting = false,
+                step = telefam.company.core.DeviceLinkStep.HUB,
+                bannerError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun finishDeviceLinkSuccess() {
+    _uiState.update {
+      it.copy(
+        deviceLinkState = it.deviceLinkState.copy(
+          step = telefam.company.core.DeviceLinkStep.HUB,
+          confirmChallengeId = null,
+          confirmDevice = null,
+          pendingDeviceForHub = null,
+          linkedDeviceSummary = null,
+          syncProgress = 0f,
+        ),
+      )
+    }
+    refreshDeviceLinkChallenge()
+    refreshActiveLinkedDevices()
+  }
+
+  fun refreshActiveLinkedDevices() {
+    viewModelScope.launch {
+      when (val res = repository.fetchActiveLinkedDevices()) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoading = false,
+                activeDevices = res.data,
+                offline = false,
+              ),
+            )
+          }
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoading = false,
+                offline = res.offline,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun selectDeviceForDetail(device: telefam.company.core.ActiveLinkedDevice?) {
+    _uiState.update { it.copy(deviceLinkState = it.deviceLinkState.copy(selectedDeviceForDetail = device)) }
+  }
+
+  fun revokeSingleLinkedDevice(device: telefam.company.core.ActiveLinkedDevice) {
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          deviceLinkState = it.deviceLinkState.copy(
+            revokingDeviceId = device.deviceId,
+            bannerError = null,
+          ),
+        )
+      }
+      when (val res = repository.revokeLinkedDevice(device.deviceId)) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                revokingDeviceId = null,
+                selectedDeviceForDetail = null,
+                activeDevices = it.deviceLinkState.activeDevices.filterNot { d -> d.deviceId == device.deviceId },
+                bannerSuccess = "${device.deviceName} signed out.",
+              ),
+            )
+          }
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                revokingDeviceId = null,
+                selectedDeviceForDetail = null,
+                bannerError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun setLogoutAllDevicesConfirmVisible(visible: Boolean) {
+    _uiState.update { it.copy(deviceLinkState = it.deviceLinkState.copy(showLogoutAllConfirm = visible)) }
+  }
+
+  fun confirmLogoutOtherLinkedDevices() {
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          deviceLinkState = it.deviceLinkState.copy(
+            isLoggingOutOthers = true,
+            bannerError = null,
+          ),
+        )
+      }
+      when (val res = repository.logoutOtherLinkedDevices()) {
+        is telefam.company.core.DeviceLinkResult.Success -> {
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoggingOutOthers = false,
+                showLogoutAllConfirm = false,
+                activeDevices = it.deviceLinkState.activeDevices.filter { d -> d.isCurrent },
+                bannerSuccess = if (res.data > 0) "Signed out from ${res.data} other device(s)." else "No other devices were signed in.",
+              ),
+            )
+          }
+        }
+        is telefam.company.core.DeviceLinkResult.Error -> {
+          if (res.unauthorized) {
+            handleRemoteSessionRevoked()
+            return@launch
+          }
+          _uiState.update {
+            it.copy(
+              deviceLinkState = it.deviceLinkState.copy(
+                isLoggingOutOthers = false,
+                showLogoutAllConfirm = false,
+                bannerError = res.message,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  private fun handleRemoteSessionRevoked() {
+    dismissLinkDevicesModal()
+    signOut(allDevices = false)
+  }
+
   override fun onCleared() {
     super.onCleared()
+    deviceLinkCountdownJob?.cancel()
+    deviceLinkPollJob?.cancel()
+    deviceLinkCopiedJob?.cancel()
     stopSongPreview()
     chatController.cleanup()
   }

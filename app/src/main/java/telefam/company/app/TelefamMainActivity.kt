@@ -56,7 +56,9 @@ import telefam.company.ui.screens.LoginApprovedFullScreenOverlay
 import telefam.company.ui.screens.ReusableVideoFeedScreen
 import telefam.company.ui.screens.TelefamAuthScreen
 import telefam.company.ui.screens.TelefamCallOverlayScreen
+import telefam.company.ui.screens.TelefamArchivedChatsScreen
 import telefam.company.ui.screens.TelefamChatPrivacyHostScreen
+import telefam.company.ui.screens.TelefamMessageRequestsScreen
 import telefam.company.ui.screens.TelefamCommentsOverlaySheet
 import telefam.company.ui.screens.TelefamHomeScreen
 import telefam.company.ui.screens.TelefamMatchPreviewScreen
@@ -66,8 +68,10 @@ import telefam.company.ui.screens.TelefamCampaignCheckoutScreen
 import telefam.company.ui.screens.TelefamCampaignGoalSubscreen
 import telefam.company.ui.screens.TelefamCampaignMainScreen
 import telefam.company.ui.screens.TelefamGetVerifiedScreen
+import telefam.company.ui.screens.TelefamLinkDevicesScreen
 import telefam.company.ui.screens.TelefamMyCampaignsScreen
 import telefam.company.ui.screens.TelefamOwnerSubscriptionScreen
+import telefam.company.ui.screens.TelefamQrScannerScreen
 import telefam.company.ui.screens.TelefamVisitorSubscribeScreen
 import telefam.company.ui.screens.AppealDocScannerScreen
 import telefam.company.ui.screens.AppealDocTypeSelectScreen
@@ -161,6 +165,8 @@ class TelefamMainActivity : ComponentActivity() {
         uiState.showCampaignModal,
         uiState.showGetVerifiedModal,
         uiState.verificationState.step,
+        uiState.showLinkDevicesModal,
+        uiState.deviceLinkState.step,
         uiState.starsState.currentRoute,
         uiState.activeChatPrivacyRoute,
         uiState.incomingLoginRequest != null,
@@ -177,8 +183,10 @@ class TelefamMainActivity : ComponentActivity() {
           (uiState.verificationState.step == VerificationScreenStep.SELFIE_CAMERA ||
             uiState.verificationState.step == VerificationScreenStep.SELFIE_COMPLETE ||
             uiState.verificationState.step == VerificationScreenStep.DOC_SCANNER)
+        val isLinkQrScanner = route == AppRootRoute.HOME && uiState.showLinkDevicesModal &&
+          uiState.deviceLinkState.step == telefam.company.core.DeviceLinkStep.SCANNER
         val statusBarIsDark = when {
-          isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera || isVerifyDarkCamera -> true
+          isApprovalOverlayVisible || isWaitScreenVisible || isModerationDarkCamera || isVerifyDarkCamera || isLinkQrScanner -> true
           route == AppRootRoute.MODERATION -> useDarkBars
           uiState.postComposer.isOpen -> true
           route == AppRootRoute.HOME && uiState.homeFeedState.photoGallery != null -> true
@@ -192,6 +200,7 @@ class TelefamMainActivity : ComponentActivity() {
           route == AppRootRoute.HOME && uiState.showVisitorSubscribeModal -> useDarkBars
           route == AppRootRoute.HOME && uiState.showCampaignModal -> useDarkBars
           route == AppRootRoute.HOME && uiState.showGetVerifiedModal -> useDarkBars
+          route == AppRootRoute.HOME && uiState.showLinkDevicesModal -> useDarkBars
           route == AppRootRoute.HOME && uiState.activeChatPrivacyRoute != null -> {
             if (uiState.activeChatPrivacyRoute == ChatPrivacyRoute.CHATS_THEME) useDarkBars else true
           }
@@ -490,6 +499,8 @@ class TelefamMainActivity : ComponentActivity() {
                   onDismissProfileToast = viewModel::dismissProfileToast,
                   onSignOut = viewModel::signOut,
                   onOpenChatPrivacy = viewModel::openChatPrivacy,
+                  onOpenArchivedChats = viewModel.chatController::openArchivedChatsScreen,
+                  onOpenMessageRequests = viewModel.chatController::openMessageRequestsScreen,
                   onOpenHomeChatSearch = viewModel.chatController::openHomeChatSearch,
                   onOpenChatConversation = { conv ->
                     viewModel.chatController.openConversation(conv.conversationId, conv.peerUserId)
@@ -556,6 +567,11 @@ class TelefamMainActivity : ComponentActivity() {
                         showEmbeddedSplitHeader = true,
                         onStartAudioCall = { viewModel.chatController.startAudioOrVideoCall(isVideo = false) },
                         onStartVideoCall = { viewModel.chatController.startAudioOrVideoCall(isVideo = true) },
+                        onStartReply = viewModel.chatController::startReplyingToMessage,
+                        onCancelReply = viewModel.chatController::cancelReplyingToMessage,
+                        onLoadE2eeVerification = {
+                          viewModel.chatController.loadE2eeVerification(splitConv.conversationId, splitConv.peerUserId)
+                        },
                       )
                     }
                   },
@@ -615,6 +631,11 @@ class TelefamMainActivity : ComponentActivity() {
                 showEmbeddedSplitHeader = false,
                 onStartAudioCall = { viewModel.chatController.startAudioOrVideoCall(isVideo = false) },
                 onStartVideoCall = { viewModel.chatController.startAudioOrVideoCall(isVideo = true) },
+                onStartReply = viewModel.chatController::startReplyingToMessage,
+                onCancelReply = viewModel.chatController::cancelReplyingToMessage,
+                onLoadE2eeVerification = {
+                  viewModel.chatController.loadE2eeVerification(activeConv.conversationId, activeConv.peerUserId)
+                },
               )
             }
           }
@@ -628,7 +649,10 @@ class TelefamMainActivity : ComponentActivity() {
             HomeGlobalSearchOverlay(
               chatState = uiState.chatState,
               onQueryChanged = viewModel.chatController::onHomeChatSearchQueryChanged,
+              onTabSelected = viewModel.chatController::selectHomeSearchTab,
+              onClearRecent = viewModel.chatController::clearRecentSearches,
               onOpenConversation = { conv ->
+                viewModel.chatController.recordRecentSearchConversation(conv)
                 viewModel.chatController.closeHomeChatSearch()
                 viewModel.selectHomeTab(HomeTab.CHATS)
                 viewModel.chatController.openConversation(conv.conversationId, conv.peerUserId)
@@ -644,6 +668,43 @@ class TelefamMainActivity : ComponentActivity() {
                 )
               },
               onClose = viewModel.chatController::closeHomeChatSearch,
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.chatState.showArchivedChatsScreen,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            TelefamArchivedChatsScreen(
+              archivedConversations = uiState.chatState.archivedConversations,
+              onBack = viewModel.chatController::closeArchivedChatsScreen,
+              onOpenConversation = { conv ->
+                viewModel.chatController.closeArchivedChatsScreen()
+                viewModel.selectHomeTab(HomeTab.CHATS)
+                viewModel.chatController.openConversation(conv.conversationId, conv.peerUserId)
+              },
+              onUnarchive = viewModel.chatController::unarchiveConversation,
+            )
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.chatState.showMessageRequestsScreen,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            TelefamMessageRequestsScreen(
+              requests = uiState.chatState.messageRequests,
+              busyIds = uiState.chatState.activeRequestActionIds,
+              onBack = viewModel.chatController::closeMessageRequestsScreen,
+              onOpenConversation = { conv ->
+                viewModel.chatController.closeMessageRequestsScreen()
+                viewModel.selectHomeTab(HomeTab.CHATS)
+                viewModel.chatController.openConversation(conv.conversationId, conv.peerUserId)
+              },
+              onAccept = { id -> viewModel.chatController.respondToMessageRequest(id, "accept") },
+              onDecline = { id -> viewModel.chatController.respondToMessageRequest(id, "decline") },
+              onBlock = { id -> viewModel.chatController.respondToMessageRequest(id, "block") },
             )
           }
 
@@ -960,9 +1021,11 @@ class TelefamMainActivity : ComponentActivity() {
             TelefamProfileMenuScreen(
               onBack = viewModel::dismissProfileMenuModal,
               onDashboardClick = viewModel::openDashboardFromMenu,
+              onStarsClick = viewModel::openStarsFromMenu,
               onSubscriptionClick = viewModel::openOwnerSubscriptionFromMenu,
               onCreateCampaignClick = viewModel::openCreateCampaignFromMenu,
               onGetVerifiedClick = viewModel::openGetVerifiedFromMenu,
+              onLinkedDevicesClick = viewModel::openLinkDevicesFromMenu,
               onComingSoonItemClick = { title, tag ->
                 viewModel.triggerComingSoon(title, tag)
               },
@@ -1167,7 +1230,7 @@ class TelefamMainActivity : ComponentActivity() {
               )
               VerificationScreenStep.DOC_SELECT -> AppealDocTypeSelectScreen(
                 selectedType = verifyCamState.selectedDocType,
-                explanation = verifyCamState.explanation,
+                explanation = verifyCamState.docExplanation,
                 onBack = viewModel::navigateBackInVerificationFlow,
                 onSelectType = { choice ->
                   verifyCamState = verifyCamState.copy(
@@ -1181,7 +1244,7 @@ class TelefamMainActivity : ComponentActivity() {
                   viewModel.clearVerificationIdCapture()
                 },
                 onExplanationChanged = { text ->
-                  verifyCamState = verifyCamState.copy(explanation = text)
+                  verifyCamState = verifyCamState.copy(docExplanation = text)
                 },
                 onOpenScanner = {
                   verifyCamState = verifyCamState.copy(scanningBackSide = false, errorMessage = null)
@@ -1230,6 +1293,43 @@ class TelefamMainActivity : ComponentActivity() {
                 },
               )
               VerificationScreenStep.SUBMITTING -> AppealSubmittingScreen()
+            }
+          }
+
+          AnimatedVisibility(
+            visible = route == AppRootRoute.HOME && uiState.showLinkDevicesModal,
+            enter = slideInVertically(initialOffsetY = { it / 8 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 8 }) + fadeOut(),
+          ) {
+            val linkState = uiState.deviceLinkState
+            if (linkState.step == telefam.company.core.DeviceLinkStep.SCANNER) {
+              TelefamQrScannerScreen(
+                isSubmitting = linkState.isSubmitting,
+                errorMessage = linkState.bannerError,
+                onBack = viewModel::dismissDeviceLinkSubStep,
+                onEnterCodeInstead = viewModel::openDeviceLinkEnterCode,
+                onQrScanned = viewModel::onDeviceLinkQrScanned,
+              )
+            } else {
+              TelefamLinkDevicesScreen(
+                state = linkState,
+                onBack = viewModel::dismissLinkDevicesModal,
+                onOpenScanner = viewModel::openDeviceLinkScanner,
+                onOpenEnterCode = viewModel::openDeviceLinkEnterCode,
+                onDismissSubStep = viewModel::dismissDeviceLinkSubStep,
+                onCodeCopied = viewModel::onDeviceLinkCodeCopied,
+                onRefreshChallenge = viewModel::refreshDeviceLinkChallenge,
+                onCodeInputChange = viewModel::onDeviceLinkCodeInputChange,
+                onSubmitEnteredCode = viewModel::submitEnteredDeviceLinkCode,
+                onConfirmDeviceApprove = { viewModel.respondToDeviceLinkConfirm(approve = true) },
+                onConfirmDeviceDeny = { viewModel.respondToDeviceLinkConfirm(approve = false) },
+                onSelectDeviceDetail = viewModel::selectDeviceForDetail,
+                onRevokeDevice = viewModel::revokeSingleLinkedDevice,
+                onShowLogoutAllDialog = viewModel::setLogoutAllDevicesConfirmVisible,
+                onConfirmLogoutAllOthers = viewModel::confirmLogoutOtherLinkedDevices,
+                onRefreshActiveDevices = viewModel::refreshActiveLinkedDevices,
+                onFinishSuccess = viewModel::finishDeviceLinkSuccess,
+              )
             }
           }
 
@@ -1324,6 +1424,12 @@ class TelefamMainActivity : ComponentActivity() {
               onSelectProvider = viewModel.starsController::selectProvider,
               onProceedToPay = viewModel.starsController::proceedToPay,
               onVerifyPayment = { viewModel.starsController.verifyPendingPayment() },
+              onVerifyPendingReference = { ref, idemp ->
+                viewModel.starsController.verifyPendingPayment(
+                  referenceOverride = ref,
+                  idempotencyKeyOverride = idemp,
+                )
+              },
               onOpenCheckoutUrlAgain = { url ->
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
               },
@@ -1347,10 +1453,18 @@ class TelefamMainActivity : ComponentActivity() {
                 ?: uiState.ownProfileState?.username?.trim()?.takeIf { it.isNotBlank() }?.let { "@$it" }
                 ?: uiState.profileForm.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
                 ?: "Telefam"
+              val userTier = uiState.verificationState.userState.tier
+              val isCreatorOrPro = userTier == telefam.company.core.VerificationTier.CREATOR ||
+                userTier == telefam.company.core.VerificationTier.PRO
               TelefamChatPrivacyHostScreen(
                 route = chatRoute,
                 state = uiState.chatPrivacy,
                 previewSenderName = ownerName,
+                isCreatorOrPro = isCreatorOrPro,
+                onOpenGetVerified = {
+                  viewModel.closeAllChatPrivacy()
+                  viewModel.openGetVerifiedFromMenu()
+                },
                 onNavigateBack = viewModel::navigateChatPrivacyBack,
                 onUpdatePrivacy = viewModel::updateChatPrivacy,
                 onOpenChatsTheme = viewModel::openChatsThemePicker,
